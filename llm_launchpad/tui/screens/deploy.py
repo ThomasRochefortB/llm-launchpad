@@ -7,6 +7,8 @@ Keyboard-driven form navigation with enter-to-proceed.
 from __future__ import annotations
 
 import math
+from contextlib import nullcontext
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..widgets.vision_options import VisionOptions
@@ -170,72 +172,64 @@ def _is_plausible_model_lookup(value: str) -> bool:
     )
 
 
+@dataclass(eq=False, repr=False)
 class GpuTypesLoaded(Message):
     """GPU type options were fetched successfully."""
 
-    def __init__(self, gpu_types: list[ModalGpuSpec]) -> None:
-        super().__init__()
-        self.gpu_types = gpu_types
+    gpu_types: list[ModalGpuSpec]
 
 
+@dataclass(eq=False, repr=False)
 class GpuTypesFailed(Message):
     """GPU type option fetch failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class PrimeOffersLoaded(Message):
     """Prime availability was fetched successfully."""
 
-    def __init__(self, offers: list[ComputeOffer]) -> None:
-        super().__init__()
-        self.offers = offers
+    offers: list[ComputeOffer]
 
 
+@dataclass(eq=False, repr=False)
 class PrimeOffersFailed(Message):
     """Prime availability fetch failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class VastOffersLoaded(Message):
     """Vast.ai availability was fetched successfully."""
 
-    def __init__(self, offers: list[VastOffer]) -> None:
-        super().__init__()
-        self.offers = offers
+    offers: list[VastOffer]
 
 
+@dataclass(eq=False, repr=False)
 class VastOffersFailed(Message):
     """Vast.ai availability fetch failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class VllmMemoryLoaded(Message):
     """Heuristic vLLM memory estimate fetched for a model."""
 
-    def __init__(self, repo_id: str, revision: str | None, estimate: VllmMemoryBreakdown | None) -> None:
-        super().__init__()
-        self.repo_id = repo_id
-        self.revision = revision
-        self.estimate = estimate
+    repo_id: str
+    revision: str | None
+    estimate: VllmMemoryBreakdown | None
 
 
+@dataclass(eq=False, repr=False)
 class VllmMemoryFailed(Message):
     """Heuristic vLLM memory fetch failed."""
 
-    def __init__(self, repo_id: str, revision: str | None, error: str) -> None:
-        super().__init__()
-        self.repo_id = repo_id
-        self.revision = revision
-        self.error = error
+    repo_id: str
+    revision: str | None
+    error: str
 
 
 def _is_focusable_for_arrow_navigation(widget: Widget) -> bool:
@@ -376,7 +370,6 @@ def _prime_offer_options(
 def _prime_offer_status(
     offer_count: int,
     required_vram_gb: float | None,
-    backend: BackendType = BackendType.LLAMACPP,
 ) -> str:
     # The provider's image identifier ("ubuntu_22_cuda_12") is an internal
     # detail; the user is choosing capacity, not a base image.
@@ -749,7 +742,28 @@ class _BaseDeployScreen(
 ):
     """Shared form state, provider/offer pickers, model browser, and submit helpers."""
 
+    BINDINGS = [
+        Binding("up", "navigate_option_list_up", show=False, priority=True),
+        Binding("down", "navigate_option_list_down", show=False, priority=True),
+        Binding("escape", "pop_screen", "Back", show=True),
+        Binding("ctrl+d", "do_deploy", "Deploy", show=True, priority=True),
+        Binding("ctrl+s", "open_storage", "Storage", show=True),
+        Binding("p", "predownload_highlighted", "Pre-download", show=True),
+    ]
+
     BACKEND: BackendType
+    ENGINE_TITLE: str
+    FORM_SUFFIX: str
+    INSTANCE_NAME_HINT: str
+    APP_NAME_HINT: str
+    VAST_DISK_DEFAULT = ""
+    VAST_DISK_HINT: str
+    MODEL_FIELD_ID: str
+    REVISION_ID: str
+    MODEL_LOOKUP_TIMER_NAME: str
+    WARMUP_ID: str
+    DEBUG_LOGS_ID: str
+    RUNTIME_PROVIDER_FIELDS: tuple[tuple[str, str], ...]
     RANK_MODE_ID: str
     MODEL_LIST_ID: str
     MODEL_STATUS_ID: str
@@ -775,6 +789,121 @@ class _BaseDeployScreen(
     WORKER_PREFIX: str
     GPU_WORKER_NAME: str
 
+    def compose(self) -> ComposeResult:
+        with VerticalScroll(classes="screen-scroll"):
+            yield Static(screen_title("Advanced deploy", self.ENGINE_TITLE, steps=ADVANCED_DEPLOY_STEPS, current=1))
+            yield Static("", classes="deploy-spacer")
+
+            model = Vertical(classes="deploy-group")
+            model.border_title = "Model"
+            with model:
+                yield Select(
+                    options=[
+                        ("Cached in storage", "cached"),
+                        ("Top 10 downloads on Hugging Face", "downloads"),
+                        ("Trending on Hugging Face", "trending"),
+                    ],
+                    value="cached",
+                    allow_blank=False,
+                    id=self.RANK_MODE_ID,
+                )
+                yield Static("[dim]Loading model suggestions...[/dim]", id=self.MODEL_STATUS_ID)
+                yield OptionList(id=self.MODEL_LIST_ID)
+                yield from self._model_fields()
+
+            compute = Vertical(classes="deploy-group")
+            compute.border_title = "Compute"
+            with compute:
+                yield from self._compute_fields()
+
+            yield Button("Advanced options...", id=self.TOGGLE_ADVANCED_BTN_ID, variant="default")
+            yield VisionOptions(self.BACKEND, classes=self.ADVANCED_CLASS)
+            yield from self._advanced_model_fields()
+            yield from self._provider_fields()
+            yield from self._runtime_fields()
+            yield Static("Naming", classes=f"form-group-heading {self.ADVANCED_CLASS}")
+            yield FormField(
+                "Instance name (optional)", self.INSTANCE_NAME_ID,
+                hint=self.INSTANCE_NAME_HINT, classes=self.ADVANCED_CLASS,
+            )
+            yield FormField(
+                "App name override (optional)", self.APP_NAME_ID,
+                hint=self.APP_NAME_HINT, classes=self.ADVANCED_CLASS,
+            )
+            yield Static("[dim]App name preview: auto[/dim]", id=self.APP_PREVIEW_ID, classes=self.ADVANCED_CLASS)
+            with Horizontal(id=f"{self.FORM_SUFFIX}-deploy-actions"):
+                yield Button("Deploy", id=self.DEPLOY_BTN_ID, variant="primary")
+                yield Static("", id=self.FEEDBACK_ID.removeprefix("#"))
+        yield FittedFooter()
+
+    def _compute_fields(self) -> ComposeResult:
+        yield Static("Provider", classes="form-label")
+        yield Select(
+            options=[(provider.display_name, provider.value) for provider in ComputeProvider],
+            value=ComputeProvider.MODAL.value,
+            allow_blank=False,
+            id=self.PROVIDER_ID,
+        )
+        yield Static("Prime GPU offer", classes="form-label prime-only")
+        yield Select(
+            options=[], prompt="Select an exact live Prime offer",
+            id=self.PRIME_OFFER_ID, classes="prime-only",
+        )
+        yield Static(
+            "[dim]Prime offers are secure, on-demand availability sorted by price.[/dim]",
+            id=self.PRIME_STATUS_ID, classes="prime-only",
+        )
+        yield Static("Vast.ai rental", classes="form-label vast-only")
+        yield Select(
+            options=[], prompt="Select a live Vast.ai rental",
+            id=self.VAST_OFFER_ID, classes="vast-only",
+        )
+        yield Static(
+            "[dim]Vast.ai rentals are priced including disk.[/dim]",
+            id=self.VAST_STATUS_ID, classes="vast-only",
+        )
+        gpu_panel = Vertical(classes="gpu-config-panel")
+        gpu_panel.border_title = "GPU configuration"
+        with gpu_panel:
+            yield Static("", id=self.GPU_SUBTITLE_ID, classes="form-section-subtitle hidden")
+            with Horizontal(id=f"gpu-config-row-{self.FORM_SUFFIX}", classes="gpu-config-main-row"):
+                with Vertical(id=f"gpu-type-group-{self.FORM_SUFFIX}"):
+                    yield Static("GPU type", classes="form-label")
+                    yield Select(
+                        options=[(DEFAULT_GPU_TYPE, DEFAULT_GPU_TYPE)],
+                        prompt="Select GPU type", value=DEFAULT_GPU_TYPE, id=self.GPU_TYPE_ID,
+                    )
+                with Vertical(id=f"gpu-count-group-{self.FORM_SUFFIX}"):
+                    yield Static("GPU count", classes="form-label")
+                    yield Input(
+                        value=str(DEFAULT_GPU_COUNT), placeholder="1",
+                        type="integer", id=self.GPU_COUNT_FIELD_ID,
+                    )
+            yield Static("", id=self.COST_PREVIEW_ID)
+
+    def _provider_fields(self) -> ComposeResult:
+        prime = f"{self.ADVANCED_CLASS} prime-only"
+        yield ToggleField("Attach persistent cache disk", self.PRIME_AUTO_DISK_ID, default=True, classes=prime)
+        yield FormField(
+            "Prime disk ID (optional)", self.PRIME_DISK_ID,
+            hint="Leave blank to auto-attach a persistent cache disk", classes=prime,
+        )
+        yield ToggleField("Use direct HTTP fallback (insecure)", self.PRIME_INSECURE_HTTP_ID, classes=prime)
+        yield ToggleField("Keep failed Prime pod (billing may continue)", self.PRIME_KEEP_FAILED_ID, classes=prime)
+        yield FormField(
+            "Vast disk size (GB)", self.VAST_DISK_ID, default=self.VAST_DISK_DEFAULT,
+            input_type="integer", hint=self.VAST_DISK_HINT, classes=f"{self.ADVANCED_CLASS} vast-only",
+        )
+
+    def _model_fields(self) -> ComposeResult:
+        raise NotImplementedError
+
+    def _advanced_model_fields(self) -> ComposeResult:
+        raise NotImplementedError
+
+    def _runtime_fields(self) -> ComposeResult:
+        raise NotImplementedError
+
     def _init_shared_deploy_state(self) -> None:
         self._rank_mode = "cached"
         self._ranked_models: list[ModelCandidate] = []
@@ -792,6 +921,22 @@ class _BaseDeployScreen(
         self._rank_mode_touched = False
         self._updating_rank_mode = False
         self._focus_model_list_when_loaded = False
+        self._last_model_lookup: tuple[str, str] | None = None
+        self._model_lookup_timer: Timer | None = None
+
+    def _start_model_browser(self) -> None:
+        hidden: list[Widget] = [self.query_one(f"#{list_id}", OptionList) for list_id in self.OPTION_LIST_IDS]
+        for selector in (f".{self.ADVANCED_CLASS}", ".prime-only", ".vast-only"):
+            hidden.extend(self.query(selector))
+        for widget in hidden:
+            widget.add_class("hidden", update=False)
+        self.app.stylesheet.update_nodes(hidden)
+        ranking = self.query_one(f"#{self.RANK_MODE_ID}", Select)
+        ranking.value = "cached"
+        ranking.focus()
+        self._refresh_gpu_types()
+        self._set_model_status("[dim]Loading cached models from storage...[/dim]")
+        self._refresh_cached_models_from_storage()
 
     def _required_vram_gb(self) -> float | None:
         return None
@@ -799,20 +944,71 @@ class _BaseDeployScreen(
     def _fetch_ranked_models(self, mode: str) -> None:
         raise NotImplementedError
 
-    def _show_cached_models(self) -> None:
-        raise NotImplementedError
-
     def _refresh_app_preview(self) -> None:
-        raise NotImplementedError
-
-    def _sync_prime_visibility(self) -> None:
-        raise NotImplementedError
+        self._update_app_preview_for(self._input_text(self.MODEL_FIELD_ID))
 
     def _do_deploy(self) -> None:
         raise NotImplementedError
 
     def _on_marketplace_offer_bound(self, gpu_count: int) -> None:
         return
+
+    def _input_text(self, widget_id: str) -> str:
+        return self.query_one(f"#{widget_id}", Input).value.strip()
+
+    def _model_source(self) -> tuple[str, str]:
+        return self._input_text(self.MODEL_FIELD_ID), self._input_text(self.REVISION_ID)
+
+    def _cancel_model_lookup(self) -> None:
+        if self._model_lookup_timer is not None:
+            self._model_lookup_timer.stop()
+            self._model_lookup_timer = None
+
+    def _schedule_model_lookup(self) -> None:
+        self._cancel_model_lookup()
+        model = self._input_text(self.MODEL_FIELD_ID)
+        if not model:
+            self._refresh_model_metadata()
+        elif _is_plausible_model_lookup(model):
+            self._model_lookup_timer = self.set_timer(
+                _MODEL_LOOKUP_DEBOUNCE_SECONDS,
+                self._refresh_model_metadata,
+                name=self.MODEL_LOOKUP_TIMER_NAME,
+            )
+        else:
+            self._last_model_lookup = None
+            self._show_incomplete_model_name()
+
+    def _refresh_model_metadata(self) -> None:
+        raise NotImplementedError
+
+    def _show_incomplete_model_name(self) -> None:
+        raise NotImplementedError
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        if self._select_deploy_option(event.option_list.id, event.option.id or ""):
+            _advance_deploy_focus(self, self.NAVIGATION_ORDER)
+
+    def _select_deploy_option(self, list_id: str | None, option_id: str) -> bool:
+        if list_id != self.MODEL_LIST_ID:
+            return False
+        self._apply_ranked_model_selection(option_id)
+        self._refresh_app_preview()
+        return True
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
+        if event.option_list.id == self.MODEL_LIST_ID:
+            self._apply_ranked_model_selection(event.option.id or "")
+            self._refresh_app_preview()
+
+    def _apply_ranked_model_selection(self, option_id: str) -> None:
+        selected = _model_from_option_id(option_id, self._ranked_models)
+        if selected is not None:
+            self.query_one(f"#{self.MODEL_FIELD_ID}", Input).value = selected.repo_id
+            self._model_selected(selected)
+
+    def _model_selected(self, model: ModelCandidate) -> None:
+        raise NotImplementedError
 
     def _switch_rank_mode(self, selected_mode: str | None) -> None:
         """Switch the model-suggestion source, reloading when it changes."""
@@ -855,50 +1051,29 @@ class _BaseDeployScreen(
                 return True
             self._provider = ComputeProvider(event.value)
             self._sync_prime_visibility()
-            if self._provider == ComputeProvider.PRIME:
-                if self._prime_offers:
-                    self._refresh_prime_offer_options()
-                    offer = self._prime_offers.get(self._selected_prime_offer_id or "")
-                    if offer is not None:
-                        self._bind_offer_gpu_shape(offer.gpu_type, offer.gpu_count)
-                else:
-                    self._refresh_prime_offers()
-            elif self._provider == ComputeProvider.VAST:
-                if self._vast_offers:
-                    self._refresh_vast_offer_options()
-                    vast_offer = self._vast_offers.get(self._selected_vast_offer_id or "")
-                    if vast_offer is not None:
-                        self._bind_offer_gpu_shape(vast_offer.gpu_type, vast_offer.gpu_count)
-                else:
-                    self._refresh_vast_offers()
-            elif self._provider == ComputeProvider.MODAL:
+            if self._provider == ComputeProvider.MODAL:
                 self._selected_gpu_type = self._last_modal_gpu_type
                 self._selected_prime_offer_id = None
                 self._selected_vast_offer_id = None
                 self._refresh_gpu_types()
+            elif self._provider == ComputeProvider.PRIME and not self._prime_offers:
+                self._refresh_prime_offers()
+            elif self._provider == ComputeProvider.VAST and not self._vast_offers:
+                self._refresh_vast_offers()
+            else:
+                self._refresh_offer_options(self._provider)
+                self._bind_selected_offer()
             self._refresh_app_preview()
             self._update_cost_preview(self.COST_PREVIEW_ID)
             return True
 
-        if select_id == self.VAST_OFFER_ID:
+        if select_id in (self.PRIME_OFFER_ID, self.VAST_OFFER_ID):
             if not isinstance(event.value, str):
                 return True
-            self._selected_vast_offer_id = event.value
-            if self._provider == ComputeProvider.VAST:
-                offer = self._vast_offers.get(event.value)
-                if offer is not None:
-                    self._bind_offer_gpu_shape(offer.gpu_type, offer.gpu_count)
-                self._update_cost_preview(self.COST_PREVIEW_ID)
-            return True
-
-        if select_id == self.PRIME_OFFER_ID:
-            if not isinstance(event.value, str):
-                return True
-            self._selected_prime_offer_id = event.value
-            if self._provider == ComputeProvider.PRIME:
-                offer = self._prime_offers.get(event.value)
-                if offer is not None:
-                    self._bind_offer_gpu_shape(offer.gpu_type, offer.gpu_count)
+            provider = ComputeProvider.PRIME if select_id == self.PRIME_OFFER_ID else ComputeProvider.VAST
+            self._select_offer(provider, event.value)
+            if self._provider == provider:
+                self._bind_selected_offer()
                 self._update_cost_preview(self.COST_PREVIEW_ID)
             return True
 
@@ -911,6 +1086,21 @@ class _BaseDeployScreen(
             return True
 
         return False
+
+    def _select_offer(self, provider: ComputeProvider, offer_id: str | None) -> None:
+        if provider == ComputeProvider.PRIME:
+            self._selected_prime_offer_id = offer_id
+        else:
+            self._selected_vast_offer_id = offer_id
+
+    def _bind_selected_offer(self) -> None:
+        offer: ComputeOffer | VastOffer | None
+        if self._provider == ComputeProvider.PRIME:
+            offer = self._prime_offers.get(self._selected_prime_offer_id or "")
+        else:
+            offer = self._vast_offers.get(self._selected_vast_offer_id or "")
+        if offer is not None:
+            self._bind_offer_gpu_shape(offer.gpu_type, offer.gpu_count)
 
     def _bind_offer_gpu_shape(self, gpu_type: str, gpu_count: int) -> None:
         self._selected_gpu_type = gpu_type
@@ -932,18 +1122,32 @@ class _BaseDeployScreen(
         elif event.button.id == self.DEPLOY_BTN_ID:
             self._do_deploy()
 
-    def _sync_provider_section_visibility(
-        self,
-        *,
-        provider_classes: tuple[tuple[str, ComputeProvider], ...],
-    ) -> None:
+    def _sync_prime_visibility(self) -> None:
+        subtitle = _gpu_panel_subtitle(self.BACKEND, self._provider)
+        subtitle_widget = self.query_one(f"#{self.GPU_SUBTITLE_ID}", Static)
+        subtitle_widget.update(subtitle)
+        subtitle_widget.set_class(not subtitle, "hidden")
+        reasons = _provider_field_reasons(self._provider)
+        fields = ((self.GPU_TYPE_ID, "gpu"), (self.GPU_COUNT_FIELD_ID, "gpu"), *self.RUNTIME_PROVIDER_FIELDS)
+        for field_id, reason in fields:
+            _disable_with_reason(self, f"#{field_id}", reasons.get(reason))
+        _disable_with_reason(
+            self, f"#{self.REVISION_ID}", refuse_deployment_revision(self._provider, self.BACKEND),
+        )
+
         advanced_visible = not self.query_one(f"#{self.ADVANCED_MARKER_ID}").has_class("hidden")
-        for provider_class, provider in provider_classes:
-            for widget in self.query(provider_class):
+        for provider in ComputeProvider:
+            for widget in self.query(f".{provider.value}-only"):
                 hide = self._provider != provider
                 if widget.has_class(self.ADVANCED_CLASS) and not advanced_visible:
                     hide = True
                 widget.set_class(hide, "hidden")
+
+    def _refresh_loaded_offers(self) -> None:
+        if self._prime_offers:
+            self._refresh_offer_options(ComputeProvider.PRIME)
+        if self._vast_offers:
+            self._refresh_offer_options(ComputeProvider.VAST)
 
     def _refresh_prime_offers(self) -> None:
         self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update(
@@ -965,35 +1169,7 @@ class _BaseDeployScreen(
 
     def on_prime_offers_loaded(self, message: PrimeOffersLoaded) -> None:
         self._prime_offers = {offer.id: offer for offer in message.offers}
-        self._refresh_prime_offer_options()
-
-    def _refresh_prime_offer_options(self) -> None:
-        required_vram_gb = self._required_vram_gb()
-        offers = _compatible_prime_offers(
-            list(self._prime_offers.values()),
-            required_vram_gb,
-            self.BACKEND,
-        )
-        options = _prime_offer_options(offers)
-        selector = self.query_one(f"#{self.PRIME_OFFER_ID}", Select)
-        if self._provider == ComputeProvider.PRIME:
-            selector.set_options(options)
-            if options:
-                self._selected_prime_offer_id = options[0][1]
-                selector.value = options[0][1]
-            else:
-                self._selected_prime_offer_id = None
-        else:
-            with selector.prevent(Select.Changed):
-                selector.set_options(options)
-                if options:
-                    self._selected_prime_offer_id = options[0][1]
-                    selector.value = options[0][1]
-                else:
-                    self._selected_prime_offer_id = None
-        self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update(
-            _prime_offer_status(len(options), required_vram_gb, self.BACKEND)
-        )
+        self._refresh_offer_options(ComputeProvider.PRIME)
 
     def on_prime_offers_failed(self, message: PrimeOffersFailed) -> None:
         self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update(
@@ -1024,7 +1200,7 @@ class _BaseDeployScreen(
 
     def on_vast_offers_loaded(self, message: VastOffersLoaded) -> None:
         self._vast_offers = {offer.id: offer for offer in message.offers}
-        self._refresh_vast_offer_options()
+        self._refresh_offer_options(ComputeProvider.VAST)
 
     def on_vast_offers_failed(self, message: VastOffersFailed) -> None:
         self.query_one(f"#{self.VAST_STATUS_ID}", Static).update(
@@ -1037,29 +1213,30 @@ class _BaseDeployScreen(
             or self._default_vast_disk_gb()
         )
 
-    def _refresh_vast_offer_options(self) -> None:
+    def _refresh_offer_options(self, provider: ComputeProvider) -> None:
         required_vram_gb = self._required_vram_gb()
-        offers = _compatible_vast_offers(list(self._vast_offers.values()), required_vram_gb)
-        options = _vast_offer_options(offers)
-        selector = self.query_one(f"#{self.VAST_OFFER_ID}", Select)
-        if self._provider == ComputeProvider.VAST:
-            selector.set_options(options)
-            if options:
-                self._selected_vast_offer_id = options[0][1]
-                selector.value = options[0][1]
-            else:
-                self._selected_vast_offer_id = None
+        if provider == ComputeProvider.PRIME:
+            prime_offers = _compatible_prime_offers(
+                list(self._prime_offers.values()), required_vram_gb, self.BACKEND,
+            )
+            options = _prime_offer_options(prime_offers)
+            status = _prime_offer_status(len(options), required_vram_gb)
+            selector_id, status_id = self.PRIME_OFFER_ID, self.PRIME_STATUS_ID
         else:
-            with selector.prevent(Select.Changed):
-                selector.set_options(options)
-                if options:
-                    self._selected_vast_offer_id = options[0][1]
-                    selector.value = options[0][1]
-                else:
-                    self._selected_vast_offer_id = None
-        self.query_one(f"#{self.VAST_STATUS_ID}", Static).update(
-            _vast_offer_status(len(options), required_vram_gb)
-        )
+            vast_offers = _compatible_vast_offers(list(self._vast_offers.values()), required_vram_gb)
+            options = _vast_offer_options(vast_offers)
+            status = _vast_offer_status(len(options), required_vram_gb)
+            selector_id, status_id = self.VAST_OFFER_ID, self.VAST_STATUS_ID
+        selector = self.query_one(f"#{selector_id}", Select)
+        # Refresh hidden offers without letting them bind a GPU to the active provider.
+        guard = nullcontext() if self._provider == provider else selector.prevent(Select.Changed)
+        with guard:
+            selector.set_options(options)
+            offer_id = options[0][1] if options else None
+            self._select_offer(provider, offer_id)
+            if offer_id is not None:
+                selector.value = offer_id
+        self.query_one(f"#{status_id}", Static).update(status)
 
     def _refresh_gpu_types(self) -> None:
         self.run_worker(
@@ -1119,6 +1296,37 @@ class _BaseDeployScreen(
             f"[$warning]Could not load cached models:[/$warning] {escape(message.error)}"
         )
 
+    def on_storage_loaded(self, message: StorageLoaded) -> None:
+        self._cached_models = _cached_models_from_snapshot(message.snapshot, self.BACKEND)
+        self._on_cached_models_updated()
+        self._has_cached_snapshot = True
+        if self._rank_mode == "cached":
+            self._show_cached_models()
+
+    def _on_cached_models_updated(self) -> None:
+        pass
+
+    def _cached_model_label(self, model: ModelCandidate) -> str:
+        return f"  {escape(model.repo_id)}"
+
+    def _set_ranked_models(self, models: list[ModelCandidate]) -> None:
+        self._ranked_models = models
+
+    def _show_cached_models(self) -> None:
+        self._set_ranked_models(list(self._cached_models))
+        options = [
+            Option(self._cached_model_label(model), id=f"model-{index}")
+            for index, model in enumerate(self._ranked_models)
+        ]
+        _set_option_list(self.query_one(f"#{self.MODEL_LIST_ID}", OptionList), options)
+        if options:
+            self._set_model_status("")
+            self._focus_model_list_if_pending()
+        elif not self._fall_back_to_downloads_ranking():
+            self._set_model_status(
+                f"[$warning]No cached {self.ENGINE_TITLE} models found in storage.[/$warning]"
+            )
+
     def _focus_model_list_if_pending(self) -> None:
         """Give the model picker focus once a requested ranking has loaded."""
         if not self._focus_model_list_when_loaded:
@@ -1169,6 +1377,26 @@ class _BaseDeployScreen(
         option_id = highlighted.id if highlighted is not None else ""
         return _model_from_option_id(option_id or "", self._ranked_models)
 
+    def _show_ranked_models(self, models: list[ModelCandidate], empty_text: str) -> None:
+        self._set_ranked_models(models)
+        options = []
+        for idx, model in enumerate(models):
+            downloads = f"{model.downloads:,}" if model.downloads is not None else "-"
+            likes = f"{model.likes:,}" if model.likes is not None else "-"
+            label = _model_row(model.repo_id, f"downloads={downloads:<10} likes={likes}")
+            options.append(Option(label, id=f"model-{idx}"))
+        _set_option_list(self.query_one(f"#{self.MODEL_LIST_ID}", OptionList), options)
+        self._set_model_status("" if models else empty_text)
+        if models:
+            self._focus_model_list_if_pending()
+
+    def _show_ranking_error(self, error: str) -> None:
+        self._set_ranked_models([])
+        _set_option_list(self.query_one(f"#{self.MODEL_LIST_ID}", OptionList), [])
+        self._set_model_status(
+            f"[$warning]Could not load model suggestions:[/$warning] {escape(error)} [dim](manual input still works)[/dim]"
+        )
+
     def _apply_provider_and_gpu(self, config: DeploymentConfig) -> bool:
         """Validate GPU count/type and bind Prime or Vast offer options onto ``config``."""
         gpu_type = normalize_gpu_type(self._selected_gpu_type or "")
@@ -1217,41 +1445,24 @@ class _BaseDeployScreen(
             config.gpu_count = vast_offer.gpu_count
         return True
 
-    def _apply_deployment_names(self, config: DeploymentConfig, model_hint: str | None) -> None:
-        instance_override = self.query_one(f"#{self.INSTANCE_NAME_ID}", Input).value.strip()
-        app_override = self.query_one(f"#{self.APP_NAME_ID}", Input).value.strip()
+    def _deployment_names(self, model_hint: str | None) -> tuple[str, str]:
+        instance_override = self._input_text(self.INSTANCE_NAME_ID)
+        app_override = self._input_text(self.APP_NAME_ID)
         if app_override:
-            config.app_name = app_override
-            config.instance_name = slugify_instance_name(instance_override or app_override)
-        elif instance_override:
-            config.instance_name = slugify_instance_name(instance_override)
-            config.app_name = build_deployment_name(
-                config.provider, config.backend, config.instance_name
-            )
-        else:
-            config.instance_name = auto_instance_name_for_backend(config.backend, model_hint)
-            config.app_name = build_deployment_name(
-                config.provider, config.backend, config.instance_name
-            )
+            return slugify_instance_name(instance_override or app_override), app_override
+        instance = auto_instance_name_for_backend(self.BACKEND, instance_override or model_hint)
+        return instance, build_deployment_name(self._provider, self.BACKEND, instance)
 
     def _update_app_preview_for(self, model_hint: str) -> None:
-        instance_override = self.query_one(f"#{self.INSTANCE_NAME_ID}", Input).value.strip()
-        app_override = self.query_one(f"#{self.APP_NAME_ID}", Input).value.strip()
-        if app_override:
-            preview = app_override
-        elif instance_override:
-            preview = build_deployment_name(self._provider, self.BACKEND, instance_override)
-        else:
-            preview = build_deployment_name(
-                self._provider,
-                self.BACKEND,
-                auto_instance_name_for_backend(self.BACKEND, model_hint),
-            )
+        _, preview = self._deployment_names(model_hint)
         self.query_one(f"#{self.APP_PREVIEW_ID}", Static).update(
             f"[dim]App name preview: {escape(preview)}[/dim]"
         )
 
-    def _finalize_and_submit_deploy(self, config: DeploymentConfig) -> None:
+    def _finalize_and_submit_deploy(self, config: DeploymentConfig, model_hint: str | None) -> None:
+        config.instance_name, config.app_name = self._deployment_names(model_hint)
+        config.do_warmup = config.do_deploy and self.query_one(f"#{self.WARMUP_ID}", Switch).value
+        config.show_debug_logs = self.query_one(f"#{self.DEBUG_LOGS_ID}", Switch).value
         try:
             self.query_one(VisionOptions).apply(config)
         except ValueError as exc:
@@ -1271,6 +1482,20 @@ class _BaseDeployScreen(
 
     def action_open_storage(self) -> None:
         self.app.action_push_storage(self.BACKEND)
+
+    def action_predownload_highlighted(self) -> None:
+        selected = self._highlighted_ranked_model()
+        if selected is None:
+            self.app.notify("Highlight a model in Model ranking first.", severity="warning", timeout=5)
+            return
+        options = {"quant": self._predownload_quant(selected)} if self.BACKEND == BackendType.LLAMACPP else {}
+        self.app.begin_storage_predownload(
+            backend=self.BACKEND, model_id=selected.repo_id,
+            revision=self._input_text(self.REVISION_ID) or None, **options,
+        )
+
+    def _predownload_quant(self, model: ModelCandidate) -> str | None:
+        return None
 
 
 class BackendSelectScreen(CopyEnabledScreen):
@@ -1330,6 +1555,22 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
     """llama.cpp deploy form."""
 
     BACKEND = BackendType.LLAMACPP
+    ENGINE_TITLE = "llama.cpp"
+    FORM_SUFFIX = "llama"
+    INSTANCE_NAME_HINT = "Auto-derived from repo if blank"
+    APP_NAME_HINT = "Advanced: explicit provider resource name"
+    VAST_DISK_DEFAULT = str(DEFAULT_VAST_DISK_GB)
+    VAST_DISK_HINT = "Rented alongside the GPU and included in the quoted price"
+    MODEL_FIELD_ID = "repo-id"
+    REVISION_ID = "revision"
+    MODEL_LOOKUP_TIMER_NAME = "llamacpp-quantization-lookup-debounce"
+    WARMUP_ID = "warmup"
+    DEBUG_LOGS_ID = "show-debug-logs-llama"
+    RUNTIME_PROVIDER_FIELDS = (
+        ("host-input", "host"),
+        ("port-input", "port"),
+        ("llama-image-no-cache", "image_no_cache"),
+    )
     FEEDBACK_ID = "#llama-deploy-feedback"
     ADVANCED_CLASS = "llama-advanced"
     RANK_MODE_ID = "llama-rank-mode"
@@ -1358,15 +1599,6 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
     WORKER_PREFIX = "llamacpp"
     GPU_WORKER_NAME = "llama-fetch-gpu-types"
 
-    BINDINGS = [
-        Binding("up", "navigate_option_list_up", show=False, priority=True),
-        Binding("down", "navigate_option_list_down", show=False, priority=True),
-        Binding("escape", "pop_screen", "Back", show=True),
-        Binding("ctrl+d", "do_deploy", "Deploy", show=True, priority=True),
-        Binding("ctrl+s", "open_storage", "Storage", show=True),
-        Binding("p", "predownload_highlighted", "Pre-download", show=True),
-    ]
-    _MODEL_LIST_ID = "llama-model-list"
     OPTION_LIST_IDS = ("llama-model-list", "llama-quant-list")
     NAVIGATION_ORDER = (
         "llama-rank-mode",
@@ -1405,201 +1637,35 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         "deploy-btn",
     )
 
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="screen-scroll"):
-            yield Static(screen_title("Advanced deploy", "llama.cpp", steps=ADVANCED_DEPLOY_STEPS, current=1))
-            yield Static("", classes="deploy-spacer")
+    def _model_fields(self) -> ComposeResult:
+        yield FormField(
+            "Hugging Face repo-id", "repo-id",
+            placeholder="e.g., Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+        )
+        yield FormField("Quant pattern", "quant", default="Q4_K_M")
+        yield Static("[dim]Quantizations: enter repo-id to detect GGUF variants[/dim]", id="llama-quant-status")
+        yield OptionList(id="llama-quant-list")
 
-            group = Vertical(classes="deploy-group")
-            group.border_title = "Model"
-            with group:
-                yield Select(
-                    options=[
-                        ("Cached in storage", "cached"),
-                        ("Top 10 downloads on Hugging Face", "downloads"),
-                        ("Trending on Hugging Face", "trending"),
-                    ],
-                    value="cached",
-                    allow_blank=False,
-                    id="llama-rank-mode",
-                )
-                yield Static("[dim]Loading model suggestions...[/dim]", id="llama-model-status")
-                yield OptionList(id="llama-model-list")
+    def _advanced_model_fields(self) -> ComposeResult:
+        yield ToggleField("Warm up after deploy", "warmup", default=True, classes=self.ADVANCED_CLASS)
+        yield FormField("HF revision (optional)", "revision", classes=self.ADVANCED_CLASS)
 
-                yield FormField(
-                    "Hugging Face repo-id",
-                    "repo-id",
-                    placeholder="e.g., Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-                )
-                yield FormField("Quant pattern", "quant", default="Q4_K_M")
-                yield Static("[dim]Quantizations: enter repo-id to detect GGUF variants[/dim]", id="llama-quant-status")
-                yield OptionList(id="llama-quant-list")
-
-            group = Vertical(classes="deploy-group")
-            group.border_title = "Compute"
-            with group:
-                yield Static("Provider", classes="form-label")
-                yield Select(
-                    options=[
-                        ("Modal", "modal"),
-                        ("Prime Intellect", "prime"),
-                        ("Vast.ai", "vast"),
-                    ],
-                    value="modal",
-                    allow_blank=False,
-                    id="provider-llama",
-                )
-                yield Static("Prime GPU offer", classes="form-label prime-only")
-                yield Select(
-                    options=[],
-                    prompt="Select an exact live Prime offer",
-                    id="prime-offer-llama",
-                    classes="prime-only",
-                )
-                yield Static(
-                    "[dim]Prime offers are secure, on-demand availability sorted by price.[/dim]",
-                    id="prime-offer-status-llama",
-                    classes="prime-only",
-                )
-                yield Static("Vast.ai rental", classes="form-label vast-only")
-                yield Select(
-                    options=[],
-                    prompt="Select a live Vast.ai rental",
-                    id="vast-offer-llama",
-                    classes="vast-only",
-                )
-                yield Static(
-                    "[dim]Vast.ai rentals are priced including disk.[/dim]",
-                    id="vast-offer-status-llama",
-                    classes="vast-only",
-                )
-
-                # Options
-                gpu_panel = Vertical(classes="gpu-config-panel")
-                gpu_panel.border_title = "GPU configuration"
-                with gpu_panel:
-                    yield Static(
-                        "",
-                        id="gpu-config-subtitle-llama",
-                        classes="form-section-subtitle hidden",
-                    )
-                    with Horizontal(id="gpu-config-row-llama", classes="gpu-config-main-row"):
-                        with Vertical(id="gpu-type-group-llama"):
-                            yield Static("GPU type", classes="form-label")
-                            yield Select(
-                                options=[(DEFAULT_GPU_TYPE, DEFAULT_GPU_TYPE)],
-                                prompt="Select GPU type",
-                                value=DEFAULT_GPU_TYPE,
-                                id="gpu-type-llama",
-                            )
-                        with Vertical(id="gpu-count-group-llama"):
-                            yield Static("GPU count", classes="form-label")
-                            yield Input(
-                                value=str(DEFAULT_GPU_COUNT),
-                                placeholder="1",
-                                id="gpu-count-llama",
-                                type="integer",
-                            )
-                    yield Static("", id="llama-cost-preview")
-
-            # Advanced options (collapsed by default). Image input defaults to
-            # automatic, so its projector overrides ride here too.
-            yield Button("Advanced options...", id="toggle-advanced-llama", variant="default")
-            yield VisionOptions(BackendType.LLAMACPP, classes="llama-advanced")
-            yield ToggleField("Warm up after deploy", "warmup", default=True, classes="llama-advanced")
-            yield FormField("HF revision (optional)", "revision", classes="llama-advanced")
-            yield ToggleField(
-                "Attach persistent cache disk",
-                "prime-auto-disk-llama",
-                default=True,
-                classes="llama-advanced prime-only",
-            )
-            yield FormField(
-                "Prime disk ID (optional)",
-                "prime-disk-id-llama",
-                hint="Leave blank to auto-attach a persistent cache disk",
-                classes="llama-advanced prime-only",
-            )
-            yield ToggleField(
-                "Use direct HTTP fallback (insecure)",
-                "prime-insecure-http-llama",
-                default=False,
-                classes="llama-advanced prime-only",
-            )
-            yield ToggleField(
-                "Keep failed Prime pod (billing may continue)",
-                "prime-keep-failed-llama",
-                default=False,
-                classes="llama-advanced prime-only",
-            )
-            yield FormField(
-                "Vast disk size (GB)",
-                "vast-disk-llama",
-                default=str(DEFAULT_VAST_DISK_GB),
-                input_type="integer",
-                hint="Rented alongside the GPU and included in the quoted price",
-                classes="llama-advanced vast-only",
-            )
-            yield Static("Runtime", classes="form-group-heading llama-advanced")
-            yield ToggleField(
-                "Enable DSpark speculative decoding", "dspark-llama", default=False,
-                classes="llama-advanced modal-only",
-            )
-            yield FormField(
-                "DSpark draft repo (optional)", "dspark-repo-llama", classes="llama-advanced modal-only",
-            )
-            yield FormField(
-                "DSpark draft file (optional)", "dspark-file-llama", classes="llama-advanced modal-only",
-            )
-            yield FormField(
-                "Server args",
-                "server-args",
-                hint="e.g., --ctx-size 65536",
-                classes="llama-advanced",
-            )
-            yield FormField("Host", "host-input", default="0.0.0.0", classes="llama-advanced")
-            yield FormField("Port", "port-input", default="8080", classes="llama-advanced")
-            yield FormField(
-                "n_gpu_layers (blank=auto)",
-                "n-gpu-layers",
-                classes="llama-advanced",
-            )
-            yield ToggleField(
-                "Force fresh llama.cpp image pull/build (ignore cache)",
-                "llama-image-no-cache",
-                default=False,
-                classes="llama-advanced",
-            )
-            yield ToggleField(
-                "Show debug logs (full raw backend logs)",
-                "show-debug-logs-llama",
-                default=False,
-                classes="llama-advanced",
-            )
-
-            yield Static("")
-            yield Static("Naming", classes="form-group-heading llama-advanced")
-            yield FormField(
-                "Instance name (optional)",
-                "instance-name-llama",
-                hint="Auto-derived from repo if blank",
-                classes="llama-advanced",
-            )
-            yield FormField(
-                "App name override (optional)",
-                "app-name-llama",
-                hint="Advanced: explicit provider resource name",
-                classes="llama-advanced",
-            )
-            yield Static(
-                "[dim]App name preview: auto[/dim]",
-                id="llama-app-preview",
-                classes="llama-advanced",
-            )
-            with Horizontal(id="llama-deploy-actions"):
-                yield Button("Deploy", id="deploy-btn", variant="primary")
-                yield Static("", id="llama-deploy-feedback")
-        yield FittedFooter()
+    def _runtime_fields(self) -> ComposeResult:
+        advanced = self.ADVANCED_CLASS
+        modal = f"{advanced} modal-only"
+        yield Static("Runtime", classes=f"form-group-heading {advanced}")
+        yield ToggleField("Enable DSpark speculative decoding", "dspark-llama", classes=modal)
+        yield FormField("DSpark draft repo (optional)", "dspark-repo-llama", classes=modal)
+        yield FormField("DSpark draft file (optional)", "dspark-file-llama", classes=modal)
+        yield FormField("Server args", "server-args", hint="e.g., --ctx-size 65536", classes=advanced)
+        yield FormField("Host", "host-input", default="0.0.0.0", classes=advanced)
+        yield FormField("Port", "port-input", default="8080", classes=advanced)
+        yield FormField("n_gpu_layers (blank=auto)", "n-gpu-layers", classes=advanced)
+        yield ToggleField(
+            "Force fresh llama.cpp image pull/build (ignore cache)", "llama-image-no-cache", classes=advanced,
+        )
+        yield ToggleField("Show debug logs (full raw backend logs)", "show-debug-logs-llama", classes=advanced)
+        yield Static("")
 
     def on_mount(self) -> None:
         self._init_shared_deploy_state()
@@ -1610,25 +1676,9 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         self._repo_to_compatibility: dict[
             tuple[str, str], tuple[str, str, str | None]
         ] = {}
-        self._last_quant_lookup: tuple[str, str] | None = None
-        self._quant_lookup_timer: Timer | None = None
         self._updating_quant_input = False
         self._quant_touched = False
-        initial_hidden: list[Widget] = []
-        for list_id in ("#llama-model-list", "#llama-quant-list"):
-            widget = self.query_one(list_id, OptionList)
-            widget.add_class("hidden", update=False)
-            initial_hidden.append(widget)
-        for selector in (".llama-advanced", ".prime-only", ".vast-only"):
-            for widget in self.query(selector):
-                widget.add_class("hidden", update=False)
-                initial_hidden.append(widget)
-        self.app.stylesheet.update_nodes(initial_hidden)
-        self.query_one("#llama-rank-mode", Select).value = "cached"
-        self.query_one("#llama-rank-mode", Select).focus()
-        self._refresh_gpu_types()
-        self._set_model_status("[dim]Loading cached models from storage...[/dim]")
-        self._refresh_cached_models_from_storage()
+        self._start_model_browser()
         self._refresh_app_preview()
         self._update_cost_preview("llama-cost-preview")
 
@@ -1641,24 +1691,11 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
     def _set_rank_mode(self, selected_mode: str | None) -> None:
         self._switch_rank_mode(selected_mode)
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_list.id == "llama-model-list":
-            self._apply_ranked_model_selection(event.option.id or "")
-            self._refresh_app_preview()
-            _advance_deploy_focus(self, self.NAVIGATION_ORDER)
-            return
-
-        if event.option_list.id == "llama-quant-list":
-            self._apply_quant_selection(event.option.id or "")
-            _advance_deploy_focus(self, self.NAVIGATION_ORDER)
-            return
-
-    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        """Mirror highlighted model into repo-id for keyboard-first flow."""
-        if event.option_list.id != "llama-model-list":
-            return
-        self._apply_ranked_model_selection(event.option.id or "")
-        self._refresh_app_preview()
+    def _select_deploy_option(self, list_id: str | None, option_id: str) -> bool:
+        if list_id == "llama-quant-list":
+            self._apply_quant_selection(option_id)
+            return True
+        return super()._select_deploy_option(list_id, option_id)
 
     def on_input_changed(self, event: Input.Changed) -> None:
         super().on_input_changed(event)
@@ -1667,39 +1704,11 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         if event.input.id in {"repo-id", "instance-name-llama", "app-name-llama"}:
             self._refresh_app_preview()
         if event.input.id in {"repo-id", "revision"}:
-            self._schedule_quantization_lookup()
+            self._schedule_model_lookup()
         if event.input.id in {"repo-id", "quant"}:
-            if self._prime_offers:
-                self._refresh_prime_offer_options()
-            if self._vast_offers:
-                self._refresh_vast_offer_options()
+            self._refresh_loaded_offers()
         if event.input.id == "gpu-count-llama":
             self._update_cost_preview("llama-cost-preview")
-
-    def _sync_prime_visibility(self) -> None:
-        subtitle = _gpu_panel_subtitle(BackendType.LLAMACPP, self._provider)
-        subtitle_widget = self.query_one("#gpu-config-subtitle-llama", Static)
-        subtitle_widget.update(subtitle)
-        subtitle_widget.set_class(not subtitle, "hidden")
-        reasons = _provider_field_reasons(self._provider)
-        offer_bound = self._provider in (ComputeProvider.PRIME, ComputeProvider.VAST)
-        for field_id in ("#gpu-type-llama", "#gpu-count-llama"):
-            _disable_with_reason(self, field_id, reasons.get("gpu") if offer_bound else None)
-        for field_id, key in (
-            ("#host-input", "host"),
-            ("#port-input", "port"),
-            ("#llama-image-no-cache", "image_no_cache"),
-        ):
-            _disable_with_reason(self, field_id, reasons.get(key))
-        revision_reason = refuse_deployment_revision(self._provider, BackendType.LLAMACPP)
-        _disable_with_reason(self, "#revision", revision_reason)
-        self._sync_provider_section_visibility(
-            provider_classes=(
-                (".modal-only", ComputeProvider.MODAL),
-                (".prime-only", ComputeProvider.PRIME),
-                (".vast-only", ComputeProvider.VAST),
-            )
-        )
 
     def _current_llamacpp_required_vram(self) -> float | None:
         repo_key = self.query_one("#repo-id", Input).value.strip().casefold()
@@ -1711,52 +1720,23 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
     def on_llama_cpp_models_loaded(self, message: LlamaCppModelsLoaded) -> None:
         if message.mode != self._rank_mode:
             return
-        self._ranked_models = message.models
-        self._repo_to_quants = {model.repo_id.casefold(): model.quantizations for model in message.models}
-        model_list = self.query_one("#llama-model-list", OptionList)
-        options = []
-        for idx, model in enumerate(message.models):
-            downloads = f"{model.downloads:,}" if model.downloads is not None else "-"
-            likes = f"{model.likes:,}" if model.likes is not None else "-"
-            label = _model_row(model.repo_id, f"downloads={downloads:<10} likes={likes}")
-            options.append(Option(label, id=f"model-{idx}"))
-        _set_option_list(model_list, options)
+        self._show_ranked_models(message.models, "[$warning]No matching GGUF text-generation models found.[/$warning]")
 
-        if message.models:
-            self._set_model_status("")
-            self._focus_model_list_if_pending()
-        else:
-            self._set_model_status("[$warning]No matching GGUF text-generation models found.[/$warning]")
-            self._repo_to_quants = {}
-
-    def on_storage_loaded(self, message: StorageLoaded) -> None:
-        self._cached_models = _cached_models_from_snapshot(message.snapshot, BackendType.LLAMACPP)
+    def _on_cached_models_updated(self) -> None:
         self._cached_repo_to_quants = {model.repo_id.casefold(): model.quantizations for model in self._cached_models}
-        self._has_cached_snapshot = True
-        if self._rank_mode == "cached":
-            self._show_cached_models()
 
     def on_llama_cpp_models_failed(self, message: LlamaCppModelsFailed) -> None:
         if message.mode != self._rank_mode:
             return
-        self._ranked_models = []
-        self._repo_to_quants = {}
-        _set_option_list(self.query_one("#llama-model-list", OptionList), [])
-        self._set_model_status(
-            f"[$warning]Could not load model suggestions:[/$warning] {escape(message.error)} [dim](manual input still works)[/dim]"
-        )
+        self._show_ranking_error(message.error)
 
     def on_llama_cpp_quants_loaded(self, message: LlamaCppQuantsLoaded) -> None:
-        current_repo = self.query_one("#repo-id", Input).value.strip()
-        current_revision = self.query_one("#revision", Input).value.strip()
-        if message.repo_id.strip().casefold() != current_repo.casefold():
+        metadata_key = self._quant_lookup_key(message.repo_id, message.revision)
+        if self._quant_lookup_key(*self._model_source()) != metadata_key:
             return
-        if (message.revision or "").strip() != current_revision:
-            return
-        repo_key = current_repo.casefold()
+        repo_key, _ = metadata_key
         self._repo_to_quants[repo_key] = tuple(message.quantizations)
         self._repo_to_quant_vram[repo_key] = _normalize_vram_map(message.vram_gb_by_quant)
-        metadata_key = (repo_key, (message.revision or "").strip())
         self._repo_to_architecture[metadata_key] = message.architecture
         self._repo_to_compatibility[metadata_key] = (
             message.compatibility_status,
@@ -1789,54 +1769,33 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
                 f"[dim]Quantizations:[/dim] "
                 f"[$warning]Compatibility unknown:[/$warning] {escape(detail)}"
             )
-        if self._prime_offers:
-            self._refresh_prime_offer_options()
-        if self._vast_offers:
-            self._refresh_vast_offer_options()
+        self._refresh_loaded_offers()
 
     def on_llama_cpp_quants_failed(self, message: LlamaCppQuantsFailed) -> None:
-        current_repo = self.query_one("#repo-id", Input).value.strip()
-        current_revision = self.query_one("#revision", Input).value.strip()
-        if message.repo_id.strip().casefold() != current_repo.casefold():
-            return
-        if (message.revision or "").strip() != current_revision:
+        if self._quant_lookup_key(message.repo_id, message.revision) != self._quant_lookup_key(*self._model_source()):
             return
         _set_option_list(self.query_one("#llama-quant-list", OptionList), [])
         self._set_quant_status(
             f"[$warning]Could not load quantizations:[/$warning] {escape(message.error)} [dim](manual quant still works)[/dim]"
         )
 
-    def action_predownload_highlighted(self) -> None:
-        selected = self._highlighted_ranked_model()
-        if selected is None:
-            self.app.notify("Highlight a model in Model ranking first.", severity="warning", timeout=5)
-            return
-        quant = self.query_one("#quant", Input).value.strip() or None
-        if quant is None and selected.quantizations:
-            quant = selected.quantizations[0]
-        revision = self.query_one("#revision", Input).value.strip() or None
-        self.app.begin_storage_predownload(
-            backend=BackendType.LLAMACPP,
-            model_id=selected.repo_id,
-            quant=quant,
-            revision=revision,
-        )
+    def _predownload_quant(self, model: ModelCandidate) -> str | None:
+        return self._input_text("quant") or next(iter(model.quantizations), None)
 
     def _do_deploy(self) -> None:
         config = DeploymentConfig(
             backend=BackendType.LLAMACPP,
             provider=self._provider,
         )
-        config.repo_id = self.query_one("#repo-id", Input).value.strip() or None
+        repo_id, revision = self._model_source()
+        config.repo_id = repo_id or None
         if not config.repo_id:
             self._reject("Enter a Hugging Face repo-id before deploying.", "#repo-id")
             return
-        config.quant = self.query_one("#quant", Input).value.strip() or None
+        config.quant = self._input_text("quant") or None
         config.required_vram_gb = self._current_llamacpp_required_vram()
-        rev = self.query_one("#revision", Input).value.strip()
-        config.revision = rev or None
-        repo_key = (config.repo_id or "").casefold()
-        metadata_key = (repo_key, rev)
+        config.revision = revision or None
+        metadata_key = self._quant_lookup_key(repo_id, revision)
         config.gguf_architecture = self._repo_to_architecture.get(metadata_key)
         compatibility = self._repo_to_compatibility.get(metadata_key)
         if compatibility is not None:
@@ -1847,9 +1806,6 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
                 return
 
         config.preload = False
-        config.do_deploy = True
-        config.do_warmup = self.query_one("#warmup", Switch).value
-        config.show_debug_logs = self.query_one("#show-debug-logs-llama", Switch).value
 
         if not self._apply_provider_and_gpu(config):
             return
@@ -1878,43 +1834,28 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
                 return
         config.llamacpp_image_no_cache = self.query_one("#llama-image-no-cache", Switch).value
 
-        self._apply_deployment_names(config, config.repo_id)
-        self._finalize_and_submit_deploy(config)
+        self._finalize_and_submit_deploy(config, config.repo_id)
 
     def _set_quant_status(self, text: str) -> None:
         self.query_one("#llama-quant-status", Static).update(text)
 
-    def _show_cached_models(self) -> None:
-        self._ranked_models = list(self._cached_models)
-        self._repo_to_quants = {model.repo_id.casefold(): model.quantizations for model in self._ranked_models}
-        model_list = self.query_one("#llama-model-list", OptionList)
-        options = []
-        for idx, model in enumerate(self._ranked_models):
-            quant_preview = ", ".join(model.quantizations[:3]) if model.quantizations else "-"
-            if len(model.quantizations) > 3:
-                quant_preview = f"{quant_preview}, ..."
-            label = _model_row(model.repo_id, quant_preview)
-            options.append(Option(label, id=f"model-{idx}"))
-        _set_option_list(model_list, options)
-        if self._ranked_models:
-            self._set_model_status("")
-            self._focus_model_list_if_pending()
-        elif self._fall_back_to_downloads_ranking():
-            return
-        else:
-            self._set_model_status("[$warning]No cached llama.cpp models found in storage.[/$warning]")
+    def _set_ranked_models(self, models: list[ModelCandidate]) -> None:
+        super()._set_ranked_models(models)
+        self._repo_to_quants = {model.repo_id.casefold(): model.quantizations for model in models}
 
-    def _apply_ranked_model_selection(self, option_id: str) -> None:
-        selected = _model_from_option_id(option_id, self._ranked_models)
-        if selected is None:
-            return
-        self.query_one("#repo-id", Input).value = selected.repo_id
+    def _cached_model_label(self, model: ModelCandidate) -> str:
+        preview = ", ".join(model.quantizations[:3]) or "-"
+        if len(model.quantizations) > 3:
+            preview += ", ..."
+        return _model_row(model.repo_id, preview)
+
+    def _model_selected(self, model: ModelCandidate) -> None:
         self._quant_touched = False
-        repo_key = selected.repo_id.casefold()
+        repo_key = model.repo_id.casefold()
         cached_vram = self._repo_to_quant_vram.get(repo_key, {})
-        if selected.quantizations:
+        if model.quantizations:
             self._apply_quantizations(
-                self._display_quantizations_for_repo(repo_key, list(selected.quantizations)),
+                self._display_quantizations_for_repo(repo_key, list(model.quantizations)),
                 auto_select=True,
                 vram_gb_by_quant=cached_vram,
             )
@@ -1922,7 +1863,6 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
                 self._lookup_quantizations_for_current_repo()
         else:
             self._lookup_quantizations_for_current_repo(force_refresh=True)
-        self._refresh_app_preview()
 
     def _display_quantizations_for_repo(self, repo_key: str, quantizations: list[str]) -> list[str]:
         cached_quants = self._cached_repo_to_quants.get(repo_key) or ()
@@ -1936,17 +1876,16 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         return {quant.strip().upper() for quant in self._cached_repo_to_quants.get(repo_key, ())}
 
     def _lookup_quantizations_for_current_repo(self, force_refresh: bool = False) -> None:
-        self._cancel_quantization_lookup()
-        repo_id = self.query_one("#repo-id", Input).value.strip()
-        revision = self.query_one("#revision", Input).value.strip()
+        self._cancel_model_lookup()
+        repo_id, revision = self._model_source()
         if not repo_id:
             _set_option_list(self.query_one("#llama-quant-list", OptionList), [])
             self._set_quant_status("[dim]Quantizations: enter repo-id to detect GGUF variants[/dim]")
-            self._last_quant_lookup = None
+            self._last_model_lookup = None
             return
 
-        repo_key = repo_id.casefold()
-        cache_key = (repo_key, revision)
+        cache_key = self._quant_lookup_key(repo_id, revision)
+        repo_key, _ = cache_key
         cached_quants = self._repo_to_quants.get(repo_key)
         cached_vram = self._repo_to_quant_vram.get(repo_key, {})
         if cached_quants is not None and not force_refresh:
@@ -1958,39 +1897,24 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
             if cached_vram or not cached_quants:
                 return
 
-        if not force_refresh and cache_key == self._last_quant_lookup:
+        if not force_refresh and cache_key == self._last_model_lookup:
             return
-        self._last_quant_lookup = cache_key
+        self._last_model_lookup = cache_key
 
         self._set_quant_status("[dim]Loading quantizations...[/dim]")
         self.app.begin_fetch_llamacpp_quants(repo_id, revision or None, self)
 
-    def _cancel_quantization_lookup(self) -> None:
-        timer = self._quant_lookup_timer
-        self._quant_lookup_timer = None
-        if timer is not None:
-            timer.stop()
+    _cancel_quantization_lookup = _BaseDeployScreen._cancel_model_lookup
 
-    def _schedule_quantization_lookup(self) -> None:
-        """Debounce remote GGUF metadata lookups while the user is typing."""
-        self._cancel_quantization_lookup()
-        repo_id = self.query_one("#repo-id", Input).value.strip()
-        if not repo_id:
-            self._lookup_quantizations_for_current_repo()
-            return
-        if not _is_plausible_model_lookup(repo_id):
-            self._last_quant_lookup = None
-            self._set_quant_status("[dim]Quantizations: finish entering the repo-id[/dim]")
-            return
-        self._quant_lookup_timer = self.set_timer(
-            _MODEL_LOOKUP_DEBOUNCE_SECONDS,
-            self._run_scheduled_quantization_lookup,
-            name="llamacpp-quantization-lookup-debounce",
-        )
+    @staticmethod
+    def _quant_lookup_key(repo_id: str, revision: str | None) -> tuple[str, str]:
+        return repo_id.strip().casefold(), (revision or "").strip()
 
-    def _run_scheduled_quantization_lookup(self) -> None:
-        self._quant_lookup_timer = None
+    def _refresh_model_metadata(self) -> None:
         self._lookup_quantizations_for_current_repo()
+
+    def _show_incomplete_model_name(self) -> None:
+        self._set_quant_status("[dim]Quantizations: finish entering the repo-id[/dim]")
 
     def _apply_quantizations(
         self,
@@ -2047,15 +1971,22 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
             self._updating_quant_input = False
         self._quant_touched = True
 
-    def _refresh_app_preview(self) -> None:
-        repo_id = self.query_one("#repo-id", Input).value.strip()
-        self._update_app_preview_for(repo_id or "default")
-
-
 class VllmDeployScreen(_BaseDeployScreen):
     """vLLM deploy form."""
 
     BACKEND = BackendType.VLLM
+    ENGINE_TITLE = "vLLM"
+    FORM_SUFFIX = "vllm"
+    INSTANCE_NAME_HINT = "Auto-derived from model if blank"
+    APP_NAME_HINT = "Advanced: explicit deployment name"
+    # Leave the disk field blank so the rental is sized for the weights.
+    VAST_DISK_HINT = "Blank sizes it for the model; rented with the GPU and included in the quoted price"
+    MODEL_FIELD_ID = "model-name"
+    REVISION_ID = "model-revision"
+    MODEL_LOOKUP_TIMER_NAME = "vllm-memory-lookup-debounce"
+    WARMUP_ID = "warmup-vllm"
+    DEBUG_LOGS_ID = "show-debug-logs-vllm"
+    RUNTIME_PROVIDER_FIELDS = (("n-gpu", "gpu"),)
     FEEDBACK_ID = "#vllm-deploy-feedback"
     ADVANCED_CLASS = "vllm-advanced"
     RANK_MODE_ID = "vllm-rank-mode"
@@ -2084,15 +2015,6 @@ class VllmDeployScreen(_BaseDeployScreen):
     WORKER_PREFIX = "vllm"
     GPU_WORKER_NAME = "vllm-fetch-gpu-types"
 
-    BINDINGS = [
-        Binding("up", "navigate_option_list_up", show=False, priority=True),
-        Binding("down", "navigate_option_list_down", show=False, priority=True),
-        Binding("escape", "pop_screen", "Back", show=True),
-        Binding("ctrl+d", "do_deploy", "Deploy", show=True, priority=True),
-        Binding("ctrl+s", "open_storage", "Storage", show=True),
-        Binding("p", "predownload_highlighted", "Pre-download", show=True),
-    ]
-    _MODEL_LIST_ID = "vllm-model-list"
     OPTION_LIST_IDS = ("vllm-model-list",)
     NAVIGATION_ORDER = (
         "vllm-rank-mode",
@@ -2130,270 +2052,66 @@ class VllmDeployScreen(_BaseDeployScreen):
         "deploy-vllm-btn",
     )
 
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="screen-scroll"):
-            yield Static(screen_title("Advanced deploy", "vLLM", steps=ADVANCED_DEPLOY_STEPS, current=1))
-            yield Static("", classes="deploy-spacer")
+    def _model_fields(self) -> ComposeResult:
+        yield FormField("Model name", "model-name")
+        yield Static("[dim]Estimated VRAM: enter model name to compute[/dim]", id="vllm-vram-status")
 
-            group = Vertical(classes="deploy-group")
-            group.border_title = "Model"
-            with group:
-                yield Select(
-                    options=[
-                        ("Cached in storage", "cached"),
-                        ("Top 10 downloads on Hugging Face", "downloads"),
-                        ("Trending on Hugging Face", "trending"),
-                    ],
-                    value="cached",
-                    allow_blank=False,
-                    id="vllm-rank-mode",
-                )
-                yield Static("[dim]Loading model suggestions...[/dim]", id="vllm-model-status")
-                yield OptionList(id="vllm-model-list")
+    def _advanced_model_fields(self) -> ComposeResult:
+        yield FormField(
+            "Tensor parallel size (optional)", "n-gpu", input_type="integer",
+            hint="Blank shards across all attached GPUs", classes=self.ADVANCED_CLASS,
+        )
+        yield FormField(
+            "Model revision (optional)", "model-revision",
+            hint="Leave blank to use default branch", classes=self.ADVANCED_CLASS,
+        )
 
-                yield FormField(
-                    "Model name",
-                    "model-name",
-                )
-                yield Static("[dim]Estimated VRAM: enter model name to compute[/dim]", id="vllm-vram-status")
-            group = Vertical(classes="deploy-group")
-            group.border_title = "Compute"
-            with group:
-                yield Static("Provider", classes="form-label")
-                yield Select(
-                    options=[
-                        ("Modal", "modal"),
-                        ("Prime Intellect", "prime"),
-                        ("Vast.ai", "vast"),
-                    ],
-                    value="modal",
-                    allow_blank=False,
-                    id="provider-vllm",
-                )
-                yield Static("Prime GPU offer", classes="form-label prime-only")
-                yield Select(
-                    options=[],
-                    prompt="Select an exact live Prime offer",
-                    id="prime-offer-vllm",
-                    classes="prime-only",
-                )
-                yield Static(
-                    "[dim]Prime offers are secure, on-demand availability sorted by price.[/dim]",
-                    id="prime-offer-status",
-                    classes="prime-only",
-                )
-                yield Static("Vast.ai rental", classes="form-label vast-only")
-                yield Select(
-                    options=[],
-                    prompt="Select a live Vast.ai rental",
-                    id="vast-offer-vllm",
-                    classes="vast-only",
-                )
-                yield Static(
-                    "[dim]Vast.ai rentals are priced including disk.[/dim]",
-                    id="vast-offer-status-vllm",
-                    classes="vast-only",
-                )
-                gpu_panel = Vertical(classes="gpu-config-panel")
-                gpu_panel.border_title = "GPU configuration"
-                with gpu_panel:
-                    yield Static(
-                        "",
-                        id="gpu-config-subtitle-vllm",
-                        classes="form-section-subtitle hidden",
-                    )
-                    with Horizontal(id="gpu-config-row-vllm", classes="gpu-config-main-row"):
-                        with Vertical(id="gpu-type-group-vllm"):
-                            yield Static("GPU type", classes="form-label")
-                            yield Select(
-                                options=[(DEFAULT_GPU_TYPE, DEFAULT_GPU_TYPE)],
-                                prompt="Select GPU type",
-                                value=DEFAULT_GPU_TYPE,
-                                id="gpu-type-vllm",
-                            )
-                        with Vertical(id="gpu-count-group-vllm"):
-                            yield Static("GPU count", classes="form-label")
-                            yield Input(
-                                value=str(DEFAULT_GPU_COUNT),
-                                placeholder="1",
-                                id="gpu-count-vllm",
-                                type="integer",
-                            )
-                    yield Static("", id="vllm-cost-preview")
-            yield Button("Advanced options...", id="toggle-advanced-vllm", variant="default")
-            yield VisionOptions(BackendType.VLLM, classes="vllm-advanced")
-            # One model sharded across every attached GPU is the common case;
-            # this only overrides it.
-            yield FormField(
-                "Tensor parallel size (optional)",
-                "n-gpu",
-                input_type="integer",
-                hint="Blank shards across all attached GPUs",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "Model revision (optional)",
-                "model-revision",
-                hint="Leave blank to use default branch",
-                classes="vllm-advanced",
-            )
-            yield ToggleField(
-                "Attach persistent cache disk",
-                "prime-auto-disk",
-                default=True,
-                classes="vllm-advanced prime-only",
-            )
-            yield FormField(
-                "Prime disk ID (optional)",
-                "prime-disk-id",
-                hint="Leave blank to auto-attach a persistent cache disk",
-                classes="vllm-advanced prime-only",
-            )
-            yield ToggleField(
-                "Use direct HTTP fallback (insecure)",
-                "prime-insecure-http",
-                default=False,
-                classes="vllm-advanced prime-only",
-            )
-            yield ToggleField(
-                "Keep failed Prime pod (billing may continue)",
-                "prime-keep-failed",
-                default=False,
-                classes="vllm-advanced prime-only",
-            )
-            yield FormField(
-                # Deliberately blank: a pre-filled 100 GB would mean the
-                # model-aware default below never applied, and an fp16
-                # checkpoint that outgrows the disk mid-download is a rental
-                # the user pays for and cannot use.
-                "Vast disk size (GB)",
-                "vast-disk-vllm",
-                input_type="integer",
-                hint="Blank sizes it for the model; rented with the GPU and included in the quoted price",
-                classes="vllm-advanced vast-only",
-            )
-            yield ToggleField(
-                "Smoke test only (no deploy)",
-                "smoke-only-vllm",
-                default=False,
-                classes="vllm-advanced",
-            )
-            yield ToggleField(
-                "Warm up after deploy",
-                "warmup-vllm",
-                default=True,
-                classes="vllm-advanced",
-            )
-            yield ToggleField(
-                "Enforce eager startup (skips CUDA graph capture)",
-                "fast-boot",
-                default=False,
-                classes="vllm-advanced",
-            )
-            yield ToggleField(
-                "Trust remote model code",
-                "trust-remote-code",
-                default=False,
-                classes="vllm-advanced",
-            )
-            yield ToggleField(
-                "Show debug logs (full raw backend logs)",
-                "show-debug-logs-vllm",
-                default=False,
-                classes="vllm-advanced",
-            )
-            yield Static("Runtime", classes="form-group-heading vllm-advanced")
-            yield FormField(
-                "Max context tokens (optional)",
-                "max-model-len",
-                input_type="integer",
-                hint="vLLM --max-model-len; blank serves the model's full context",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "Max concurrent sequences (optional)",
-                "max-num-seqs",
-                input_type="integer",
-                hint=f"vLLM --max-num-seqs; blank serves {DEFAULT_VLLM_MAX_NUM_SEQS}",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "Served model alias",
-                "served-model-name",
-                hint="Defaults to the model id suffix (e.g., Qwen3-0.6B)",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "Reasoning parser (optional)",
-                "reasoning-parser",
-                hint="e.g., qwen3, deepseek_r1, granite",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "Tool call parser (optional)",
-                "tool-call-parser",
-                hint="e.g., hermes, qwen3_xml, llama3_json",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "Default chat template kwargs (JSON, optional)",
-                "chat-template-kwargs",
-                hint='e.g., {"enable_thinking": false}',
-                classes="vllm-advanced",
-            )
-            yield Static("Naming", classes="form-group-heading vllm-advanced")
-            yield FormField(
-                "Instance name (optional)",
-                "instance-name-vllm",
-                hint="Auto-derived from model if blank",
-                classes="vllm-advanced",
-            )
-            yield FormField(
-                "App name override (optional)",
-                "app-name-vllm",
-                hint="Advanced: explicit deployment name",
-                classes="vllm-advanced",
-            )
-            yield Static(
-                "[dim]App name preview: auto[/dim]",
-                id="vllm-app-preview",
-                classes="vllm-advanced",
-            )
-
-            with Horizontal(id="vllm-deploy-actions"):
-                yield Button("Deploy", id="deploy-vllm-btn", variant="primary")
-                yield Static("", id="vllm-deploy-feedback")
-        yield FittedFooter()
+    def _runtime_fields(self) -> ComposeResult:
+        advanced = self.ADVANCED_CLASS
+        yield ToggleField("Smoke test only (no deploy)", "smoke-only-vllm", classes=advanced)
+        yield ToggleField("Warm up after deploy", "warmup-vllm", default=True, classes=advanced)
+        yield ToggleField("Enforce eager startup (skips CUDA graph capture)", "fast-boot", classes=advanced)
+        yield ToggleField("Trust remote model code", "trust-remote-code", classes=advanced)
+        yield ToggleField("Show debug logs (full raw backend logs)", "show-debug-logs-vllm", classes=advanced)
+        yield Static("Runtime", classes=f"form-group-heading {advanced}")
+        yield FormField(
+            "Max context tokens (optional)", "max-model-len", input_type="integer",
+            hint="vLLM --max-model-len; blank serves the model's full context", classes=advanced,
+        )
+        yield FormField(
+            "Max concurrent sequences (optional)", "max-num-seqs", input_type="integer",
+            hint=f"vLLM --max-num-seqs; blank serves {DEFAULT_VLLM_MAX_NUM_SEQS}", classes=advanced,
+        )
+        yield FormField(
+            "Served model alias", "served-model-name",
+            hint="Defaults to the model id suffix (e.g., Qwen3-0.6B)", classes=advanced,
+        )
+        yield FormField(
+            "Reasoning parser (optional)", "reasoning-parser",
+            hint="e.g., qwen3, deepseek_r1, granite", classes=advanced,
+        )
+        yield FormField(
+            "Tool call parser (optional)", "tool-call-parser",
+            hint="e.g., hermes, qwen3_xml, llama3_json", classes=advanced,
+        )
+        yield FormField(
+            "Default chat template kwargs (JSON, optional)", "chat-template-kwargs",
+            hint='e.g., {"enable_thinking": false}', classes=advanced,
+        )
 
     def on_mount(self) -> None:
         self._init_shared_deploy_state()
-        self._served_alias_touched = False
-        self._updating_served_alias = False
-        self._last_auto_served_alias = ""
-        self._tool_call_parser_touched = False
-        self._updating_tool_call_parser = False
-        self._last_auto_tool_call_parser = ""
-        self._reasoning_parser_touched = False
-        self._updating_reasoning_parser = False
-        self._last_auto_reasoning_parser = ""
-        self._model_to_memory_estimate: dict[str, VllmMemoryBreakdown | None] = {}
-        self._last_memory_lookup: tuple[str, str] | None = None
-        self._memory_lookup_timer: Timer | None = None
-        initial_hidden: list[Widget] = [self.query_one("#vllm-model-list", OptionList)]
-        initial_hidden[0].add_class("hidden", update=False)
-        for selector in (".vllm-advanced", ".prime-only", ".vast-only"):
-            for widget in self.query(selector):
-                widget.add_class("hidden", update=False)
-                initial_hidden.append(widget)
-        self.app.stylesheet.update_nodes(initial_hidden)
-        self.query_one("#vllm-rank-mode", Select).value = "cached"
-        self.query_one("#vllm-rank-mode", Select).focus()
-        self._refresh_gpu_types()
-        self._set_model_status("[dim]Loading cached models from storage...[/dim]")
-        self._refresh_cached_models_from_storage()
-        self._sync_served_alias_from_model(force=True)
-        self._sync_tool_call_parser_from_model(force=True)
-        self._sync_reasoning_parser_from_model(force=True)
+        self._model_defaults = {
+            "served-model-name": default_served_model_name,
+            "tool-call-parser": recommended_vllm_tool_call_parser,
+            "reasoning-parser": recommended_vllm_reasoning_parser,
+        }
+        self._last_auto_values = dict.fromkeys(self._model_defaults, "")
+        self._edited_defaults: set[str] = set()
+        self._updating_default: str | None = None
+        self._model_to_memory_estimate: dict[tuple[str, str], VllmMemoryBreakdown | None] = {}
+        self._start_model_browser()
+        self._prefill_model_options(force=True)
         self._refresh_app_preview()
         self._update_cost_preview("vllm-cost-preview")
         self._refresh_vllm_memory_status()
@@ -2410,74 +2128,28 @@ class VllmDeployScreen(_BaseDeployScreen):
     def _set_vllm_rank_mode(self, selected_mode: str | None) -> None:
         self._switch_rank_mode(selected_mode)
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_list.id == "vllm-model-list":
-            self._apply_ranked_model_selection(event.option.id or "")
-            self._refresh_app_preview()
-            _advance_deploy_focus(self, self.NAVIGATION_ORDER)
-            return
-
-    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted) -> None:
-        """Mirror highlighted model into the input for keyboard-first flow."""
-        if event.option_list.id != "vllm-model-list":
-            return
-        self._apply_ranked_model_selection(event.option.id or "")
-        self._refresh_app_preview()
-
     def on_input_changed(self, event: Input.Changed) -> None:
         super().on_input_changed(event)
-        if event.input.id == "model-name":
-            self._sync_served_alias_from_model()
-            self._sync_tool_call_parser_from_model()
-            self._sync_reasoning_parser_from_model()
-            self._schedule_vllm_memory_refresh()
-        elif event.input.id == "model-revision":
-            self._schedule_vllm_memory_refresh()
-        elif event.input.id == "n-gpu":
+        field_id = event.input.id
+        if field_id == "model-name":
+            self._prefill_model_options()
+        if field_id in {"model-name", "model-revision"}:
+            self._schedule_model_lookup()
+        elif field_id == "n-gpu":
             self._refresh_vllm_memory_status(from_cache_only=True)
-        elif event.input.id == "served-model-name" and not self._updating_served_alias:
-            self._served_alias_touched = event.input.value.strip() != self._last_auto_served_alias
-        elif event.input.id == "tool-call-parser" and not self._updating_tool_call_parser:
-            self._tool_call_parser_touched = (
-                event.input.value.strip() != self._last_auto_tool_call_parser
-            )
-        elif event.input.id == "reasoning-parser" and not self._updating_reasoning_parser:
-            self._reasoning_parser_touched = (
-                event.input.value.strip() != self._last_auto_reasoning_parser
-            )
-        if event.input.id in {"model-name", "instance-name-vllm", "app-name-vllm"}:
+        elif field_id in self._last_auto_values and field_id != self._updating_default:
+            if event.input.value.strip() == self._last_auto_values[field_id]:
+                self._edited_defaults.discard(field_id)
+            else:
+                self._edited_defaults.add(field_id)
+        if field_id in {"model-name", self.INSTANCE_NAME_ID, self.APP_NAME_ID}:
             self._refresh_app_preview()
-        if event.input.id in {"model-name", "model-revision"}:
-            if self._prime_offers:
-                self._refresh_prime_offer_options()
-            if self._vast_offers:
-                self._refresh_vast_offer_options()
-        if event.input.id == "gpu-count-vllm":
-            self._update_cost_preview("vllm-cost-preview")
-        if event.input.id == "max-model-len":
+        if field_id == self.GPU_COUNT_FIELD_ID:
+            self._update_cost_preview(self.COST_PREVIEW_ID)
+        if field_id == "max-model-len":
             self._refresh_vllm_memory_status(from_cache_only=True)
-            if self._prime_offers:
-                self._refresh_prime_offer_options()
-            if self._vast_offers:
-                self._refresh_vast_offer_options()
-
-    def _sync_prime_visibility(self) -> None:
-        subtitle = _gpu_panel_subtitle(BackendType.VLLM, self._provider)
-        subtitle_widget = self.query_one("#gpu-config-subtitle-vllm", Static)
-        subtitle_widget.update(subtitle)
-        subtitle_widget.set_class(not subtitle, "hidden")
-        reasons = _provider_field_reasons(self._provider)
-        offer_bound = self._provider in (ComputeProvider.PRIME, ComputeProvider.VAST)
-        for field_id in ("#gpu-type-vllm", "#gpu-count-vllm", "#n-gpu"):
-            _disable_with_reason(self, field_id, reasons.get("gpu") if offer_bound else None)
-        revision_reason = refuse_deployment_revision(self._provider, BackendType.VLLM)
-        _disable_with_reason(self, "#model-revision", revision_reason)
-        self._sync_provider_section_visibility(
-            provider_classes=(
-                (".prime-only", ComputeProvider.PRIME),
-                (".vast-only", ComputeProvider.VAST),
-            )
-        )
+        if field_id in {"model-name", "model-revision", "max-model-len"}:
+            self._refresh_loaded_offers()
 
     def _requested_context_tokens(self) -> int | None:
         """Return the context the form asks vLLM to serve, if any."""
@@ -2488,11 +2160,11 @@ class VllmDeployScreen(_BaseDeployScreen):
         return positive_int(raw.strip())
 
     def _current_vllm_estimate(self) -> VllmMemoryBreakdown | None:
-        repo_id, revision = self._current_memory_lookup()
+        repo_id, revision = self._model_source()
         if not repo_id:
             return None
         return rescale_vllm_memory_breakdown(
-            self._model_to_memory_estimate.get(self._memory_cache_key(repo_id, revision)),
+            self._model_to_memory_estimate.get(self._memory_lookup_key(repo_id, revision)),
             self._requested_context_tokens(),
         )
 
@@ -2507,145 +2179,44 @@ class VllmDeployScreen(_BaseDeployScreen):
             return DEFAULT_VAST_DISK_GB
         return max(DEFAULT_VAST_DISK_GB, math.ceil(required * 1.1) + 20)
 
-    def _refresh_vast_offer_options(self) -> None:
-        disk_field = self.query_one("#vast-disk-vllm", Input)
-        if not disk_field.value.strip():
-            disk_field.placeholder = f"{self._default_vast_disk_gb()} (sized for this model)"
-        super()._refresh_vast_offer_options()
+    def _refresh_offer_options(self, provider: ComputeProvider) -> None:
+        if provider == ComputeProvider.VAST:
+            disk_field = self.query_one(f"#{self.VAST_DISK_ID}", Input)
+            if not disk_field.value.strip():
+                disk_field.placeholder = f"{self._default_vast_disk_gb()} (sized for this model)"
+        super()._refresh_offer_options(provider)
 
-    def _sync_served_alias_from_model(self, force: bool = False) -> None:
-        alias_input = self.query_one("#served-model-name", Input)
-        next_alias = default_served_model_name(self.query_one("#model-name", Input).value)
-        current_alias = alias_input.value.strip()
-        should_update = force or (not self._served_alias_touched) or (current_alias == self._last_auto_served_alias)
-        if not should_update or current_alias == next_alias:
-            self._last_auto_served_alias = next_alias
-            return
-        self._updating_served_alias = True
-        try:
-            alias_input.value = next_alias
-        finally:
-            self._updating_served_alias = False
-        self._last_auto_served_alias = next_alias
-
-    def _sync_tool_call_parser_from_model(self, force: bool = False) -> None:
-        """Prefill known-safe tool calling without overwriting a user choice."""
-        parser_input = self.query_one("#tool-call-parser", Input)
-        next_parser = recommended_vllm_tool_call_parser(
-            self.query_one("#model-name", Input).value
-        ) or ""
-        current_parser = parser_input.value.strip()
-        should_update = (
-            force
-            or not self._tool_call_parser_touched
-            or current_parser == self._last_auto_tool_call_parser
-        )
-        if not should_update or current_parser == next_parser:
-            self._last_auto_tool_call_parser = next_parser
-            return
-        self._updating_tool_call_parser = True
-        try:
-            parser_input.value = next_parser
-        finally:
-            self._updating_tool_call_parser = False
-        self._last_auto_tool_call_parser = next_parser
-
-    def _sync_reasoning_parser_from_model(self, force: bool = False) -> None:
-        """Prefill the reasoning parser a thinking model needs to split ``<think>``."""
-        parser_input = self.query_one("#reasoning-parser", Input)
-        next_parser = recommended_vllm_reasoning_parser(
-            self.query_one("#model-name", Input).value
-        ) or ""
-        current_parser = parser_input.value.strip()
-        should_update = (
-            force
-            or not self._reasoning_parser_touched
-            or current_parser == self._last_auto_reasoning_parser
-        )
-        if not should_update or current_parser == next_parser:
-            self._last_auto_reasoning_parser = next_parser
-            return
-        self._updating_reasoning_parser = True
-        try:
-            parser_input.value = next_parser
-        finally:
-            self._updating_reasoning_parser = False
-        self._last_auto_reasoning_parser = next_parser
+    def _prefill_model_options(self, *, force: bool = False) -> None:
+        """Suggest an alias and parsers without overwriting manual choices."""
+        model = self.query_one("#model-name", Input).value
+        for field_id, recommend in self._model_defaults.items():
+            field = self.query_one(f"#{field_id}", Input)
+            current = field.value.strip()
+            suggested = recommend(model) or ""
+            allow_update = force or field_id not in self._edited_defaults or current == self._last_auto_values[field_id]
+            if allow_update and current != suggested:
+                self._updating_default = field_id
+                try:
+                    field.value = suggested
+                finally:
+                    self._updating_default = None
+            self._last_auto_values[field_id] = suggested
 
     def on_vllm_models_loaded(self, message: VllmModelsLoaded) -> None:
-        if message.mode != self._rank_mode:
-            return
-        self._ranked_models = message.models
-        model_list = self.query_one("#vllm-model-list", OptionList)
-        options = []
-        for idx, model in enumerate(message.models):
-            downloads = f"{model.downloads:,}" if model.downloads is not None else "-"
-            likes = f"{model.likes:,}" if model.likes is not None else "-"
-            label = _model_row(model.repo_id, f"downloads={downloads:<10} likes={likes}")
-            options.append(Option(label, id=f"model-{idx}"))
-        _set_option_list(model_list, options)
-
-        if message.models:
-            self._set_model_status("")
-            self._focus_model_list_if_pending()
-        else:
-            self._set_model_status("[$warning]No matching text-generation models found.[/$warning]")
-
-    def on_storage_loaded(self, message: StorageLoaded) -> None:
-        self._cached_models = _cached_models_from_snapshot(message.snapshot, BackendType.VLLM)
-        self._has_cached_snapshot = True
-        if self._rank_mode == "cached":
-            self._show_cached_models()
+        if message.mode == self._rank_mode:
+            self._show_ranked_models(message.models, "[$warning]No matching text-generation models found.[/$warning]")
 
     def on_vllm_models_failed(self, message: VllmModelsFailed) -> None:
-        if message.mode != self._rank_mode:
-            return
-        self._ranked_models = []
-        _set_option_list(self.query_one("#vllm-model-list", OptionList), [])
-        self._set_model_status(
-            f"[$warning]Could not load model suggestions:[/$warning] {escape(message.error)} [dim](manual input still works)[/dim]"
-        )
+        if message.mode == self._rank_mode:
+            self._show_ranking_error(message.error)
 
-    def action_predownload_highlighted(self) -> None:
-        selected = self._highlighted_ranked_model()
-        if selected is None:
-            self.app.notify("Highlight a model in Model ranking first.", severity="warning", timeout=5)
-            return
-        revision = self.query_one("#model-revision", Input).value.strip() or None
-        self.app.begin_storage_predownload(
-            backend=BackendType.VLLM,
-            model_id=selected.repo_id,
-            revision=revision,
-        )
-
-    def _show_cached_models(self) -> None:
-        self._ranked_models = list(self._cached_models)
-        model_list = self.query_one("#vllm-model-list", OptionList)
-        options = [Option(f"  {escape(model.repo_id)}", id=f"model-{idx}") for idx, model in enumerate(self._ranked_models)]
-        _set_option_list(model_list, options)
-        if self._ranked_models:
-            self._set_model_status("")
-            self._focus_model_list_if_pending()
-        elif self._fall_back_to_downloads_ranking():
-            return
-        else:
-            self._set_model_status("[$warning]No cached vLLM models found in storage.[/$warning]")
-
-    def _apply_ranked_model_selection(self, option_id: str) -> None:
-        selected = _model_from_option_id(option_id, self._ranked_models)
-        if selected is None:
-            return
-        self.query_one("#model-name", Input).value = selected.repo_id
+    def _model_selected(self, model: ModelCandidate) -> None:
         self._refresh_app_preview()
         self._refresh_vllm_memory_status()
 
-    def _memory_cache_key(self, repo_id: str, revision: str | None) -> str:
-        return f"{repo_id.strip().casefold()}@{(revision or '').strip().casefold()}"
-
-    def _current_memory_lookup(self) -> tuple[str, str | None]:
-        repo_id = self.query_one("#model-name", Input).value.strip()
-        revision = self.query_one("#model-revision", Input).value.strip() or None
-        return repo_id, revision
+    @staticmethod
+    def _memory_lookup_key(repo_id: str, revision: str | None) -> tuple[str, str]:
+        return repo_id.strip().casefold(), (revision or "").strip().casefold()
 
     def _set_vllm_memory_status(self, text: str) -> None:
         self.query_one("#vllm-vram-status", Static).update(text)
@@ -2682,12 +2253,12 @@ class VllmDeployScreen(_BaseDeployScreen):
 
     def _refresh_vllm_memory_status(self, from_cache_only: bool = False) -> None:
         if not from_cache_only:
-            self._cancel_vllm_memory_refresh()
-        repo_id, revision = self._current_memory_lookup()
+            self._cancel_model_lookup()
+        repo_id, revision = self._model_source()
         if not repo_id:
             self._set_vllm_memory_status("[dim]Estimated VRAM: enter model name to compute[/dim]")
             return
-        cache_key = self._memory_cache_key(repo_id, revision)
+        cache_key = self._memory_lookup_key(repo_id, revision)
         if cache_key in self._model_to_memory_estimate:
             self._render_vllm_memory_status(self._model_to_memory_estimate[cache_key])
             return
@@ -2695,43 +2266,21 @@ class VllmDeployScreen(_BaseDeployScreen):
             self._set_vllm_memory_status("[dim]Estimated VRAM: loading...[/dim]")
             return
 
-        lookup_key = (repo_id.casefold(), (revision or "").casefold())
-        if self._last_memory_lookup == lookup_key:
+        if self._last_model_lookup == cache_key:
             return
-        self._last_memory_lookup = lookup_key
+        self._last_model_lookup = cache_key
         self._set_vllm_memory_status("[dim]Estimated VRAM: loading...[/dim]")
         self.run_worker(
-            lambda: self._run_fetch_vllm_memory(repo_id=repo_id, revision=revision),
+            lambda: self._run_fetch_vllm_memory(repo_id=repo_id, revision=revision or None),
             name=f"vllm-memory-{repo_id}",
             thread=True,
         )
 
-    def _cancel_vllm_memory_refresh(self) -> None:
-        timer = self._memory_lookup_timer
-        self._memory_lookup_timer = None
-        if timer is not None:
-            timer.stop()
-
-    def _schedule_vllm_memory_refresh(self) -> None:
-        """Debounce remote vLLM metadata lookups while the model field changes."""
-        self._cancel_vllm_memory_refresh()
-        repo_id, _revision = self._current_memory_lookup()
-        if not repo_id:
-            self._refresh_vllm_memory_status()
-            return
-        if not _is_plausible_model_lookup(repo_id):
-            self._last_memory_lookup = None
-            self._set_vllm_memory_status("[dim]Estimated VRAM: finish entering the model name[/dim]")
-            return
-        self._memory_lookup_timer = self.set_timer(
-            _MODEL_LOOKUP_DEBOUNCE_SECONDS,
-            self._run_scheduled_vllm_memory_refresh,
-            name="vllm-memory-lookup-debounce",
-        )
-
-    def _run_scheduled_vllm_memory_refresh(self) -> None:
-        self._memory_lookup_timer = None
+    def _refresh_model_metadata(self) -> None:
         self._refresh_vllm_memory_status()
+
+    def _show_incomplete_model_name(self) -> None:
+        self._set_vllm_memory_status("[dim]Estimated VRAM: finish entering the model name[/dim]")
 
     def _run_fetch_vllm_memory(self, repo_id: str, revision: str | None) -> None:
         poster = getattr(self, "post_message", None)
@@ -2753,42 +2302,32 @@ class VllmDeployScreen(_BaseDeployScreen):
             pass
 
     def on_vllm_memory_loaded(self, message: VllmMemoryLoaded) -> None:
-        cache_key = self._memory_cache_key(message.repo_id, message.revision)
+        cache_key = self._memory_lookup_key(message.repo_id, message.revision)
         self._model_to_memory_estimate[cache_key] = message.estimate
-        current_repo, current_revision = self._current_memory_lookup()
-        if self._memory_cache_key(current_repo, current_revision) != cache_key:
+        if self._memory_lookup_key(*self._model_source()) != cache_key:
             return
         self._render_vllm_memory_status(message.estimate)
-        if self._prime_offers:
-            self._refresh_prime_offer_options()
-        if self._vast_offers:
-            self._refresh_vast_offer_options()
+        self._refresh_loaded_offers()
 
     def on_vllm_memory_failed(self, message: VllmMemoryFailed) -> None:
-        current_repo, current_revision = self._current_memory_lookup()
+        current_repo, current_revision = self._model_source()
         if not current_repo:
             return
-        cache_key = self._memory_cache_key(message.repo_id, message.revision)
-        if self._memory_cache_key(current_repo, current_revision) != cache_key:
+        cache_key = self._memory_lookup_key(message.repo_id, message.revision)
+        if self._memory_lookup_key(current_repo, current_revision) != cache_key:
             return
         self._model_to_memory_estimate.setdefault(cache_key, None)
         self._render_vllm_memory_status(None)
-        if self._prime_offers:
-            self._refresh_prime_offer_options()
-        if self._vast_offers:
-            self._refresh_vast_offer_options()
-
-    def _refresh_app_preview(self) -> None:
-        model_name = self.query_one("#model-name", Input).value.strip()
-        self._update_app_preview_for(model_name)
+        self._refresh_loaded_offers()
 
     def _do_deploy(self) -> None:
         config = DeploymentConfig(backend=BackendType.VLLM, provider=self._provider)
-        config.model_name = self.query_one("#model-name", Input).value.strip() or None
+        model_name, revision = self._model_source()
+        config.model_name = model_name or None
         if not config.model_name:
             self._reject("Enter a model name before deploying.", "#model-name")
             return
-        config.model_revision = self.query_one("#model-revision", Input).value.strip() or None
+        config.model_revision = revision or None
         context_raw = self.query_one("#max-model-len", Input).value.strip()
         if context_raw:
             context_tokens = positive_int(context_raw)
@@ -2840,7 +2379,4 @@ class VllmDeployScreen(_BaseDeployScreen):
             return
         config.do_deploy = not smoke_only
         config.run_smoke = smoke_only
-        config.do_warmup = self.query_one("#warmup-vllm", Switch).value if config.do_deploy else False
-        config.show_debug_logs = self.query_one("#show-debug-logs-vllm", Switch).value
-        self._apply_deployment_names(config, config.model_name)
-        self._finalize_and_submit_deploy(config)
+        self._finalize_and_submit_deploy(config, config.model_name)

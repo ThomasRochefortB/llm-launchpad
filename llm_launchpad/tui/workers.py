@@ -6,6 +6,7 @@ as Textual messages to the app/screen.
 
 from __future__ import annotations
 
+from dataclasses import KW_ONLY, dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -26,126 +27,90 @@ from ..protocol.events import (
 from ..protocol.models import EndpointInfo, FleetDiscovery, StorageSnapshot
 
 
-# -----------------------------------------------------------------------
-# Textual Messages (thin wrappers around protocol events)
-# -----------------------------------------------------------------------
-
-
-
 if TYPE_CHECKING:
     from ..core.prime_disks import RetainedPrimeDisk
 
+
+@dataclass(eq=False, repr=False)
 class LogMessage(Message):
     """A log line from an operation."""
 
-    def __init__(
-        self,
-        line: str,
-        stream: str = "stdout",
-        is_milestone: bool = False,
-        timestamp: datetime | None = None,
-    ) -> None:
-        super().__init__()
-        self.line = line
-        self.stream = stream
-        self.is_milestone = is_milestone
-        self.timestamp = timestamp
+    line: str
+    stream: str = "stdout"
+    is_milestone: bool = False
+    timestamp: datetime | None = None
 
 
+@dataclass(eq=False, repr=False)
 class StateChanged(Message):
     """Deployment state transition."""
 
-    def __init__(
-        self,
-        state: DeploymentState,
-        operation: OperationType | None = None,
-        detail: str = "",
-        timestamp: datetime | None = None,
-        timeout_seconds: int | None = None,
-    ) -> None:
-        super().__init__()
-        self.state = state
-        self.operation = operation
-        self.detail = detail
-        self.timestamp = timestamp
-        self.timeout_seconds = timeout_seconds
+    state: DeploymentState
+    operation: OperationType | None = None
+    detail: str = ""
+    timestamp: datetime | None = None
+    timeout_seconds: int | None = None
 
 
+@dataclass(eq=False, repr=False)
 class DeploymentAttemptStarted(Message):
     """The active placement changed."""
 
-    def __init__(self, event: DeploymentAttemptStartedEvent) -> None:
-        super().__init__()
-        self.event = event
+    event: DeploymentAttemptStartedEvent
 
 
+@dataclass(eq=False, repr=False)
 class OperationDone(Message):
     """An operation finished."""
 
-    def __init__(
-        self,
-        operation: OperationType,
-        success: bool,
-        exit_code: int = 0,
-        detail: str = "",
-        data: object = None,
-        *,
-        phase_only: bool = False,
-        timestamp: datetime | None = None,
-    ) -> None:
-        super().__init__()
-        self.operation = operation
-        self.success = success
-        self.exit_code = exit_code
-        self.detail = detail
-        self.data = data
-        self.phase_only = phase_only
-        self.timestamp = timestamp
+    operation: OperationType
+    success: bool
+    exit_code: int = 0
+    detail: str = ""
+    data: object = None
+    _: KW_ONLY
+    phase_only: bool = False
+    timestamp: datetime | None = None
 
 
+@dataclass(eq=False, repr=False)
 class OperationError(Message):
     """An error occurred."""
 
-    def __init__(self, message: str, recoverable: bool = True) -> None:
-        super().__init__()
-        self.message = message
-        self.recoverable = recoverable
+    message: str
+    recoverable: bool = True
 
 
-class VllmModelsLoaded(Message):
-    """Top ranked vLLM-capable models were loaded."""
+@dataclass(eq=False, repr=False)
+class RankedModelsLoaded(Message):
+    """Ranked model discovery succeeded for a deploy form."""
 
-    def __init__(self, mode: str, models: list[ModelCandidate]) -> None:
-        super().__init__()
-        self.mode = mode
-        self.models = models
+    mode: str
+    models: list[ModelCandidate]
 
 
-class VllmModelsFailed(Message):
+@dataclass(eq=False, repr=False)
+class RankedModelsFailed(Message):
     """Model discovery failed for a ranking mode."""
 
-    def __init__(self, mode: str, error: str) -> None:
-        super().__init__()
-        self.mode = mode
-        self.error = error
+    mode: str
+    error: str
 
 
-class LlamaCppModelsLoaded(Message):
+class VllmModelsLoaded(RankedModelsLoaded):
+    """Top ranked vLLM-capable models were loaded."""
+
+
+class VllmModelsFailed(RankedModelsFailed):
+    """vLLM model discovery failed."""
+
+
+class LlamaCppModelsLoaded(RankedModelsLoaded):
     """Top ranked llama.cpp-compatible models were loaded."""
 
-    def __init__(self, mode: str, models: list[ModelCandidate]) -> None:
-        super().__init__()
-        self.mode = mode
-        self.models = models
 
-
-class LlamaCppModelsFailed(Message):
-    """llama.cpp model discovery failed for a ranking mode."""
-
-    def __init__(self, mode: str, error: str) -> None:
-        super().__init__()
-        self.mode = mode
-        self.error = error
+class LlamaCppModelsFailed(RankedModelsFailed):
+    """llama.cpp model discovery failed."""
 
 
 class LlamaCppQuantsLoaded(Message):
@@ -173,57 +138,53 @@ class LlamaCppQuantsLoaded(Message):
         self.llamacpp_runtime_id = llamacpp_runtime_id
 
 
+@dataclass(eq=False, repr=False)
 class LlamaCppQuantsFailed(Message):
     """GGUF quantization discovery failed for a llama.cpp repo."""
 
-    def __init__(self, repo_id: str, revision: str | None, error: str) -> None:
-        super().__init__()
-        self.repo_id = repo_id
-        self.revision = revision
-        self.error = error
+    repo_id: str
+    revision: str | None
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class StorageLoaded(Message):
     """Storage snapshot loaded successfully."""
 
-    def __init__(self, snapshot: StorageSnapshot, *, is_stale: bool = False) -> None:
-        super().__init__()
-        self.snapshot = snapshot
-        self.is_stale = is_stale
+    snapshot: StorageSnapshot
+    _: KW_ONLY
+    is_stale: bool = False
 
 
+@dataclass(eq=False, repr=False)
 class ConnectionSummaryReady(Message):
     """OpenAI-compatible connection details for a finished deploy."""
 
-    def __init__(self, payload: dict[str, str]) -> None:
-        super().__init__()
-        self.payload = payload
+    payload: dict[str, str]
 
 
+@dataclass(eq=False, repr=False)
 class StorageFailed(Message):
     """Storage listing failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class PrimeDisksLoaded(Message):
     """Prime persistent-disk inventory loaded."""
 
-    def __init__(self, disks: list[RetainedPrimeDisk]) -> None:
-        super().__init__()
-        self.disks = disks
+    disks: list[RetainedPrimeDisk]
 
 
+@dataclass(eq=False, repr=False)
 class PrimeDisksFailed(Message):
     """Prime disk inventory failed; distinct from an empty disk list."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class EndpointsLoaded(Message):
     """Managed endpoint discovery completed.
 
@@ -231,49 +192,38 @@ class EndpointsLoaded(Message):
     fleet that is empty from one whose provider could not be reached.
     """
 
-    def __init__(
-        self,
-        rows: list[EndpointInfo],
-        *,
-        is_stale: bool = False,
-        discovery: FleetDiscovery | None = None,
-    ) -> None:
-        super().__init__()
-        self.rows = rows
-        self.is_stale = is_stale
-        self.discovery = discovery
+    rows: list[EndpointInfo]
+    _: KW_ONLY
+    is_stale: bool = False
+    discovery: FleetDiscovery | None = None
 
 
+@dataclass(eq=False, repr=False)
 class ServingStatsReady(Message):
     """Live traffic was read for the rows a screen is already showing."""
 
-    def __init__(self, rows: list[EndpointInfo]) -> None:
-        super().__init__()
-        self.rows = rows
+    rows: list[EndpointInfo]
 
 
+@dataclass(eq=False, repr=False)
 class EndpointsFailed(Message):
     """Managed endpoint discovery failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class ResourceAllocated(Message):
     """A billable resource exists before its endpoint is reachable."""
 
-    def __init__(self, app_id: str = "") -> None:
-        super().__init__()
-        self.app_id = app_id
+    app_id: str = ""
 
 
+@dataclass(eq=False, repr=False)
 class EndpointAvailable(Message):
     """The public inference URL is known; weights may still be loading."""
 
-    def __init__(self, endpoint: EndpointInfo | None = None) -> None:
-        super().__init__()
-        self.endpoint = endpoint
+    endpoint: EndpointInfo | None = None
 
 
 # -----------------------------------------------------------------------

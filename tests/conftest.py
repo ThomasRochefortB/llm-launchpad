@@ -418,21 +418,12 @@ def _provider_cli_command(command: object) -> list[str] | None:
 def _offline_provider_clis(monkeypatch: pytest.MonkeyPatch) -> None:
     """Answer provider CLI calls offline instead of spawning the real binary.
 
-    Every Modal call in the product shells out to the ``modal`` binary, and one
-    ``modal volume ls`` costs a Python interpreter start plus a round trip to
-    Modal. UI tests reach that path without asking for it -- the home screen
-    alone fans out to storage, fleet, billing and profile -- so the suite spent
-    most of its wall clock inside the Modal CLI, against the developer's own
-    workspace, and a single storage worker joined at loop teardown could stall
-    one test for over a minute.
-
-    Only a command whose argv[0] *is* a provider CLI is answered here; the
-    ``sh`` snippets the SSH tests verify, and every other local subprocess,
-    still run for real. ``--json`` calls get an empty JSON document and the
-    rest get empty output, which is what an account with nothing in it looks
-    like. Tests that drive the CLI wrapper itself patch ``subprocess.run`` at
-    this same seam, so their stub replaces this one.
+    Preserve local subprocesses such as the shell snippets used in SSH tests.
+    Provider list commands and the recursive Modal SDK listing report an empty
+    account, unless the test supplies its own result.
     """
+
+    from llm_launchpad.core.backend import ModalBackend, ModalVolumeListResult
 
     def run(command: object, *args: object, **kwargs: object) -> object:
         argv = _provider_cli_command(command)
@@ -448,18 +439,24 @@ def _offline_provider_clis(monkeypatch: pytest.MonkeyPatch) -> None:
             stderr=output[:0],
         )
 
-    def popen(command: object, *args: object, **kwargs: object) -> object:
-        argv = _provider_cli_command(command)
-        if argv is None:
-            return _REAL_SUBPROCESS_POPEN(command, *args, **kwargs)
-        raise AssertionError(
-            "A test started the provider CLI for real: "
-            f"{' '.join(argv)}. Streaming CLI calls (deploy, logs) have to be "
-            "stubbed by the test; they cost a live deployment otherwise."
-        )
+    # Modal also uses Popen as a type annotation when it is first imported.
+    class OfflinePopen(_REAL_SUBPROCESS_POPEN):
+        def __init__(self, args: object, *positional: object, **kwargs: object) -> None:
+            argv = _provider_cli_command(args)
+            if argv is not None:
+                raise AssertionError(
+                    "A test started the provider CLI for real: "
+                    f"{' '.join(argv)}. Streaming CLI calls (deploy, logs) have to be "
+                    "stubbed by the test; they cost a live deployment otherwise."
+                )
+            super().__init__(args, *positional, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(subprocess, "Popen", popen)
+    monkeypatch.setattr(subprocess, "Popen", OfflinePopen)
+    monkeypatch.setattr(
+        ModalBackend, "list_volume_recursive_result",
+        staticmethod(lambda volume_name, path="/": ModalVolumeListResult(entries=[])),
+    )
 
 
 @pytest.fixture(autouse=True)

@@ -17,19 +17,22 @@ import time
 
 from typing import TYPE_CHECKING, Any
 
-from ..protocol.enums import OperationType
+from ..protocol.enums import AttemptDisposition, CleanupDisposition, OperationType
 from ..protocol.events import (
     BaseEvent,
-    EndpointAvailableEvent,
     LogEvent,
     OperationCompleteEvent,
 )
-from ..protocol.models import DeploymentConfig, EndpointInfo
+from ..protocol.models import DeploymentAttemptOutcome, DeploymentConfig, EndpointInfo
 from .diagnostics import log_exception
 
 if TYPE_CHECKING:
     from .job_store import JobStore
     from .orchestrator import Orchestrator
+
+_CANCELLED_BEFORE_ALLOCATION = "Cancelled before allocating a resource."
+_CANCELLED_AND_STOPPED = "Cancelled; resource stopped."
+_CANCELLATION_CLEANUP_FAILED = "Cancellation cleanup failed; check Manage. Recovery record retained."
 
 
 def spawn_job_worker(job_id: str, store_path: str | None = None) -> int:
@@ -58,14 +61,6 @@ def _heartbeat_loop(store: JobStore, job_id: str, pid: int, stop: threading.Even
             pass
 
 
-def _endpoint_from_event(event: BaseEvent) -> EndpointInfo | None:
-    if isinstance(event, EndpointAvailableEvent):
-        return event.endpoint
-    if isinstance(event, OperationCompleteEvent) and isinstance(event.data, EndpointInfo):
-        return event.data
-    return None
-
-
 def run_job(job_id: str, store: JobStore | None = None) -> int:
     """Run one job; returns a process exit code (0 on terminal bookkeeping)."""
     from .job_store import JobStore
@@ -90,18 +85,12 @@ def run_job(job_id: str, store: JobStore | None = None) -> int:
     )
     heartbeat.start()
     try:
-        return _run_claimed_job(job_id, store, pid)
+        return _run_claimed_job(job_id, store)
     finally:
         stop_heartbeat.set()
 
 
-class _WorkerCancelled(Exception):
-    """Cooperative cancellation observed between provider calls."""
-
-
-def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
-    from .deploy_journal import record_in_flight
-    from .deploy_journal import InFlightDeployment
+def _run_claimed_job(job_id: str, store: JobStore) -> int:
     from .job_store import JobStatus
 
     record = store.get_job(job_id)
@@ -110,32 +99,18 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
     config = record.config
     orchestrator = _orchestrator()
     # Legacy journal for previous-session recovery tools; the job store is authoritative.
-    try:
-        record_in_flight(
-            InFlightDeployment(
-                app_name=config.app_name or "",
-                provider=config.provider.value,
-                backend=config.backend.value,
-                instance_name=config.instance_name,
-                gpu_type=config.gpu_type,
-                gpu_count=max(1, int(config.gpu_count or 1)),
-                started_at_epoch=time.time(),
-            )
-        )
-    except Exception:
-        pass
+    _record_journal(config)
     initial_resource: str | None = record.resource_app_id
     # The approved ladder is snapshotted once; the lifecycle owns progression
     # through explicit retry_allowed outcomes. Resource identity resets per
     # attempt: the next placement must allocate before it can be cancelled.
-    attempt_configs: list[DeploymentConfig] = [config, *list(config.fallback_configs)]
+    attempt_configs = [config, *config.fallback_configs]
     from .deployment_lifecycle import (
         LifecycleAttempt,
         LifecycleCallbacks,
         LifecycleOptions,
         run_lifecycle,
     )
-    from ..protocol.enums import AttemptDisposition
 
     worker_resource: str | None = initial_resource
     worker_url: str | None = None
@@ -187,20 +162,7 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
             worker_config = None
             _clear_journal(journal_config)
             journal_config = attempt_config
-            try:
-                record_in_flight(
-                    InFlightDeployment(
-                        app_name=attempt_config.app_name or "",
-                        provider=attempt_config.provider.value,
-                        backend=attempt_config.backend.value,
-                        instance_name=attempt_config.instance_name,
-                        gpu_type=attempt_config.gpu_type,
-                        gpu_count=max(1, int(attempt_config.gpu_count or 1)),
-                        started_at_epoch=time.time(),
-                    )
-                )
-            except Exception:
-                pass
+            _record_journal(attempt_config)
             try:
                 store.clear_resource(job_id)
                 store.update_config(job_id, attempt_config)
@@ -214,18 +176,6 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
                 )
             except Exception:
                 pass
-
-    def _on_attempt_finish(index: int, outcome: object) -> None:
-        from ..protocol.models import DeploymentAttemptOutcome
-
-        nonlocal worker_resource, worker_url, worker_endpoint
-        if isinstance(outcome, DeploymentAttemptOutcome):
-            if outcome.resource_app_id:
-                worker_resource = outcome.resource_app_id
-            if outcome.endpoint_url:
-                worker_url = outcome.endpoint_url
-            if outcome.endpoint is not None:
-                worker_endpoint = outcome.endpoint
 
     from .deployment_preflight import lifecycle_attempts_for_configs
 
@@ -256,7 +206,6 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
                 on_connection=_on_connection,
                 on_credentials=_on_connection,
                 on_attempt_start=_on_attempt_start,
-                on_attempt_finish=_on_attempt_finish,
             ),
         )
     except Exception as exc:
@@ -270,14 +219,11 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
             pass
         store.finish_job(job_id, JobStatus.FAILED, f"Failed — check resource in Manage. {exc}".strip())
         return 0
-    resource_app_id: str | None = worker_resource
-    observed_url: str | None = worker_url
-    current_index: int = worker_index
-    current = worker_config or attempt_configs[min(current_index, len(attempt_configs) - 1)]
+    current = worker_config or attempt_configs[worker_index]
     outcome = result.attempts[-1] if result.attempts else None
+    resource_app_id = (outcome.resource_app_id if outcome else None) or worker_resource
+    observed_url = (outcome.endpoint_url if outcome else None) or worker_url
     if outcome is not None and outcome.disposition == AttemptDisposition.CANCELLED:
-        from ..protocol.enums import CleanupDisposition
-
         _finish_cancelled_from_lifecycle(job_id, store, current, outcome)
         if outcome.cleanup in (CleanupDisposition.CONFIRMED, CleanupDisposition.NOTHING_TO_CLEAN):
             _clear_journal(journal_config)
@@ -290,7 +236,7 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
             pass
         if observed_url:
             try:
-                _emit_connection_summary(store, job_id, current, observed_url)  # type: ignore[arg-type]
+                _emit_connection_summary(store, job_id, current, observed_url)
             except Exception:
                 pass
         store.finish_job(
@@ -304,146 +250,24 @@ def _run_claimed_job(job_id: str, store: JobStore, pid: int) -> int:
         outcome.failure_detail if outcome and outcome.failure_detail
         else "Deployment failed."
     )
-    if outcome is not None and outcome.disposition == AttemptDisposition.RETAINED:
+    retained = outcome is not None and outcome.disposition == AttemptDisposition.RETAINED
+    if outcome is not None and (retained or not outcome.retry_allowed):
         current.retry_allowed = False
         try:
             store.update_config(job_id, current)
         except Exception:
             pass
-        store.finish_job(
-            job_id, JobStatus.FAILED, f"Failed — check resource in Manage. {failure_detail}".strip(),
-        )
-        return 0
-    if outcome is not None and not outcome.retry_allowed:
-        current.retry_allowed = False
-        try:
-            store.update_config(job_id, current)
-        except Exception:
-            pass
-    from ..protocol.enums import CleanupDisposition
-
-    if outcome is not None and outcome.cleanup == CleanupDisposition.CONFIRMED:
+    stopped = outcome is not None and outcome.cleanup == CleanupDisposition.CONFIRMED
+    if stopped and not retained:
         outcome_text = f"Failed — resource stopped. {failure_detail}".strip()
     else:
         outcome_text = f"Failed — check resource in Manage. {failure_detail}".strip()
     store.finish_job(
         job_id, JobStatus.FAILED, outcome_text,
     )
-    if not resource_app_id or (
-        outcome is not None and outcome.cleanup == CleanupDisposition.CONFIRMED
-    ):
+    if not retained and (not resource_app_id or stopped):
         _clear_journal(current)
     return 0
-
-
-def _run_attempt_phases(
-    job_id: str,
-    store: JobStore,
-    orchestrator: Orchestrator,
-    config: DeploymentConfig,
-    resource_app_id: str | None,
-) -> tuple[str | None, str | None]:
-    """Run deploy (+warmup) for one placement through the shared lifecycle.
-
-    Returns (resource_app_id, failure_detail); failure None means the job
-    finished SUCCEEDED. Raises _WorkerCancelled after persisting cleanup.
-    """
-
-    from .deployment_lifecycle import (
-        LifecycleAttempt,
-        LifecycleCallbacks,
-        LifecycleOptions,
-        run_lifecycle,
-    )
-    from .job_store import JobStatus
-    from ..protocol.enums import AttemptDisposition
-
-    observed_url: str | None = None
-    observed_endpoint: EndpointInfo | None = None
-    observed_config: DeploymentConfig = config
-
-    def _on_event(event: BaseEvent) -> None:
-        store.append_event(job_id, event)
-
-    def _on_resource(new_resource: str | None) -> None:
-        nonlocal resource_app_id
-        if new_resource:
-            resource_app_id = new_resource
-            store.set_resource(job_id, new_resource)
-
-    def _on_connection(
-        saved_config: DeploymentConfig,
-        url: str | None,
-        endpoint: EndpointInfo | None,
-    ) -> None:
-        nonlocal observed_url, observed_endpoint, observed_config
-        observed_config = saved_config
-        # The authoritative endpoint wins over incidental URLs: prefer the
-        # last endpoint object with a URL, and persist warmup replacements.
-        resolved_url = url or (endpoint.web_url if endpoint is not None else None)
-        if endpoint is not None:
-            observed_endpoint = endpoint
-        if resolved_url:
-            observed_url = resolved_url
-        _save_connection(saved_config, observed_url, observed_endpoint)
-
-    result = run_lifecycle(
-        orchestrator,
-        [LifecycleAttempt(config=config, retry_allowed=config.retry_allowed)],
-        options=LifecycleOptions(warmup_timeout_seconds=1800, tail_logs=True),
-        callbacks=LifecycleCallbacks(
-            on_event=_on_event,
-            is_cancelled=lambda: store.is_cancel_requested(job_id),
-            on_resource=_on_resource,
-            on_connection=_on_connection,
-            # Pre-certification credential save uses the same persistence;
-            # publication (summaries, OpenCode sync) happens once in the job
-            # finalization below from the verified outcome.
-            on_credentials=_on_connection,
-        ),
-    )
-    outcome = result.attempts[0] if result.attempts else None
-    if outcome is not None and outcome.resource_app_id:
-        resource_app_id = outcome.resource_app_id
-    if outcome is not None and outcome.endpoint_url:
-        observed_url = outcome.endpoint_url
-    if outcome is not None and outcome.endpoint is not None:
-        observed_endpoint = outcome.endpoint
-    if outcome is not None and outcome.disposition == AttemptDisposition.CANCELLED:
-        _finish_cancelled_from_lifecycle(job_id, store, config, outcome)
-        raise _WorkerCancelled
-    if store.is_cancel_requested(job_id):
-        raise _WorkerCancelled
-    if result.succeeded:
-        try:
-            store.update_config(job_id, observed_config)
-        except Exception:
-            pass
-        if observed_url:
-            _emit_connection_summary(store, job_id, observed_config, observed_url)
-        store.finish_job(
-            job_id, JobStatus.SUCCEEDED, "Finished — open result",
-            result={"url": observed_url, "app_name": observed_config.app_name},
-        )
-        return resource_app_id, None
-    if outcome is not None and outcome.disposition == AttemptDisposition.RETAINED:
-        # Kept for inspection: no retry, but the resource stays reachable.
-        config.retry_allowed = False
-        try:
-            store.update_config(job_id, config)
-        except Exception:
-            pass
-        return resource_app_id, outcome.failure_detail or "Certification failed."
-    if outcome is not None and not outcome.retry_allowed:
-        config.retry_allowed = False
-        try:
-            store.update_config(job_id, config)
-        except Exception:
-            pass
-    return resource_app_id, (
-        outcome.failure_detail if outcome and outcome.failure_detail
-        else "Deployment failed."
-    )
 
 
 def _stop_target(
@@ -490,15 +314,6 @@ def _cancel_with_cleanup(
 ) -> None:
     from .job_store import JobStatus
 
-    def _terminal(detail: str) -> None:
-        try:
-            store.append_event(
-                job_id,
-                OperationCompleteEvent(operation=OperationType.DEPLOY, success=False, detail=detail),
-            )
-        except Exception:
-            pass
-
     resource_app_id, stoppable = _stop_target(
         store, job_id, config, resource_app_id, allocated=allocated
     )
@@ -506,9 +321,7 @@ def _cancel_with_cleanup(
     # name -- so requiring an id here skipped teardown entirely and told the
     # reader nothing had been allocated while the app stayed published.
     if not config.do_deploy or not stoppable:
-        detail = "Cancelled before allocating a resource."
-        _terminal(detail)
-        store.finish_job(job_id, JobStatus.CANCELLED, detail)
+        _finish_cancellation(job_id, store, _CANCELLED_BEFORE_ALLOCATION)
         return
     # The caller says which wait was interrupted; saying so is the difference
     # between a log that shows the cleanup happening and one that jumps
@@ -528,90 +341,48 @@ def _cancel_with_cleanup(
                 confirmed = bool(event.success)
                 if not event.success:
                     store.finish_job(
-                        job_id, JobStatus.CANCELLED,
-                        "Cancellation cleanup failed; check Manage. Recovery record retained.",
+                        job_id, JobStatus.CANCELLED, _CANCELLATION_CLEANUP_FAILED,
                         cleanup_error=event.detail,
                     )
                     return
-        if confirmed:
-            _terminal("Cancelled; resource stopped.")
-            store.finish_job(job_id, JobStatus.CANCELLED, "Cancelled; resource stopped.")
-        else:
-            _terminal("Cancellation cleanup failed; check Manage. Recovery record retained.")
-            store.finish_job(
-                job_id, JobStatus.CANCELLED,
-                "Cancellation cleanup failed; check Manage. Recovery record retained.",
-                cleanup_error="Stop did not confirm.",
-            )
+        detail = _CANCELLED_AND_STOPPED if confirmed else _CANCELLATION_CLEANUP_FAILED
+        _finish_cancellation(job_id, store, detail, cleanup_error=None if confirmed else "Stop did not confirm.")
     except Exception as exc:
-        _terminal("Cancellation cleanup failed; check Manage. Recovery record retained.")
-        store.finish_job(
-            job_id, JobStatus.CANCELLED,
-            "Cancellation cleanup failed; check Manage. Recovery record retained.",
-            cleanup_error=str(exc),
-        )
+        _finish_cancellation(job_id, store, _CANCELLATION_CLEANUP_FAILED, cleanup_error=str(exc))
 
 
 def _finish_cancelled_from_lifecycle(
     job_id: str,
     store: JobStore,
     config: DeploymentConfig,
-    outcome: object,
+    outcome: DeploymentAttemptOutcome,
 ) -> None:
     """Persist a lifecycle-observed cancellation with its cleanup outcome."""
-    from .job_store import JobStatus
-    from ..protocol.enums import CleanupDisposition
+    detail = outcome.failure_detail or "Cancelled."
+    if outcome.cleanup == CleanupDisposition.CONFIRMED:
+        _finish_cancellation(job_id, store, _CANCELLED_AND_STOPPED)
+    elif not config.do_deploy or outcome.cleanup == CleanupDisposition.NOTHING_TO_CLEAN:
+        _finish_cancellation(job_id, store, _CANCELLED_BEFORE_ALLOCATION if detail == "Cancelled." else detail)
+    else:
+        _finish_cancellation(
+            job_id, store, _CANCELLATION_CLEANUP_FAILED,
+            cleanup_error=outcome.cleanup_error or detail,
+        )
 
-    cleanup = getattr(outcome, "cleanup", CleanupDisposition.UNKNOWN)
-    cleanup_error = getattr(outcome, "cleanup_error", None)
-    failure_detail = getattr(outcome, "failure_detail", None) or "Cancelled."
-    if cleanup == CleanupDisposition.CONFIRMED or (
-        isinstance(cleanup, str) and cleanup == CleanupDisposition.CONFIRMED.value
-    ):
-        try:
-            store.append_event(
-                job_id,
-                OperationCompleteEvent(
-                    operation=OperationType.DEPLOY, success=False,
-                    detail="Cancelled; resource stopped.",
-                ),
-            )
-        except Exception:
-            pass
-        store.finish_job(job_id, JobStatus.CANCELLED, "Cancelled; resource stopped.")
-        return
-    if (
-        not config.do_deploy
-        or cleanup == CleanupDisposition.NOTHING_TO_CLEAN
-        or (isinstance(cleanup, str) and cleanup == CleanupDisposition.NOTHING_TO_CLEAN.value)
-    ):
-        detail = failure_detail if failure_detail and failure_detail != "Cancelled." else "Cancelled before allocating a resource."
-        try:
-            store.append_event(
-                job_id,
-                OperationCompleteEvent(
-                    operation=OperationType.DEPLOY, success=False, detail=detail
-                ),
-            )
-        except Exception:
-            pass
-        store.finish_job(job_id, JobStatus.CANCELLED, detail)
-        return
+
+def _finish_cancellation(
+    job_id: str, store: JobStore, detail: str, *, cleanup_error: str | None = None,
+) -> None:
+    from .job_store import JobStatus
+
     try:
         store.append_event(
             job_id,
-            OperationCompleteEvent(
-                operation=OperationType.DEPLOY, success=False,
-                detail="Cancellation cleanup failed; check Manage. Recovery record retained.",
-            ),
+            OperationCompleteEvent(operation=OperationType.DEPLOY, success=False, detail=detail),
         )
     except Exception:
         pass
-    store.finish_job(
-        job_id, JobStatus.CANCELLED,
-        "Cancellation cleanup failed; check Manage. Recovery record retained.",
-        cleanup_error=cleanup_error or failure_detail,
-    )
+    store.finish_job(job_id, JobStatus.CANCELLED, detail, cleanup_error=cleanup_error)
 
 
 def _save_connection(config: DeploymentConfig, url: str | None, endpoint: EndpointInfo | None) -> None:
@@ -644,6 +415,23 @@ def _emit_connection_summary(store: JobStore, job_id: str, config: DeploymentCon
             store.append_event(job_id, LogEvent(line=line))
     except Exception:
         log_exception("Could not record deploy connection summary")
+
+
+def _record_journal(config: DeploymentConfig) -> None:
+    from .deploy_journal import InFlightDeployment, record_in_flight
+
+    try:
+        record_in_flight(InFlightDeployment(
+            app_name=config.app_name or "",
+            provider=config.provider.value,
+            backend=config.backend.value,
+            instance_name=config.instance_name,
+            gpu_type=config.gpu_type,
+            gpu_count=max(1, int(config.gpu_count or 1)),
+            started_at_epoch=time.time(),
+        ))
+    except Exception:
+        pass
 
 
 def _clear_journal(config: DeploymentConfig) -> None:

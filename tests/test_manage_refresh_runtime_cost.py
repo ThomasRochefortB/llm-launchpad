@@ -119,10 +119,10 @@ class StaleRefreshTests(unittest.IsolatedAsyncioTestCase):
             assert isinstance(screen, ManageScreen)
             await screen.workers.wait_for_complete()
             await pilot.pause()
-            self.assertTrue(screen._fleet_refresh_inflight)
+            self.assertTrue(screen._refresh_inflight)
             screen.post_message(EndpointsFailed(error="boom"))
             await pilot.pause()
-            self.assertFalse(screen._fleet_refresh_inflight)
+            self.assertFalse(screen._refresh_inflight)
             status = screen.query_one("#manage-status", Static)
             self.assertIn("failed", str(status.renderable).lower())
 

@@ -56,7 +56,7 @@ from .config import ConfigStore
 from .deploy_log_summary import format_elapsed
 from .deployment_states import is_terminal_deployment_state
 from .fit_calibration import FitCalibrationRecorder
-from .operation_events import fail_operation
+from .operation_events import fail_operation, tag_operation
 from .gguf_metadata import GgufMtpStatus
 from .hf_models import fetch_gguf_quant_metadata
 from .modal_gpu import fetch_modal_gpu_catalog
@@ -81,10 +81,9 @@ from .runtime_support import (
     evaluate_llamacpp_mtp,
     load_llamacpp_support_manifest,
 )
-from .warmup import StartupPhaseTimer, WarmupRunner
+from .warmup import ReadinessProbe, StartupPhaseTimer, WarmupRunner
 from .warmup import modal_gpu_scheduling_hint as _modal_gpu_scheduling_hint
 from .warmup import probe_response_is_ready as _probe_response_is_ready
-from .warmup import status_probe_url as _status_probe_url
 
 
 # Defined where the summary mapper reads it back, so the two spellings of a
@@ -136,15 +135,6 @@ def _without_managed_mtp_args(server_args: str | None) -> str | None:
         filtered.append(token)
         index += 1
     return shlex.join(filtered) or None
-
-
-def _tag_operation(events: EventStream, operation: OperationType) -> EventStream:
-    """Attach the owning workflow to events from a generic subprocess stream."""
-    for event in events:
-        if isinstance(event, (LogEvent, ErrorEvent, OperationCompleteEvent, StateChangeEvent)):
-            yield replace(event, operation=operation)
-        else:
-            yield event
 
 
 def _is_historical_modal_app_state(state: str) -> bool:
@@ -944,7 +934,7 @@ class Orchestrator:
             operation=OperationType.LOGS,
             detail=" ".join(cmd),
         )
-        yield from _tag_operation(
+        yield from tag_operation(
             ModalBackend.run_streaming(cmd),
             OperationType.LOGS,
         )
@@ -964,15 +954,14 @@ class Orchestrator:
         pod_id: str | None = None,
     ) -> EventStream:
         """Probe endpoint health with backoff."""
-        is_vllm = backend == BackendType.VLLM
-        probe_url = _status_probe_url(backend, server_url)
+        probe = ReadinessProbe(backend, server_url, served_model_name, api_key)
 
         yield StateChangeEvent(
             current=DeploymentState.RUNNING,
             operation=OperationType.STATUS,
-            detail=f"Checking {probe_url}",
+            detail=f"Checking {probe.url}",
         )
-        yield LogEvent(line=f"Checking endpoint status at: {probe_url}")
+        yield LogEvent(line=f"Checking endpoint status at: {probe.url}")
 
         try:
             import requests
@@ -985,17 +974,6 @@ class Orchestrator:
             )
             return
 
-        import json as _json
-
-        payload = {
-            "model": (served_model_name or "").strip() or "default",
-            "prompt": "ping",
-            "max_tokens": 1,
-            "temperature": 0,
-        }
-        headers = {"Content-Type": "application/json"}
-        if api_key:
-            headers["Authorization"] = f"Bearer {api_key}"
         start = time.time()
         backoff = 2.0
         max_backoff = 15.0
@@ -1021,25 +999,13 @@ class Orchestrator:
                     if pod_state in {"ERROR", "TERMINATED"}:
                         last_err = f"Prime pod state: {pod_state}"
                         raise RuntimeError(last_err)
-                if is_vllm:
-                    resp = requests.get(probe_url, headers=headers, timeout=10)
-                else:
-                    resp = requests.post(
-                        probe_url, headers=headers, data=_json.dumps(payload), timeout=10
-                    )
+                resp = probe.send(requests, 10)
                 body = resp.text or ""
                 ready_ok, readiness_reason = _probe_response_is_ready(
                     backend, resp.status_code, body
                 )
                 if ready_ok:
-                    curl_cmd = ModalBackend.test_curl_command(
-                        backend,
-                        server_url,
-                        served_model_name=served_model_name,
-                        api_key=api_key,
-                    )
-                    if api_key:
-                        curl_cmd = curl_cmd.replace(api_key, "$LLM_LAUNCHPAD_API_KEY")
+                    curl_cmd = probe.test_command()
                     yield LogEvent(
                         line=f"Status: healthy (backend={backend.value}, url={server_url})"
                     )
@@ -1051,10 +1017,7 @@ class Orchestrator:
                         operation=OperationType.STATUS, success=True
                     )
                     return
-                if 200 <= resp.status_code < 300 and readiness_reason:
-                    last_err = f"HTTP {resp.status_code} (not ready): {readiness_reason}; body={body[:200]}"
-                else:
-                    last_err = f"HTTP {resp.status_code}: {body[:200]}"
+                last_err = probe.failure_detail(resp.status_code, body, readiness_reason)
                 scheduling_hint = _modal_gpu_scheduling_hint(body)
                 if scheduling_hint:
                     if scheduling_hint != last_scheduling_hint:
@@ -1358,13 +1321,7 @@ class Orchestrator:
             message = "Failed to query Modal app list."
             if details:
                 message = f"{message} {' '.join(details)}"
-            yield ErrorEvent(
-                message=message,
-                operation=OperationType.LIST,
-            )
-            yield OperationCompleteEvent(
-                operation=OperationType.LIST, success=False, exit_code=1, detail=message
-            )
+            yield from fail_operation(OperationType.LIST, message)
 
     # ------------------------------------------------------------------
     # Storage (delegated to modal_storage)
@@ -1516,7 +1473,7 @@ class Orchestrator:
         # Modal teardown streams here so CLI/TUI keep live CLI output; the
         # Modal adapter interprets the same command for non-streaming
         # callers (see provider_adapters._ModalAdapter.stop).
-        yield from _tag_operation(
+        yield from tag_operation(
             ModalBackend.run_streaming(cmd),
             OperationType.STOP,
         )

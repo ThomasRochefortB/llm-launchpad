@@ -1,4 +1,4 @@
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
 from collections.abc import Callable, Iterator, Sequence
@@ -7,19 +7,29 @@ import os
 import threading
 import time
 import fnmatch
-import hashlib
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
-import unicodedata
 from uuid import uuid4
 
 import modal
 
+from llm_launchpad.backends.modal_env import read_bool_env as _read_bool_env
+from llm_launchpad.backends.modal_env import read_int_env as _read_int_env
+from llm_launchpad.backends.modal_env import read_optional_bool_env as _read_optional_bool_env
+from llm_launchpad.core.hf_download import allocated_file_size as _allocated_file_size
+from llm_launchpad.core.hf_download import classify_download_failure as _classify_download_failure
+from llm_launchpad.core.hf_download import describe_transport as _describe_transport_env
+from llm_launchpad.core.hf_download import env_value_is_true as _env_value_is_true
+from llm_launchpad.core.hf_download import download_path_with_fallback, download_worker_code, hf_download_env
+from llm_launchpad.core.naming import default_llamacpp_served_model_name as _default_llamacpp_served_model_name
+from llm_launchpad.core.naming import modal_web_label as _modal_web_label
+from llm_launchpad.core.serving_runtime import llamacpp_fit_relevant_args as _fit_relevant_args
 from llm_launchpad.gguf_files import (
     auxiliary_gguf_ignore_patterns,
+    cached_gguf_quant as _extract_quant,
     is_dspark_gguf,
     is_engram_table_file,
     is_target_gguf,
@@ -42,26 +52,6 @@ def _slugify_name(raw: str) -> str:
     return "".join(ch if ch.isalnum() or ch == "-" else "-" for ch in raw.lower()).strip("-")
 
 
-def _slugify_ascii_token(raw: str) -> str:
-    normalized = unicodedata.normalize("NFKD", raw or "")
-    return re.sub(
-        r"-{2,}",
-        "-",
-        re.sub(r"[^a-z0-9-]+", "-", normalized.encode("ascii", "ignore").decode("ascii").lower()),
-    ).strip("-")
-
-
-def _modal_web_label(app_name: str, function_slug: str) -> str:
-    """Build a short deterministic web label without importing CLI dependencies."""
-    app_slug = _slugify_ascii_token(app_name) or "default"
-    function_name = "serve"
-    normalized_slug = _slugify_ascii_token(function_slug)
-    if normalized_slug:
-        function_name = f"{function_name}-{normalized_slug}"
-    digest = hashlib.sha256(f"{app_slug}:{function_name}".encode()).hexdigest()[:12]
-    return f"llp-lc-{digest}"
-
-
 def _read_function_slug() -> str:
     raw = os.environ.get("MODAL_FUNCTION_SLUG", "").strip()
     if raw:
@@ -77,52 +67,6 @@ WEB_LABEL = _modal_web_label(APP_NAME, FUNCTION_SLUG)
 
 def _function_name(base_name: str) -> str:
     return f"{base_name}-{FUNCTION_SLUG}"
-
-
-def _read_int_env(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        raise RuntimeError(f"Environment variable {name} must be an integer, got: {raw!r}") from None
-
-
-def _read_bool_env(name: str, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    return raw.lower() in {"1", "true", "yes", "on"}
-
-
-def _read_optional_bool_env(name: str) -> bool | None:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return None
-    return raw.lower() in {"1", "true", "yes", "on"}
-
-
-def _env_value_is_true(value: str | None) -> bool:
-    raw = (value or "").strip()
-    if not raw:
-        return False
-    return raw.lower() in {"1", "true", "yes", "on"}
-
-
-def _default_llamacpp_served_model_name(
-    repo_id: str | None,
-    quant: str | None = None,
-    default: str = "default",
-) -> str:
-    candidate = (repo_id or "").strip()
-    alias = default if not candidate else candidate.rsplit("/", 1)[-1].strip() or default
-    quant_text = (quant or "").strip()
-    if not quant_text:
-        return alias
-    if quant_text.casefold() in alias.casefold():
-        return alias
-    return f"{alias}-{quant_text}"
 
 
 def _server_args_define_alias(args: list[str] | None) -> bool:
@@ -185,7 +129,6 @@ download_leases = modal.Dict.from_name(HF_DOWNLOAD_LEASES_NAME, create_if_missin
 _LEGACY_CONFIG_PATH = f"{HF_CACHE_DIR}/serve_config.json"
 CONFIG_PATH = f"{HF_CACHE_DIR}/serve_configs/{_slugify_name(APP_NAME) or 'default'}.json"
 HF_HUB_DIR = Path(HF_CACHE_DIR) / "hub"
-_GGUF_QUANT_RE = re.compile(r"(Q\d(?:_[A-Z0-9]+)+|IQ\d+_[A-Z0-9_]+)", flags=re.IGNORECASE)
 _GGUF_SPLIT_RE = re.compile(r"-(\d+)-of-(\d+)\.gguf$", flags=re.IGNORECASE)
 
 # --- Simple presets for convenience (model-agnostic)
@@ -193,83 +136,11 @@ _GGUF_SPLIT_RE = re.compile(r"-(\d+)-of-(\d+)\.gguf$", flags=re.IGNORECASE)
 
 
 def _download_image_env() -> dict[str, str]:
-    """Download env shared by the Modal image and fresh worker subprocesses.
-
-    Mirrors ``core.hf_download.hf_download_env`` defaults: Xet enabled with
-    high-performance mode unless explicitly disabled. Kept inline so the
-    remote module stays self-contained.
-    """
-    env = {
-        "HF_HUB_ETAG_TIMEOUT": "30",
-        "HF_HUB_DOWNLOAD_TIMEOUT": "120",
-    }
-    if HF_HUB_DISABLE_XET_DEFAULT:
-        env["HF_HUB_DISABLE_XET"] = "1"
-    elif HF_XET_HIGH_PERFORMANCE_DEFAULT:
-        env["HF_XET_HIGH_PERFORMANCE"] = "1"
-    return env
-
-
-def _describe_transport_env(env: dict[str, str]) -> str:
-    """Short transport label for download logs (mirrors core.hf_download)."""
-    if _env_value_is_true(env.get("HF_HUB_DISABLE_XET")):
-        return "http"
-    if _env_value_is_true(env.get("HF_XET_HIGH_PERFORMANCE")):
-        return "xet-high-performance"
-    return "xet"
-
-
-_HTTP_AUTH_RE = re.compile(
-    r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?[:=\s]+|\bclient\s+error[:=\s]+)(?:401|403)\b"
-    r"|\b(?:401|403)\s+client\s+error\b|\b401\s+unauthorized\b|\b403\s+forbidden\b"
-)
-_HTTP_NOT_FOUND_RE = re.compile(
-    r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?[:=\s]+|\bclient\s+error[:=\s]+)404\b"
-    r"|\b404\s+client\s+error\b|\b404\s+not\s+found\b"
-)
-
-
-def _classify_download_failure(output: str) -> str | None:
-    """Classify a failure as non-retryable (mirrors core.hf_download)."""
-    text = (output or "").lower()
-    if not text.strip():
-        return None
-    if _HTTP_AUTH_RE.search(text) or any(
-        marker in text
-        for marker in (
-            "unauthorized",
-            "forbidden",
-            "invalid token",
-            "invalid hf_token",
-            "gated repo",
-            "access denied",
-        )
-    ):
-        return "auth"
-    if _HTTP_NOT_FOUND_RE.search(text) or any(
-        marker in text
-        for marker in (
-            "repository not found",
-            "repo not found",
-            "revision not found",
-            "no such revision",
-            "entry not found",
-            "does not exist",
-        )
-    ):
-        return "not_found"
-    if any(
-        marker in text
-        for marker in (
-            "no space left",
-            "disk quota",
-            "enospc",
-            "no space on device",
-            "volume out of space",
-        )
-    ):
-        return "no_space"
-    return None
+    return hf_download_env(
+        disable_xet=HF_HUB_DISABLE_XET_DEFAULT,
+        high_performance=HF_XET_HIGH_PERFORMANCE_DEFAULT,
+        environ={},
+    )
 
 
 def _load_config() -> dict[str, Any]:
@@ -680,13 +551,6 @@ def _resolve_or_download_model_entrypoint(
     return _resolve_model_entrypoint(repo_id, revision, quant, exclude_files=exclude_files)
 
 
-def _extract_quant(path: str) -> str | None:
-    match = _GGUF_QUANT_RE.search(path.upper())
-    if match:
-        return match.group(1).upper()
-    return None
-
-
 def _gguf_split_index(path: Path) -> int | None:
     match = _GGUF_SPLIT_RE.search(path.name)
     if not match:
@@ -1087,7 +951,16 @@ def _serving_image() -> modal.Image:
     return runtime_image.entrypoint([])
 
 
-image = _serving_image()
+_RUNTIME_SOURCES = (
+    "llm_launchpad.backends.modal_env",
+    "llm_launchpad.core.coerce",
+    "llm_launchpad.core.hf_download",
+    "llm_launchpad.core.naming",
+    "llm_launchpad.core.serving_runtime",
+    "llm_launchpad.gguf_files",
+    "llm_launchpad.protocol",
+)
+image = _serving_image().add_local_python_source(*_RUNTIME_SOURCES)
 
 
 # --- Separate lightweight image for downloading models
@@ -1095,6 +968,7 @@ download_image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("huggingface-hub==0.36.0")
     .env(_download_image_env())
+    .add_local_python_source(*_RUNTIME_SOURCES)
 )
 
 
@@ -1188,6 +1062,68 @@ def _download_model_files(
         return matches
 
 
+def _download_attempt_env(
+    config_var: str, payload: dict[str, Any], *, disable_xet: bool = False,
+) -> dict[str, str]:
+    env = {
+        **os.environ,
+        config_var: json.dumps(payload),
+        "HF_HUB_DISABLE_PROGRESS_BARS": "1",
+    }
+    if disable_xet:
+        env["HF_HUB_DISABLE_XET"] = "1"
+    if _env_value_is_true(env.get("HF_HUB_DISABLE_XET")):
+        env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    else:
+        env.pop("HF_HUB_DISABLE_XET", None)
+        override = _read_optional_bool_env("HF_XET_HIGH_PERFORMANCE")
+        if override is False:
+            env.pop("HF_XET_HIGH_PERFORMANCE", None)
+        elif override is True or HF_XET_HIGH_PERFORMANCE_DEFAULT:
+            env["HF_XET_HIGH_PERFORMANCE"] = "1"
+    return env
+
+
+def _run_download_with_keepalive(
+    worker_code: str,
+    env: dict[str, str],
+    report: Callable[[int, str], None],
+    *,
+    capture_stdout: bool = False,
+) -> tuple[int, str, str]:
+    """Poll a fresh Hub process and retain its output without filling a pipe."""
+    def output_file():
+        return tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace")
+
+    with (output_file() if capture_stdout else nullcontext()) as stdout_file, output_file() as stderr_file:
+        process = subprocess.Popen(
+            [sys.executable, "-c", worker_code], env=env, stdout=stdout_file, stderr=stderr_file, text=True,
+        )
+        started = time.time()
+        transport = _describe_transport_env(env)
+        try:
+            while process.poll() is None:
+                report(int(time.time() - started), transport)
+                time.sleep(20)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, stderr = process.communicate()
+            if stdout_file is not None:
+                stdout_file.seek(0)
+                stdout = stdout_file.read() or stdout
+            stderr_file.seek(0)
+            return process.returncode, (stdout or "").strip(), stderr_file.read() or stderr or ""
+        finally:
+            if process.poll() is None:
+                process.kill()
+                try:
+                    process.wait(timeout=5)
+                except Exception:
+                    pass
+
+
 def _snapshot_download_with_keepalive(
     repo_id: str,
     revision: str | None,
@@ -1234,134 +1170,59 @@ def _snapshot_download_with_keepalive(
         "max_workers": max_workers,
         "force_download": force_download,
     }
-    worker_code = (
-        "import json, os, sys\n"
-        "from huggingface_hub import snapshot_download\n"
-        "cfg = json.loads(os.environ['LLM_LAUNCHPAD_SNAPSHOT_CFG'])\n"
-        "try:\n"
-        "    snapshot_download("
-        "repo_id=cfg['repo_id'],"
-        "revision=cfg.get('revision'),"
-        "cache_dir=cfg['cache_dir'],"
-        "allow_patterns=cfg['allow_patterns'],"
-        "ignore_patterns=cfg['ignore_patterns'],"
-        "max_workers=cfg.get('max_workers', 8),"
-        "force_download=cfg.get('force_download', False)"
-        ")\n"
-        "except Exception as exc:\n"
-        "    print(f'LLM_LAUNCHPAD_DOWNLOAD_ERROR: {exc}', file=sys.stderr)\n"
-        "    raise\n"
-    )
-
-    def _attempt_env(*, disable_xet: bool) -> dict[str, str]:
-        env = {
-            **os.environ,
-            "LLM_LAUNCHPAD_SNAPSHOT_CFG": json.dumps(payload),
-            "HF_HUB_DISABLE_PROGRESS_BARS": "1",
-        }
-        if disable_xet:
-            env["HF_HUB_DISABLE_XET"] = "1"
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-            return env
-        if _env_value_is_true(env.get("HF_HUB_DISABLE_XET")):
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-            return env
-        env.pop("HF_HUB_DISABLE_XET", None)
-        xet_hp_override = _read_optional_bool_env("HF_XET_HIGH_PERFORMANCE")
-        if xet_hp_override is False:
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-        elif xet_hp_override is True or HF_XET_HIGH_PERFORMANCE_DEFAULT:
-            env["HF_XET_HIGH_PERFORMANCE"] = "1"
-        return env
+    worker_code = download_worker_code("snapshot_download", "LLM_LAUNCHPAD_SNAPSHOT_CFG", print_path=False)
 
     def _run_attempt(env: dict[str, str]) -> tuple[int, str]:
-        with tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr_file:
-            process = subprocess.Popen(
-                [sys.executable, "-c", worker_code],
-                env=env,
-                stderr=stderr_file,
-                text=True,
+        try:
+            baseline_bytes, _ = _estimate_completed_expected_gguf_size_fallback(
+                repo_id=repo_id, revision=revision, expected_sizes=expected_sizes, allow_patterns=allow_patterns,
             )
-            keepalive_interval_seconds = 20
-            started = time.time()
-            try:
-                baseline_bytes, _ = _estimate_completed_expected_gguf_size_fallback(
-                    repo_id=repo_id,
-                    revision=revision,
-                    expected_sizes=expected_sizes,
-                    allow_patterns=allow_patterns,
-                )
-            except OSError:
-                baseline_bytes = 0
-            last_bytes = -1
-            stalled_intervals = 0
-            stderr_text = ""
-            try:
-                while process.poll() is None:
-                    elapsed = int(time.time() - started)
-                    try:
-                        if expected_sizes:
-                            complete_bytes, complete_files = _estimate_completed_expected_gguf_size(
-                                repo_id=repo_id,
-                                revision=revision,
-                                expected_sizes=expected_sizes,
-                            )
-                        else:
-                            complete_bytes, complete_files = _estimate_matched_snapshot_size(
-                                repo_id=repo_id,
-                                revision=revision,
-                                allow_patterns=allow_patterns,
-                            )
-                        inflight_bytes, inflight_files = _estimate_incomplete_blob_size(repo_id=repo_id)
-                    except OSError:
-                        complete_bytes, complete_files = 0, 0
-                        inflight_bytes, inflight_files = 0, 0
-                    observed_bytes = complete_bytes + inflight_bytes
-                    observed_files = complete_files + inflight_files
-                    if total_expected_bytes > 0:
-                        observed_bytes = min(observed_bytes, total_expected_bytes)
-                    size_gib = observed_bytes / (1024**3)
-                    transferred_bytes = max(0, observed_bytes - baseline_bytes)
-                    rate_mib_s = (transferred_bytes / (1024**2)) / elapsed if elapsed > 0 else 0.0
-                    if observed_bytes > last_bytes:
-                        stalled_intervals = 0
-                    else:
-                        stalled_intervals += 1
-                    last_bytes = observed_bytes
-                    stall_note = " (no growth detected)" if stalled_intervals >= 3 else ""
-                    progress_text = ""
-                    if total_expected_bytes > 0:
-                        total_gib = total_expected_bytes / (1024**3)
-                        pct = int((observed_bytes * 100) / total_expected_bytes) if total_expected_bytes else 0
-                        pct = max(0, min(100, pct))
-                        progress_text = f"/{total_gib:.2f}GiB pct={pct}%"
-                    print(
-                        "🦙 download in progress... "
-                        f"transport={_describe_transport_env(env)} "
-                        f"elapsed={elapsed}s files={observed_files} size={size_gib:.2f}GiB{progress_text} "
-                        f"complete={complete_files} inflight={inflight_files} "
-                        f"avg_rate={rate_mib_s:.2f}MiB/s{stall_note}"
-                    )
-                    if heartbeat is not None:
-                        heartbeat()
-                    time.sleep(keepalive_interval_seconds)
-                try:
-                    _, comm_stderr = process.communicate(timeout=30)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    _, comm_stderr = process.communicate()
-                stderr_file.seek(0)
-                stderr_text = stderr_file.read() or (comm_stderr or "")
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    try:
-                        process.wait(timeout=5)
-                    except Exception:
-                        pass
-            return process.returncode, stderr_text or ""
+        except OSError:
+            baseline_bytes = 0
+        last_bytes = -1
+        stalled_intervals = 0
 
-    env = _attempt_env(disable_xet=False)
+        def report(elapsed: int, transport: str) -> None:
+            nonlocal last_bytes, stalled_intervals
+            try:
+                if expected_sizes:
+                    complete_bytes, complete_files = _estimate_completed_expected_gguf_size(
+                        repo_id=repo_id, revision=revision, expected_sizes=expected_sizes,
+                    )
+                else:
+                    complete_bytes, complete_files = _estimate_matched_snapshot_size(
+                        repo_id=repo_id, revision=revision, allow_patterns=allow_patterns,
+                    )
+                inflight_bytes, inflight_files = _estimate_incomplete_blob_size(repo_id=repo_id)
+            except OSError:
+                complete_bytes, complete_files = 0, 0
+                inflight_bytes, inflight_files = 0, 0
+            observed_bytes = complete_bytes + inflight_bytes
+            progress_text = ""
+            if total_expected_bytes > 0:
+                observed_bytes = min(observed_bytes, total_expected_bytes)
+                total_gib = total_expected_bytes / (1024**3)
+                pct = max(0, min(100, int(observed_bytes * 100 / total_expected_bytes)))
+                progress_text = f"/{total_gib:.2f}GiB pct={pct}%"
+            size_gib = observed_bytes / (1024**3)
+            transferred_bytes = max(0, observed_bytes - baseline_bytes)
+            rate_mib_s = (transferred_bytes / (1024**2)) / elapsed if elapsed > 0 else 0.0
+            stalled_intervals = stalled_intervals + 1 if observed_bytes <= last_bytes else 0
+            last_bytes = observed_bytes
+            stall_note = " (no growth detected)" if stalled_intervals >= 3 else ""
+            print(
+                f"🦙 download in progress... transport={transport} elapsed={elapsed}s "
+                f"files={complete_files + inflight_files} size={size_gib:.2f}GiB{progress_text} "
+                f"complete={complete_files} inflight={inflight_files} "
+                f"avg_rate={rate_mib_s:.2f}MiB/s{stall_note}"
+            )
+            if heartbeat is not None:
+                heartbeat()
+
+        returncode, _, stderr = _run_download_with_keepalive(worker_code, env, report)
+        return returncode, stderr
+
+    env = _download_attempt_env("LLM_LAUNCHPAD_SNAPSHOT_CFG", payload)
     returncode, stderr_text = _run_attempt(env)
     xet_was_enabled = not _env_value_is_true(env.get("HF_HUB_DISABLE_XET"))
     if returncode == 0:
@@ -1379,7 +1240,9 @@ def _snapshot_download_with_keepalive(
             f"(transport={_describe_transport_env(env)}); "
             "retrying once with HF_HUB_DISABLE_XET=1"
         )
-        fallback_returncode, fallback_stderr = _run_attempt(_attempt_env(disable_xet=True))
+        fallback_returncode, fallback_stderr = _run_attempt(
+            _download_attempt_env("LLM_LAUNCHPAD_SNAPSHOT_CFG", payload, disable_xet=True)
+        )
         if fallback_returncode == 0:
             return
         raise RuntimeError(
@@ -1412,27 +1275,6 @@ def _estimate_completed_expected_gguf_size_fallback(
         revision=revision,
         allow_patterns=allow_patterns,
     )
-
-
-def _allocated_file_size(path: Path) -> int:
-    """Bytes actually allocated for a file, capped at its logical size.
-
-    Xet preallocates sparse files whose logical length is not progress, so
-    progress accounting uses allocated blocks (matches core.hf_download).
-    """
-    try:
-        stat = path.stat()
-    except OSError:
-        return 0
-    logical = max(0, int(stat.st_size))
-    blocks = getattr(stat, "st_blocks", None)
-    if not isinstance(blocks, int) or blocks < 0:
-        return logical
-    try:
-        allocated = int(blocks) * 512
-    except (OverflowError, ValueError):
-        return logical
-    return max(0, min(logical, allocated))
 
 
 def _estimate_matched_snapshot_size(
@@ -1507,44 +1349,7 @@ def _download_exact_gguf(
         "cache_dir": str(HF_HUB_DIR),
         "force_download": force_download,
     }
-    worker_code = (
-        "import json, os, sys\n"
-        "from huggingface_hub import hf_hub_download\n"
-        "cfg = json.loads(os.environ['LLM_LAUNCHPAD_EXACT_GGUF_CFG'])\n"
-        "try:\n"
-        "    path = hf_hub_download("
-        "repo_id=cfg['repo_id'],"
-        "revision=cfg.get('revision'),"
-        "filename=cfg['filename'],"
-        "cache_dir=cfg['cache_dir'],"
-        "force_download=cfg.get('force_download', False)"
-        ")\n"
-        "except Exception as exc:\n"
-        "    print(f'LLM_LAUNCHPAD_DOWNLOAD_ERROR: {exc}', file=sys.stderr)\n"
-        "    raise\n"
-        "print(path)\n"
-    )
-
-    def _attempt_env(*, disable_xet: bool) -> dict[str, str]:
-        env = {
-            **os.environ,
-            "LLM_LAUNCHPAD_EXACT_GGUF_CFG": json.dumps(payload),
-            "HF_HUB_DISABLE_PROGRESS_BARS": "1",
-        }
-        if disable_xet:
-            env["HF_HUB_DISABLE_XET"] = "1"
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-            return env
-        if _env_value_is_true(env.get("HF_HUB_DISABLE_XET")):
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-            return env
-        env.pop("HF_HUB_DISABLE_XET", None)
-        xet_hp_override = _read_optional_bool_env("HF_XET_HIGH_PERFORMANCE")
-        if xet_hp_override is False:
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-        elif xet_hp_override is True or HF_XET_HIGH_PERFORMANCE_DEFAULT:
-            env["HF_XET_HIGH_PERFORMANCE"] = "1"
-        return env
+    worker_code = download_worker_code("hf_hub_download", "LLM_LAUNCHPAD_EXACT_GGUF_CFG")
 
     def _run(env: dict[str, str]) -> tuple[int, str, str]:
         if heartbeat is None:
@@ -1555,75 +1360,25 @@ def _download_exact_gguf(
                 text=True,
             )
             return completed.returncode, (completed.stdout or "").strip(), completed.stderr or ""
-        with (
-            tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stdout_file,
-            tempfile.TemporaryFile(mode="w+", encoding="utf-8", errors="replace") as stderr_file,
-        ):
-            process = subprocess.Popen(
-                [sys.executable, "-c", worker_code],
-                env=env,
-                stdout=stdout_file,
-                stderr=stderr_file,
-                text=True,
-            )
-            started = time.time()
-            try:
-                while process.poll() is None:
-                    elapsed = int(time.time() - started)
-                    try:
-                        inflight_bytes, _ = _estimate_incomplete_blob_size(repo_id=repo_id)
-                    except OSError:
-                        inflight_bytes = 0
-                    progress_text = ""
-                    if expected_bytes and expected_bytes > 0:
-                        pct = max(0, min(100, int((inflight_bytes * 100) / expected_bytes)))
-                        progress_text = f" size={inflight_bytes / (1024**3):.2f}GiB/{expected_bytes / (1024**3):.2f}GiB pct={pct}%"
-                    print(
-                        f"🦙 {label} download in progress... "
-                        f"transport={_describe_transport_env(env)} elapsed={elapsed}s{progress_text}"
-                    )
-                    heartbeat()
-                    time.sleep(20)
-                try:
-                    comm_stdout, comm_stderr = process.communicate(timeout=30)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    comm_stdout, comm_stderr = process.communicate()
-                stdout_file.seek(0)
-                stderr_file.seek(0)
-                stdout_text = stdout_file.read() or (comm_stdout or "")
-                stderr_text = stderr_file.read() or (comm_stderr or "")
-            finally:
-                if process.poll() is None:
-                    process.kill()
-                    try:
-                        process.wait(timeout=5)
-                    except Exception:
-                        pass
-            return process.returncode, (stdout_text or "").strip(), stderr_text or ""
+        keepalive = heartbeat
 
-    env = _attempt_env(disable_xet=False)
+        def report(elapsed: int, transport: str) -> None:
+            try:
+                inflight_bytes, _ = _estimate_incomplete_blob_size(repo_id=repo_id)
+            except OSError:
+                inflight_bytes = 0
+            progress_text = ""
+            if expected_bytes and expected_bytes > 0:
+                pct = max(0, min(100, int(inflight_bytes * 100 / expected_bytes)))
+                progress_text = f" size={inflight_bytes / (1024**3):.2f}GiB/{expected_bytes / (1024**3):.2f}GiB pct={pct}%"
+            print(f"🦙 {label} download in progress... transport={transport} elapsed={elapsed}s{progress_text}")
+            keepalive()
+
+        return _run_download_with_keepalive(worker_code, env, report, capture_stdout=True)
+
+    env = _download_attempt_env("LLM_LAUNCHPAD_EXACT_GGUF_CFG", payload)
     print(f"🦙 downloading {label} with transport={_describe_transport_env(env)}")
-    returncode, stdout, stderr = _run(env)
-    if returncode == 0 and stdout.splitlines():
-        return stdout.splitlines()[-1].strip()
-    failure_kind = _classify_download_failure(stderr)
-    last_line = stderr.strip().splitlines()[-1] if stderr.strip() else "unknown"
-    if failure_kind is not None:
-        raise RuntimeError(
-            f"{label} download failed ({failure_kind}): {last_line}"
-        )
-    if not _env_value_is_true(env.get("HF_HUB_DISABLE_XET")):
-        print(f"🦙 {label} download failed over Xet; retrying once with HF_HUB_DISABLE_XET=1")
-        fallback_code, fallback_out, fallback_err = _run(_attempt_env(disable_xet=True))
-        if fallback_code == 0 and fallback_out.splitlines():
-            return fallback_out.splitlines()[-1].strip()
-        fallback_last = fallback_err.strip().splitlines()[-1] if fallback_err.strip() else "unknown"
-        raise RuntimeError(
-            f"{label} download failed with exit code {fallback_code} "
-            f"after retrying with HF_HUB_DISABLE_XET=1. Last error: {fallback_last}"
-        )
-    raise RuntimeError(f"{label} download failed with exit code {returncode}. Last error: {last_line}")
+    return download_path_with_fallback(_run, env, label=f"{label} download", marker="🦙")
 
 
 def _cache_exact_gguf(
@@ -1859,43 +1614,6 @@ def _fit_rejection_message(output: str, *, returncode: int) -> str:
     if evidence:
         return message + " llama.cpp measured: " + "; ".join(evidence)
     return message
-
-
-def _fit_relevant_args(server_args: list[str]) -> list[str]:
-    """Keep common memory-affecting flags understood by llama-fit-params."""
-
-    supported = {
-        "-c",
-        "--ctx-size",
-        "-b",
-        "--batch-size",
-        "-ub",
-        "--ubatch-size",
-        "-ctk",
-        "--cache-type-k",
-        "-ctv",
-        "--cache-type-v",
-        "-ngl",
-        "--n-gpu-layers",
-        "--gpu-layers",
-        "-fa",
-        "--flash-attn",
-        "-fitt",
-        "--fit-target",
-    }
-    result: list[str] = []
-    index = 0
-    while index < len(server_args):
-        token = server_args[index]
-        key = token.split("=", 1)[0]
-        if key in supported:
-            result.append(token)
-            if "=" not in token and index + 1 < len(server_args):
-                result.append(server_args[index + 1])
-                index += 2
-                continue
-        index += 1
-    return result
 
 
 def _dspark_fit_args(server_args: list[str], size_bytes: int) -> list[str]:

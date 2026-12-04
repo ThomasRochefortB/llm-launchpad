@@ -4,11 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator
 from concurrent.futures import Future, ThreadPoolExecutor, wait, FIRST_COMPLETED
+from dataclasses import dataclass, field
 import json
 import re
 import time
 from typing import Any
 
+from ..gguf_files import cached_gguf_quant
 from ..protocol.enums import BackendType, DeploymentState, OperationType
 from ..protocol.events import (
     BaseEvent,
@@ -28,13 +30,11 @@ EventStream = Generator[BaseEvent, None, None]
 LLAMACPP_STORAGE_VOLUME = "huggingface-cache"
 VLLM_STORAGE_VOLUME = "huggingface-cache"
 
-_GGUF_QUANT_RE = re.compile(r"(Q\d(?:_[A-Z0-9]+)+|IQ\d+_[A-Z0-9_]+)", flags=re.IGNORECASE)
 _SIZE_TOKEN_RE = re.compile(r"^\s*(?P<num>\d+(?:\.\d+)?)\s*(?P<unit>[A-Za-z]+)?\s*$")
 _LLAMACPP_MIN_PLAUSIBLE_GGUF_BYTES = 1024 * 1024
 _LLAMACPP_STORAGE_JSON_BEGIN = "LLM_LAUNCHPAD_STORAGE_JSON_BEGIN"
 _LLAMACPP_STORAGE_JSON_END = "LLM_LAUNCHPAD_STORAGE_JSON_END"
 _VOLUME_WALK_WORKERS = 8
-_DEFAULT_LIST_VOLUME = ModalBackend.list_volume
 
 
 def entry_value(row: dict[str, Any], *keys: str) -> Any:
@@ -156,7 +156,7 @@ def walk_volume_files(
     # Fast path: one Modal SDK recursive RPC (~0.3s) instead of N sequential CLI
     # subprocesses. Stay on ModalBackend.list_volume whenever it has been mocked
     # or replaced (unit tests), or if the SDK call fails for a non-path reason.
-    if recursive and ModalBackend.list_volume is _DEFAULT_LIST_VOLUME:
+    if recursive and ModalBackend.list_volume is ModalBackend._default_list_volume:
         sdk_result = ModalBackend.list_volume_recursive_result(volume_name, root)
         if sdk_result.success and sdk_result.entries is not None:
             files: list[dict[str, Any]] = []
@@ -298,8 +298,47 @@ def list_llamacpp_models_via_backend(
     return sorted(rows, key=lambda row: (row.model_id, row.revision or ""))
 
 
-def _parse_llamacpp_models_from_files(
-    hub_files: list[dict[str, Any]],
+@dataclass
+class _CachedHubRepo:
+    files: list[tuple[str, int, bool]] = field(default_factory=list)
+    blobs: set[str] = field(default_factory=set)
+    pending_blobs: set[str] = field(default_factory=set)
+    blob_bytes: int = 0
+
+    @property
+    def has_pending_blobs(self) -> bool:
+        return not self.pending_blobs.issubset(self.blobs)
+
+
+def _index_hub_repos(files: list[dict[str, Any]]) -> dict[str, _CachedHubRepo]:
+    repos: dict[str, _CachedHubRepo] = {}
+    for row in files:
+        path = str(row.get("path", "")).strip()
+        size = int(row.get("size_bytes", 0) or 0)
+        rel = path.removeprefix("/hub/").strip("/")
+        if not rel.startswith("models--"):
+            continue
+        model_dir, separator, _ = rel.partition("/")
+        model_id = model_dir.removeprefix("models--").replace("--", "/", 1)
+        repo = repos.get(model_id)
+        if repo is None:
+            repo = repos[model_id] = _CachedHubRepo()
+        if not row.get("is_file", False):
+            continue
+        repo.files.append((path, size, bool(row.get("is_symlink", False))))
+        if separator and "/blobs/" in path.lower():
+            blob = path.rsplit("/", 1)[-1].strip()
+            if blob.endswith(".incomplete"):
+                if name := blob.removesuffix(".incomplete"):
+                    repo.pending_blobs.add(name)
+            elif blob:
+                repo.blobs.add(blob)
+                repo.blob_bytes += size
+    return repos
+
+
+def _parse_llamacpp_models(
+    repos: dict[str, _CachedHubRepo],
     *,
     llamacpp_volume: str = LLAMACPP_STORAGE_VOLUME,
 ) -> tuple[list[StoredModelInfo], bool]:
@@ -310,89 +349,40 @@ def _parse_llamacpp_models_from_files(
     container; multi-quant repos whose snapshots are symlinks still benefit from
     remote ``stat()`` refinement for per-quant byte splits.
     """
-    grouped: dict[tuple[str, str | None, str | None], StoredModelInfo] = {}
-    blob_files: dict[str, set[str]] = {}
-    blob_sizes_by_model: dict[str, int] = {}
-    incomplete_blob_files: dict[str, set[str]] = {}
-    snapshot_gguf_sizes: dict[str, list[int]] = {}
-    snapshot_gguf_has_symlink: dict[str, bool] = {}
-
-    for row in hub_files:
-        path = str(row.get("path", "")).strip()
-        size = int(row.get("size_bytes", 0) or 0)
-        rel = path.removeprefix("/hub/").strip("/")
-        if not rel.startswith("models--") or not row.get("is_file", False):
-            continue
-        parts = rel.split("/")
-        if len(parts) < 2:
-            continue
-        model_id = parts[0][len("models--") :].replace("--", "/", 1)
-        lower_path = path.lower()
-        if "/blobs/" in lower_path:
-            blob_name = path.rsplit("/", 1)[-1].strip()
-            if blob_name.endswith(".incomplete"):
-                final_blob_name = blob_name[: -len(".incomplete")]
-                if final_blob_name:
-                    incomplete_blob_files.setdefault(model_id, set()).add(final_blob_name)
-            elif blob_name:
-                blob_files.setdefault(model_id, set()).add(blob_name)
-                blob_sizes_by_model[model_id] = blob_sizes_by_model.get(model_id, 0) + size
-            continue
-        if not lower_path.endswith(".gguf"):
-            continue
-        filename = path.rsplit("/", 1)[-1].lower()
-        if "mmproj" in filename:
-            continue
-        snapshot_gguf_sizes.setdefault(model_id, []).append(size)
-        if row.get("is_symlink", False):
-            snapshot_gguf_has_symlink[model_id] = True
-        revision = _extract_snapshot_revision(path)
-        quant_match = _GGUF_QUANT_RE.search(path.upper())
-        quant = quant_match.group(1).upper() if quant_match else None
-        key = (model_id, revision, quant)
-        entry = grouped.get(key)
-        if entry is None:
-            entry = StoredModelInfo(
-                backend=BackendType.LLAMACPP,
-                model_id=model_id,
-                revision=revision,
-                quant=quant,
-                size_bytes=0,
-                file_count=0,
-                source_volume=llamacpp_volume,
-                paths=[],
-            )
-            grouped[key] = entry
-        entry.size_bytes += size
-        entry.file_count += 1
-        if entry.paths is not None and path not in entry.paths:
-            entry.paths.append(path)
-
-    entries_by_model: dict[str, list[StoredModelInfo]] = {}
-    for entry in grouped.values():
-        entries_by_model.setdefault(entry.model_id, []).append(entry)
-
+    models: list[StoredModelInfo] = []
     needs_backend_refinement = False
-    for model_id, model_entries in entries_by_model.items():
-        known_blobs = blob_files.get(model_id, set())
-        pending_blobs = incomplete_blob_files.get(model_id, set())
-        unresolved_incomplete = any(blob_name not in known_blobs for blob_name in pending_blobs)
-        gguf_sizes = snapshot_gguf_sizes.get(model_id, [])
-        tiny_snapshot_without_blob = (
-            bool(gguf_sizes)
-            and all(size < _LLAMACPP_MIN_PLAUSIBLE_GGUF_BYTES for size in gguf_sizes)
-            and not known_blobs
-        )
-        if unresolved_incomplete or tiny_snapshot_without_blob:
-            for entry in model_entries:
-                entry.incomplete = True
+    for model_id, repo in repos.items():
+        grouped: dict[tuple[str | None, str | None], StoredModelInfo] = {}
+        all_tiny = True
+        has_symlink = False
+        for path, size, is_symlink in repo.files:
+            relative = path.removeprefix("/hub/").strip("/")
+            lower = path.lower()
+            if "/" not in relative or "/blobs/" in lower or not lower.endswith(".gguf"):
+                continue
+            if "mmproj" in lower.rsplit("/", 1)[-1]:
+                continue
+            all_tiny &= size < _LLAMACPP_MIN_PLAUSIBLE_GGUF_BYTES
+            has_symlink |= is_symlink
+            revision = _extract_snapshot_revision(path)
+            quant = cached_gguf_quant(path)
+            entry = grouped.get((revision, quant))
+            if entry is None:
+                entry = grouped[revision, quant] = StoredModelInfo(
+                    backend=BackendType.LLAMACPP, model_id=model_id, revision=revision,
+                    quant=quant, source_volume=llamacpp_volume, paths=[],
+                )
+            entry.size_bytes += size
+            entry.file_count += 1
+            if entry.paths is not None and path not in entry.paths:
+                entry.paths.append(path)
 
-        all_tiny_or_symlink = bool(gguf_sizes) and (
-            snapshot_gguf_has_symlink.get(model_id, False)
-            or all(size < _LLAMACPP_MIN_PLAUSIBLE_GGUF_BYTES for size in gguf_sizes)
-        )
-        blob_total = blob_sizes_by_model.get(model_id, 0)
-        if all_tiny_or_symlink and blob_total > 0:
+        model_entries = list(grouped.values())
+        incomplete = repo.has_pending_blobs or (all_tiny and not repo.blobs)
+        for entry in model_entries:
+            entry.incomplete = incomplete
+        blob_total = repo.blob_bytes
+        if model_entries and (all_tiny or has_symlink) and blob_total > 0:
             if len(model_entries) == 1:
                 model_entries[0].size_bytes = max(model_entries[0].size_bytes, blob_total)
             else:
@@ -407,10 +397,8 @@ def _parse_llamacpp_models_from_files(
                         entry.size_bytes = share
                         allocated += share
 
-    models = sorted(
-        grouped.values(),
-        key=lambda row: (row.model_id, row.revision or "", row.quant or ""),
-    )
+        models.extend(model_entries)
+    models.sort(key=lambda row: (row.model_id, row.revision or "", row.quant or ""))
     return models, needs_backend_refinement
 
 
@@ -419,8 +407,8 @@ def list_llamacpp_models_from_volume(
     llamacpp_volume: str = LLAMACPP_STORAGE_VOLUME,
 ) -> list[StoredModelInfo]:
     hub_files = walk_volume_files(llamacpp_volume, "/hub")
-    models, _needs_refinement = _parse_llamacpp_models_from_files(
-        hub_files, llamacpp_volume=llamacpp_volume
+    models, _needs_refinement = _parse_llamacpp_models(
+        _index_hub_repos(hub_files), llamacpp_volume=llamacpp_volume
     )
     return models
 
@@ -430,8 +418,8 @@ def list_llamacpp_models(
     llamacpp_volume: str = LLAMACPP_STORAGE_VOLUME,
 ) -> list[StoredModelInfo]:
     hub_files = walk_volume_files(llamacpp_volume, "/hub")
-    models, needs_refinement = _parse_llamacpp_models_from_files(
-        hub_files, llamacpp_volume=llamacpp_volume
+    models, needs_refinement = _parse_llamacpp_models(
+        _index_hub_repos(hub_files), llamacpp_volume=llamacpp_volume
     )
     if needs_refinement:
         backend_rows = list_llamacpp_models_via_backend(llamacpp_volume=llamacpp_volume)
@@ -453,79 +441,31 @@ def _merge_incomplete_flags(
     return backend_rows
 
 
-def _parse_vllm_models_from_files(
-    files: list[dict[str, Any]],
+def _parse_vllm_models(
+    repos: dict[str, _CachedHubRepo],
     *,
     vllm_volume: str = VLLM_STORAGE_VOLUME,
 ) -> list[StoredModelInfo]:
-    grouped: dict[str, StoredModelInfo] = {}
-    blob_files: dict[str, set[str]] = {}
-    incomplete_blob_files: dict[str, set[str]] = {}
-    snapshot_file_counts: dict[str, int] = {}
-    ref_file_counts: dict[str, int] = {}
-    gguf_models: set[str] = set()
-    for row in files:
-        path = str(row.get("path", "")).strip()
-        size = int(row.get("size_bytes", 0) or 0)
-        rel = path.removeprefix("/hub/").strip("/")
-        if not rel.startswith("models--"):
+    models: list[StoredModelInfo] = []
+    for model_id, repo in sorted(repos.items()):
+        paths = [path for path, _, _ in repo.files]
+        lower_paths = [path.lower() for path in paths]
+        if any(path.endswith(".gguf") for path in lower_paths):
             continue
-        parts = rel.split("/")
-        if not parts:
-            continue
-        model_id = parts[0][len("models--") :].replace("--", "/", 1)
-        entry = grouped.get(model_id)
-        if entry is None:
-            entry = StoredModelInfo(
+        has_snapshot = any("/snapshots/" in path for path in lower_paths)
+        has_ref = any("/refs/" in path for path in lower_paths)
+        models.append(
+            StoredModelInfo(
                 backend=BackendType.VLLM,
                 model_id=model_id,
-                revision=None,
-                quant=None,
-                size_bytes=0,
-                file_count=0,
+                size_bytes=sum(size for _, size, _ in repo.files),
+                file_count=len(repo.files),
                 source_volume=vllm_volume,
-                paths=[],
+                paths=list(dict.fromkeys(paths)),
+                incomplete=not has_snapshot and (repo.has_pending_blobs or has_ref),
             )
-            grouped[model_id] = entry
-        if row.get("is_file", False):
-            entry.size_bytes += size
-            entry.file_count += 1
-            lower_path = path.lower()
-            if "/snapshots/" in lower_path:
-                snapshot_file_counts[model_id] = snapshot_file_counts.get(model_id, 0) + 1
-            if "/refs/" in lower_path:
-                ref_file_counts[model_id] = ref_file_counts.get(model_id, 0) + 1
-            if "/blobs/" in lower_path:
-                blob_name = path.rsplit("/", 1)[-1].strip()
-                if blob_name.endswith(".incomplete"):
-                    final_blob_name = blob_name[: -len(".incomplete")]
-                    if final_blob_name:
-                        incomplete_blob_files.setdefault(model_id, set()).add(final_blob_name)
-                elif blob_name:
-                    blob_files.setdefault(model_id, set()).add(blob_name)
-            if lower_path.endswith(".gguf"):
-                gguf_models.add(model_id)
-            if entry.paths is not None and path not in entry.paths:
-                entry.paths.append(path)
-
-    for model_id in list(grouped.keys()):
-        if model_id in gguf_models:
-            del grouped[model_id]
-
-    if not grouped:
-        return []
-
-    for model_id, entry in grouped.items():
-        known_blobs = blob_files.get(model_id, set())
-        pending_blobs = incomplete_blob_files.get(model_id, set())
-        snapshot_count = snapshot_file_counts.get(model_id, 0)
-        ref_count = ref_file_counts.get(model_id, 0)
-        unresolved_incomplete = any(blob_name not in known_blobs for blob_name in pending_blobs)
-        if unresolved_incomplete and snapshot_count == 0:
-            entry.incomplete = True
-        if ref_count > 0 and snapshot_count == 0:
-            entry.incomplete = True
-    return sorted(grouped.values(), key=lambda row: row.model_id)
+        )
+    return models
 
 
 def list_vllm_models(
@@ -533,7 +473,7 @@ def list_vllm_models(
     vllm_volume: str = VLLM_STORAGE_VOLUME,
 ) -> list[StoredModelInfo]:
     files = walk_volume_files(vllm_volume, "/hub")
-    return _parse_vllm_models_from_files(files, vllm_volume=vllm_volume)
+    return _parse_vllm_models(_index_hub_repos(files), vllm_volume=vllm_volume)
 
 
 def stream_list_storage(
@@ -551,20 +491,18 @@ def stream_list_storage(
     scan_started = time.perf_counter()
     try:
         if llamacpp_volume == vllm_volume:
-            shared_files = walk_volume_files(llamacpp_volume, "/hub")
-            llamacpp_files = shared_files
-            vllm_files = shared_files
+            llamacpp_repos = vllm_repos = _index_hub_repos(walk_volume_files(llamacpp_volume, "/hub"))
         else:
             with ThreadPoolExecutor(max_workers=2) as executor:
                 llamacpp_future = executor.submit(walk_volume_files, llamacpp_volume, "/hub")
                 vllm_future = executor.submit(walk_volume_files, vllm_volume, "/hub")
-                llamacpp_files = llamacpp_future.result()
-                vllm_files = vllm_future.result()
+                llamacpp_repos = _index_hub_repos(llamacpp_future.result())
+                vllm_repos = _index_hub_repos(vllm_future.result())
 
-        llamacpp_models, needs_refinement = _parse_llamacpp_models_from_files(
-            llamacpp_files, llamacpp_volume=llamacpp_volume
+        llamacpp_models, needs_refinement = _parse_llamacpp_models(
+            llamacpp_repos, llamacpp_volume=llamacpp_volume
         )
-        vllm_models = _parse_vllm_models_from_files(vllm_files, vllm_volume=vllm_volume)
+        vllm_models = _parse_vllm_models(vllm_repos, vllm_volume=vllm_volume)
         snapshot = StorageSnapshot(
             llamacpp_models=llamacpp_models,
             vllm_models=vllm_models,

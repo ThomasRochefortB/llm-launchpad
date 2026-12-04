@@ -19,7 +19,6 @@ from dataclasses import asdict, dataclass
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import threading
 from collections.abc import Generator
@@ -34,6 +33,7 @@ from ..protocol.enums import BackendType, ComputeProvider
 from .config import SETTINGS_DIR
 from .coerce import optional_float, positive_int
 from .diagnostics import log_exception
+from .json_store import write_json_atomic
 
 DEPLOY_JOURNAL_PATH = SETTINGS_DIR / "in_flight_deployments.json"
 JOURNAL_SCHEMA_VERSION = 1
@@ -199,26 +199,9 @@ def _write(path: Path, entries: Any) -> None:
         "schema_version": JOURNAL_SCHEMA_VERSION,
         "entries": [asdict(entry) for entry in entries],
     }
-    tmp_path: Path | None = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        fd, raw_tmp = tempfile.mkstemp(prefix=".in-flight-", suffix=".tmp", dir=path.parent)
-        tmp_path = Path(raw_tmp)
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps(payload, indent=2) + "\n")
-        tmp_path.replace(path)
-        tmp_path = None
+        write_json_atomic(path, payload, indent=2, newline=True)
     except Exception:
         # Losing the journal must never break a deployment; the worst case is
         # the recovery prompt this exists to provide.
         log_exception("Failed to write the in-flight deployment journal")
-    finally:
-        if tmp_path is not None:
-            try:
-                tmp_path.unlink(missing_ok=True)
-            except OSError:
-                pass

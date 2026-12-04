@@ -177,55 +177,30 @@ def evaluate_llamacpp_architecture(
     selected_image = (image_ref or support.image_ref).strip()
     normalized_architecture = _optional_string(architecture)
     if not _image_matches_manifest(selected_image, support):
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.UNKNOWN,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message=(
-                f"Compatibility is unknown for custom llama.cpp image "
-                f"{selected_image!r}; the bundled support list targets "
-                f"{support.image_ref!r}."
-            ),
+        status = RuntimeCompatibility.UNKNOWN
+        message = (
+            f"Compatibility is unknown for custom llama.cpp image "
+            f"{selected_image!r}; the bundled support list targets {support.image_ref!r}."
         )
-
-    if normalized_architecture is None:
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.UNKNOWN,
-            architecture=None,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message=(
-                "Hugging Face did not expose this GGUF's general.architecture, "
-                "so llama.cpp compatibility could not be verified."
-            ),
+    elif normalized_architecture is None:
+        status = RuntimeCompatibility.UNKNOWN
+        message = (
+            "Hugging Face did not expose this GGUF's general.architecture, "
+            "so llama.cpp compatibility could not be verified."
         )
-
-    if normalized_architecture in support.architectures:
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.SUPPORTED,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message=(
-                f"GGUF architecture {normalized_architecture!r} is supported by "
-                f"llama.cpp {support.runtime_build}."
-            ),
+    elif normalized_architecture in support.architectures:
+        status = RuntimeCompatibility.SUPPORTED
+        message = (
+            f"GGUF architecture {normalized_architecture!r} is supported by llama.cpp {support.runtime_build}."
         )
-
-    return RuntimeCompatibilityDecision(
-        status=RuntimeCompatibility.UNSUPPORTED,
-        architecture=normalized_architecture,
-        runtime_id=support.runtime_id,
-        runtime_build=support.runtime_build,
-        image_ref=selected_image,
-        message=(
+    else:
+        status = RuntimeCompatibility.UNSUPPORTED
+        message = (
             f"GGUF architecture {normalized_architecture!r} is not recognized by "
             f"llama.cpp {support.runtime_build} ({support.image_ref})."
-        ),
+        )
+    return RuntimeCompatibilityDecision(
+        status, normalized_architecture, support.runtime_id, support.runtime_build, selected_image, message,
     )
 
 
@@ -242,66 +217,31 @@ def evaluate_llamacpp_mtp(
     selected_image = (image_ref or support.image_ref).strip()
     normalized_architecture = _optional_string(architecture)
     if not _image_matches_manifest(selected_image, support):
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.UNKNOWN,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message=(
-                f"MTP compatibility is unknown for custom llama.cpp image "
-                f"{selected_image!r}."
-            ),
+        status = RuntimeCompatibility.UNKNOWN
+        message = f"MTP compatibility is unknown for custom llama.cpp image {selected_image!r}."
+    elif normalized_architecture is None or nextn_predict_layers is None:
+        status = RuntimeCompatibility.UNKNOWN
+        message = "Embedded MTP metadata could not be verified."
+    elif nextn_predict_layers <= 0:
+        status = RuntimeCompatibility.UNSUPPORTED
+        message = "The selected target GGUF has no embedded MTP heads."
+    elif not support.mtp_support_known:
+        status = RuntimeCompatibility.UNKNOWN
+        message = "The bundled runtime manifest predates MTP capability tracking."
+    elif normalized_architecture in support.mtp_architectures:
+        status = RuntimeCompatibility.SUPPORTED
+        message = (
+            f"Native MTP is supported for {normalized_architecture!r} with "
+            f"{nextn_predict_layers} embedded NextN layer(s)."
         )
-    if normalized_architecture is None or nextn_predict_layers is None:
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.UNKNOWN,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message="Embedded MTP metadata could not be verified.",
-        )
-    if nextn_predict_layers <= 0:
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.UNSUPPORTED,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message="The selected target GGUF has no embedded MTP heads.",
-        )
-    if not support.mtp_support_known:
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.UNKNOWN,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message="The bundled runtime manifest predates MTP capability tracking.",
-        )
-    if normalized_architecture in support.mtp_architectures:
-        return RuntimeCompatibilityDecision(
-            status=RuntimeCompatibility.SUPPORTED,
-            architecture=normalized_architecture,
-            runtime_id=support.runtime_id,
-            runtime_build=support.runtime_build,
-            image_ref=selected_image,
-            message=(
-                f"Native MTP is supported for {normalized_architecture!r} with "
-                f"{nextn_predict_layers} embedded NextN layer(s)."
-            ),
-        )
-    return RuntimeCompatibilityDecision(
-        status=RuntimeCompatibility.UNSUPPORTED,
-        architecture=normalized_architecture,
-        runtime_id=support.runtime_id,
-        runtime_build=support.runtime_build,
-        image_ref=selected_image,
-        message=(
+    else:
+        status = RuntimeCompatibility.UNSUPPORTED
+        message = (
             f"llama.cpp {support.runtime_build} does not advertise native MTP for "
             f"architecture {normalized_architecture!r}."
-        ),
+        )
+    return RuntimeCompatibilityDecision(
+        status, normalized_architecture, support.runtime_id, support.runtime_build, selected_image, message,
     )
 
 

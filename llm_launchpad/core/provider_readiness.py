@@ -7,10 +7,10 @@ stored API key must not be reported as verified before a live check.
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
-import time
-
 from typing import Any
 
 from ..protocol.enums import ComputeProvider
@@ -74,22 +74,23 @@ class ProviderReadiness:
 
 
 _READINESS_TTL_SECONDS = 60.0
-_readiness_cache: dict[tuple[str, bool], tuple[float, ProviderReadiness]] = {}
+_readiness_cache: dict[tuple[ComputeProvider, bool], ProviderReadiness] = {}
+_MODAL_LOGIN_HINT = "run: modal setup"
+_PRIME_LOGIN_HINT = "run: prime login (or set PRIME_API_KEY)"
+_VAST_LOGIN_HINT = "run: llm-launchpad vast-auth login (or set VAST_API_KEY)"
+_NETWORK_HINT = "check your connection, then retry"
 
 
 def _cached(provider: ComputeProvider, verify: bool) -> ProviderReadiness | None:
-    entry = _readiness_cache.get((provider.value, verify))
-    if entry is None:
-        return None
-    checked_at, readiness = entry
-    if time.time() - checked_at > _READINESS_TTL_SECONDS:
+    readiness = _readiness_cache.get((provider, verify))
+    if readiness is None or time.time() - readiness.checked_at_epoch > _READINESS_TTL_SECONDS:
         return None
     return readiness
 
 
-def _store(provider: ComputeProvider, verify: bool, readiness: ProviderReadiness) -> ProviderReadiness:
+def _store(verify: bool, readiness: ProviderReadiness) -> ProviderReadiness:
     stamped = replace(readiness, checked_at_epoch=time.time())
-    _readiness_cache[(provider.value, verify)] = (stamped.checked_at_epoch, stamped)
+    _readiness_cache[(readiness.provider, verify)] = stamped
     return stamped
 
 
@@ -117,192 +118,129 @@ def _is_network_failure(message: str) -> bool:
     )
 
 
+def _verification_failure(
+    provider: ComputeProvider, message: str, login_hint: str,
+) -> ProviderReadiness:
+    if _is_network_failure(message):
+        return ProviderReadiness(provider, ProviderReadinessStage.UNREACHABLE, message, _NETWORK_HINT)
+    return ProviderReadiness(provider, ProviderReadinessStage.AUTH_FAILED, message, login_hint)
+
+
 def check_modal_readiness(*, verify: bool = True, refresh: bool = False) -> ProviderReadiness:
     """Distinguish an installed Modal CLI from verified Modal authentication."""
-    if not refresh:
-        cached = _cached(ComputeProvider.MODAL, verify)
-        if cached is not None:
-            return cached
+    cached = None if refresh else _cached(ComputeProvider.MODAL, verify)
+    return cached if cached is not None else _store(verify, _modal_readiness(verify))
+
+
+def _modal_readiness(verify: bool) -> ProviderReadiness:
+    provider = ComputeProvider.MODAL
     if not ModalBackend.is_cli_available():
-        return _store(
-            ComputeProvider.MODAL,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.MODAL,
-                stage=ProviderReadinessStage.NOT_INSTALLED,
-                detail="Modal CLI not found",
-                hint="reinstall llm-launchpad, then run: modal setup",
-            ),
+        return ProviderReadiness(
+            provider, ProviderReadinessStage.NOT_INSTALLED,
+            "Modal CLI not found", "reinstall llm-launchpad, then run: modal setup",
         )
-    if not verify:
-        # An executable on PATH is not a credential. Reporting the install as
-        # "credentials present" collapsed the two states this module exists to
-        # keep apart, and it opened the setup gate on a Modal CLI that had
-        # never been authenticated. Prime and Vast read their stored key here;
-        # Modal's equivalent is its own local auth state, so it is read too.
-        try:
-            local = get_modal_auth_status()
-        except Exception:
-            local = None
-        if local is not None and not local.authenticated:
-            return _store(
-                ComputeProvider.MODAL,
-                verify,
-                ProviderReadiness(
-                    provider=ComputeProvider.MODAL,
-                    stage=ProviderReadinessStage.MISSING_CREDENTIALS,
-                    detail=local.error or "not authenticated",
-                    hint="run: modal setup",
-                ),
-            )
-        return _store(
-            ComputeProvider.MODAL,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.MODAL,
-                stage=ProviderReadinessStage.CREDENTIALS_PRESENT,
-                detail="Modal CLI authenticated locally; not verified over the network",
-                hint="run: modal setup",
-            ),
-        )
+    # Check local auth even for the setup gate: an executable is not a credential.
     try:
         status = get_modal_auth_status()
     except Exception as exc:
-        return _store(
-            ComputeProvider.MODAL,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.MODAL,
-                stage=ProviderReadinessStage.UNREACHABLE,
-                detail=f"Modal auth check failed: {exc}",
-                hint="run: modal setup",
-            ),
+        if verify:
+            return ProviderReadiness(
+                provider, ProviderReadinessStage.UNREACHABLE,
+                f"Modal auth check failed: {exc}", _MODAL_LOGIN_HINT,
+            )
+        status = None
+
+    if not verify:
+        if status is not None and not status.authenticated:
+            return ProviderReadiness(
+                provider, ProviderReadinessStage.MISSING_CREDENTIALS,
+                status.error or "not authenticated", _MODAL_LOGIN_HINT,
+            )
+        return ProviderReadiness(
+            provider, ProviderReadinessStage.CREDENTIALS_PRESENT,
+            "Modal CLI authenticated locally; not verified over the network", _MODAL_LOGIN_HINT,
         )
+
+    assert status is not None
     if status.authenticated:
         detail = "authenticated"
         if status.profile:
             detail += f" (profile: {status.profile})"
         elif status.detail:
             detail += f" ({status.detail})"
-        return _store(
-            ComputeProvider.MODAL,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.MODAL,
-                stage=ProviderReadinessStage.READY,
-                detail=detail,
-                profile=status.profile,
-            ),
+        return ProviderReadiness(
+            provider, ProviderReadinessStage.READY, detail, profile=status.profile,
         )
-    message = status.error or "not authenticated"
-    if _is_network_failure(message):
-        return _store(
-            ComputeProvider.MODAL,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.MODAL,
-                stage=ProviderReadinessStage.UNREACHABLE,
-                detail=message,
-                hint="check your connection, then retry",
-            ),
+    return _verification_failure(provider, status.error or "not authenticated", _MODAL_LOGIN_HINT)
+
+
+def _check_api_key_readiness[Credentials: (PrimeConfig, VastCredentials)](
+    provider: ComputeProvider,
+    *,
+    verify: bool,
+    refresh: bool,
+    load_credentials: Callable[[], Credentials],
+    load_error: type[Exception],
+    login_hint: str,
+    verify_key: Callable[[Credentials], ProviderReadiness],
+    describe_source: Callable[[Credentials], str] | None = None,
+) -> ProviderReadiness:
+    cached = None if refresh else _cached(provider, verify)
+    if cached is not None:
+        return cached
+
+    try:
+        credentials = load_credentials()
+    except load_error as exc:
+        readiness = ProviderReadiness(
+            provider, ProviderReadinessStage.MISSING_CREDENTIALS, str(exc), login_hint,
         )
-    return _store(
-        ComputeProvider.MODAL,
-        verify,
-        ProviderReadiness(
-            provider=ComputeProvider.MODAL,
-            stage=ProviderReadinessStage.AUTH_FAILED,
-            detail=message,
-            hint="run: modal setup",
-        ),
-    )
+    else:
+        if not credentials.api_key:
+            readiness = ProviderReadiness(
+                provider, ProviderReadinessStage.MISSING_CREDENTIALS,
+                "no API key configured", login_hint,
+            )
+        elif not verify:
+            source = f" ({describe_source(credentials)})" if describe_source is not None else ""
+            readiness = ProviderReadiness(
+                provider, ProviderReadinessStage.CREDENTIALS_PRESENT,
+                f"API key found{source}; not verified over the network",
+                "verification runs before allocation",
+            )
+        else:
+            readiness = verify_key(credentials)
+    return _store(verify, readiness)
 
 
 def check_prime_readiness(
     *, verify: bool = True, refresh: bool = False, backend: Any | None = None
 ) -> ProviderReadiness:
     """A stored Prime key is credentials-present, not authenticated."""
-    if not refresh:
-        cached = _cached(ComputeProvider.PRIME, verify)
-        if cached is not None:
-            return cached
+    return _check_api_key_readiness(
+        ComputeProvider.PRIME,
+        verify=verify,
+        refresh=refresh,
+        load_credentials=load_prime_config,
+        load_error=Exception,
+        login_hint=_PRIME_LOGIN_HINT,
+        verify_key=lambda config: _verify_prime_key(config, backend),
+    )
+
+
+def _verify_prime_key(config: PrimeConfig, backend: Any | None) -> ProviderReadiness:
+    provider = ComputeProvider.PRIME
     try:
-        config = load_prime_config()
-    except Exception as exc:
-        return _store(
-            ComputeProvider.PRIME,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.PRIME,
-                stage=ProviderReadinessStage.MISSING_CREDENTIALS,
-                detail=str(exc),
-                hint="run: prime login (or set PRIME_API_KEY)",
-            ),
-        )
-    if not config.api_key:
-        return _store(
-            ComputeProvider.PRIME,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.PRIME,
-                stage=ProviderReadinessStage.MISSING_CREDENTIALS,
-                detail="no API key configured",
-                hint="run: prime login (or set PRIME_API_KEY)",
-            ),
-        )
-    if not verify:
-        return _store(
-            ComputeProvider.PRIME,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.PRIME,
-                stage=ProviderReadinessStage.CREDENTIALS_PRESENT,
-                detail="API key found; not verified over the network",
-                hint="verification runs before allocation",
-            ),
-        )
-    try:
-        # Imported at module level for test patching; see top of file.
         owner = backend if backend is not None else _prime_backend_for(config)
         preflight = getattr(owner, "preflight", None)
-        if callable(preflight):
-            ok, message = preflight()
-        else:
-            ok, message = True, ""
+        ok, message = preflight() if callable(preflight) else (True, "")
     except Exception as exc:
         message = str(exc)
         ok = False
     if ok:
-        return _store(
-            ComputeProvider.PRIME,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.PRIME,
-                stage=ProviderReadinessStage.READY,
-                detail="API key verified",
-            ),
-        )
-    message = message or "Prime verification failed"
-    if _is_network_failure(message):
-        return _store(
-            ComputeProvider.PRIME,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.PRIME,
-                stage=ProviderReadinessStage.UNREACHABLE,
-                detail=message,
-                hint="check your connection, then retry",
-            ),
-        )
-    return _store(
-        ComputeProvider.PRIME,
-        verify,
-        ProviderReadiness(
-            provider=ComputeProvider.PRIME,
-            stage=ProviderReadinessStage.AUTH_FAILED,
-            detail=message,
-            hint="run: prime login (or set PRIME_API_KEY)",
-        ),
+        return ProviderReadiness(provider, ProviderReadinessStage.READY, "API key verified")
+    return _verification_failure(
+        provider, message or "Prime verification failed", _PRIME_LOGIN_HINT,
     )
 
 
@@ -316,95 +254,33 @@ def check_vast_readiness(
     *, verify: bool = True, refresh: bool = False, backend: Any | None = None
 ) -> ProviderReadiness:
     """A stored Vast key is credentials-present until the account is read."""
-    if not refresh:
-        cached = _cached(ComputeProvider.VAST, verify)
-        if cached is not None:
-            return cached
-    try:
-        credentials = resolve_vast_credentials()
-    except ValueError as exc:
-        return _store(
-            ComputeProvider.VAST,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.VAST,
-                stage=ProviderReadinessStage.MISSING_CREDENTIALS,
-                detail=str(exc),
-                hint="run: llm-launchpad vast-auth login (or set VAST_API_KEY)",
-            ),
-        )
-    if not credentials.api_key:
-        return _store(
-            ComputeProvider.VAST,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.VAST,
-                stage=ProviderReadinessStage.MISSING_CREDENTIALS,
-                detail="no API key configured",
-                hint="run: llm-launchpad vast-auth login (or set VAST_API_KEY)",
-            ),
-        )
-    if not verify:
-        return _store(
-            ComputeProvider.VAST,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.VAST,
-                stage=ProviderReadinessStage.CREDENTIALS_PRESENT,
-                detail=f"API key found ({credentials.source}); not verified over the network",
-                hint="verification runs before allocation",
-            ),
-        )
+    return _check_api_key_readiness(
+        ComputeProvider.VAST,
+        verify=verify,
+        refresh=refresh,
+        load_credentials=resolve_vast_credentials,
+        load_error=ValueError,
+        login_hint=_VAST_LOGIN_HINT,
+        verify_key=lambda credentials: _verify_vast_key(credentials, backend),
+        describe_source=lambda credentials: credentials.source,
+    )
+
+
+def _verify_vast_key(credentials: VastCredentials, backend: Any | None) -> ProviderReadiness:
+    provider = ComputeProvider.VAST
     try:
         owner = backend if backend is not None else _vast_backend_for(credentials)
         status = owner.auth_status()
     except Exception as exc:
-        return _store(
-            ComputeProvider.VAST,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.VAST,
-                stage=ProviderReadinessStage.UNREACHABLE,
-                detail=str(exc),
-                hint="check your connection, then retry",
-            ),
-        )
+        return ProviderReadiness(provider, ProviderReadinessStage.UNREACHABLE, str(exc), _NETWORK_HINT)
     if getattr(status, "authenticated", False):
         account = getattr(status, "account_id", None)
         detail = f"verified ({credentials.source})"
         if account:
             detail += f" (account {account})"
-        return _store(
-            ComputeProvider.VAST,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.VAST,
-                stage=ProviderReadinessStage.READY,
-                detail=detail,
-            ),
-        )
+        return ProviderReadiness(provider, ProviderReadinessStage.READY, detail)
     message = getattr(status, "error", None) or "Vast rejected the API key or its permissions."
-    if _is_network_failure(message):
-        return _store(
-            ComputeProvider.VAST,
-            verify,
-            ProviderReadiness(
-                provider=ComputeProvider.VAST,
-                stage=ProviderReadinessStage.UNREACHABLE,
-                detail=message,
-                hint="check your connection, then retry",
-            ),
-        )
-    return _store(
-        ComputeProvider.VAST,
-        verify,
-        ProviderReadiness(
-            provider=ComputeProvider.VAST,
-            stage=ProviderReadinessStage.AUTH_FAILED,
-            detail=message,
-            hint="run: llm-launchpad vast-auth login (or set VAST_API_KEY)",
-        ),
-    )
+    return _verification_failure(provider, message, _VAST_LOGIN_HINT)
 
 
 def _vast_backend_for(credentials: VastCredentials) -> Any:

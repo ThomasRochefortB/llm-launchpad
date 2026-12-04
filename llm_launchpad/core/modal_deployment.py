@@ -21,18 +21,9 @@ from .config import ConfigStore
 from .deployment_preflight import price_cap_finding
 from .modal_gpu import fetch_modal_gpu_catalog
 from .naming import random_function_slug
-from .operation_events import fail_operation
+from .operation_events import fail_operation, tag_operation
 
 EventStream = Generator[BaseEvent, None, None]
-
-
-def _tag_operation(events: EventStream, operation: OperationType) -> EventStream:
-    """Attach the owning workflow to events from a generic subprocess stream."""
-    for event in events:
-        if isinstance(event, (LogEvent, ErrorEvent, OperationCompleteEvent, StateChangeEvent)):
-            yield replace(event, operation=operation)
-        else:
-            yield event
 
 
 _SENSITIVE_ENV_MARKERS = ("KEY", "TOKEN", "SECRET", "PASSWORD")
@@ -48,54 +39,39 @@ def _format_env_for_log(env: dict[str, str]) -> str:
     return ", ".join(formatted)
 
 
+def _announce_command(
+    command: list[str],
+    state: DeploymentState,
+    operation: OperationType,
+    env: dict[str, str] | None,
+) -> EventStream:
+    detail = " ".join(command)
+    yield StateChangeEvent(current=state, operation=operation, detail=detail)
+    yield LogEvent(line=f"Running: {detail}")
+    if env:
+        yield LogEvent(line=f"  env: {_format_env_for_log(env)}")
+
+
 def _deploy_vllm(config: DeploymentConfig, env: dict[str, str]) -> EventStream:
+    operation = OperationType.DEPLOY
     if config.do_deploy:
         cmd = ModalBackend.build_deploy_command(config.backend, app_name=config.app_name)
-        yield StateChangeEvent(
-            current=DeploymentState.DEPLOYING,
-            operation=OperationType.DEPLOY,
-            detail=" ".join(cmd),
-        )
-        yield LogEvent(line=f"Running: {' '.join(cmd)}")
-        if env:
-            yield LogEvent(line=f"  env: {_format_env_for_log(env)}")
-        yield from _tag_operation(
-            ModalBackend.run_streaming(cmd, env=env),
-            OperationType.DEPLOY,
-        )
-    elif config.run_smoke:
+        state = DeploymentState.DEPLOYING
+    elif config.run_smoke or config.preload:
         cmd = ModalBackend.build_run_command(config)
-        yield StateChangeEvent(
-            current=DeploymentState.RUNNING,
-            operation=OperationType.SMOKE_TEST,
-            detail=" ".join(cmd),
-        )
-        yield LogEvent(line=f"Running: {' '.join(cmd)}")
-        if env:
-            yield LogEvent(line=f"  env: {_format_env_for_log(env)}")
-        yield from _tag_operation(
-            ModalBackend.run_streaming(cmd, env=env),
-            OperationType.SMOKE_TEST,
-        )
-    elif config.preload:
-        cmd = [*ModalBackend.build_run_command(config), "--preload"]
-        yield StateChangeEvent(
-            current=DeploymentState.RUNNING,
-            operation=OperationType.DEPLOY,
-            detail=" ".join(cmd),
-        )
-        yield LogEvent(line=f"Running: {' '.join(cmd)}")
-        if env:
-            yield LogEvent(line=f"  env: {_format_env_for_log(env)}")
-        yield from _tag_operation(
-            ModalBackend.run_streaming(cmd, env=env),
-            OperationType.DEPLOY,
-        )
+        state = DeploymentState.RUNNING
+        if config.run_smoke:
+            operation = OperationType.SMOKE_TEST
+        else:
+            cmd = [*cmd, "--preload"]
     else:
         yield from fail_operation(
             OperationType.DEPLOY,
             "Modal vLLM deployment requires deploy, smoke test, or preload intent.",
         )
+        return
+    yield from _announce_command(cmd, state, operation, env)
+    yield from tag_operation(ModalBackend.run_streaming(cmd, env=env), operation)
 
 
 def _deploy_llamacpp(config: DeploymentConfig, env: dict[str, str]) -> EventStream:
@@ -105,25 +81,12 @@ def _deploy_llamacpp(config: DeploymentConfig, env: dict[str, str]) -> EventStre
         state: DeploymentState,
         emit_env: bool,
     ) -> Generator[BaseEvent, None, tuple[bool, int, str]]:
-        yield StateChangeEvent(
-            current=state,
-            operation=OperationType.DEPLOY,
-            detail=" ".join(cmd),
-        )
-        yield LogEvent(line=f"Running: {' '.join(cmd)}")
-        if emit_env and env:
-            yield LogEvent(line=f"  env: {_format_env_for_log(env)}")
+        yield from _announce_command(cmd, state, OperationType.DEPLOY, env if emit_env else None)
 
-        saw_completion = False
-        success = True
-        exit_code = 0
-        detail = ""
+        completion: OperationCompleteEvent | None = None
         for event in ModalBackend.run_streaming(cmd, env=env):
             if isinstance(event, OperationCompleteEvent):
-                saw_completion = True
-                success = event.success
-                exit_code = event.exit_code
-                detail = event.detail
+                completion = event
                 continue
             if isinstance(event, ErrorEvent):
                 yield ErrorEvent(
@@ -142,9 +105,9 @@ def _deploy_llamacpp(config: DeploymentConfig, env: dict[str, str]) -> EventStre
                 continue
             yield event
 
-        if not saw_completion:
+        if completion is None:
             return False, 1, "Command finished without completion event."
-        return success, exit_code, detail
+        return completion.success, completion.exit_code, completion.detail
 
     if not config.do_deploy:
         cmd = ModalBackend.build_run_command(config)

@@ -24,6 +24,7 @@ from requests.adapters import HTTPAdapter
 from .artificial_analysis_auth import resolve_artificial_analysis_api_key
 from .coerce import clean_string, optional_float
 from .config import SETTINGS_DIR
+from .json_store import write_json_atomic
 
 
 AA_PRO_MODELS_URL = "https://artificialanalysis.ai/api/v2/language/models"
@@ -360,13 +361,7 @@ def _write_aa_cache(
         "payload": payload,
     }
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary_path = path.with_suffix(f"{path.suffix}.tmp")
-        temporary_path.write_text(
-            json.dumps(envelope, indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temporary_path.replace(path)
+        write_json_atomic(path, envelope, indent=2, newline=True)
     except Exception:
         return False
     return True

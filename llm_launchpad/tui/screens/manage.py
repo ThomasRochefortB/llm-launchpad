@@ -19,7 +19,6 @@ from textual.widgets.option_list import Option
 import time
 
 from ...core.benchmark import BENCHMARK_UNAVAILABLE_REASON, parse_concurrency_values
-from ...core.deploy_log_summary import SUMMARY_SPINNER_FRAMES
 from ...core.endpoint_runtime import attach_endpoint_runtime
 from ...core.vision_probe import image_test_command
 from ...protocol.enums import ComputeProvider, VisionVerification
@@ -47,16 +46,17 @@ from ..fleet_status import (
     provider_outage_lines,
     retained_providers,
 )
-from ..navigation import move_focus_across_widgets
 from ..responsive import ViewportProfile, WidthMode
 from ..widgets.adaptive_table import AdaptiveColumn, AdaptiveDataTable
 from ..widgets.input_form import FormField
 from ..workers import EndpointsFailed, EndpointsLoaded, ServingStatsReady
 from ..widgets.fitted_footer import FittedFooter
+from .confirmation import ConfirmationScreen
 from .copy_enabled import CopyEnabledScreen
 from ..compat import highlighted_option
 from ..visual import labelled_rows_markup, screen_title
 from .operations import DeploymentJobsPanel
+from .refreshing import RefreshingScreen
 
 
 _STOPPABLE_STATES = frozenset(
@@ -550,7 +550,7 @@ def _copy_runtime_metrics(target: EndpointInfo, source: EndpointInfo) -> None:
         target.runtime_checked_at = source.runtime_checked_at
 
 
-class ManageScreen(CopyEnabledScreen):
+class ManageScreen(RefreshingScreen):
     """Show the endpoint fleet once, then route actions for the selected row."""
 
     # Matches the home screen's fleet cadence. A throughput column is only
@@ -621,6 +621,8 @@ class ManageScreen(CopyEnabledScreen):
             return self.query_one("#manage-tabs", TabbedContent).active == "manage-endpoints"
         return super().check_action(action, parameters)
 
+    REFRESH_SPINNER_NAME = "manage-refresh-spinner"
+
     def on_mount(self) -> None:
         self._rows: list[EndpointInfo] = []
         self._all_rows: list[EndpointInfo] = []
@@ -634,9 +636,8 @@ class ManageScreen(CopyEnabledScreen):
         self._retained_providers: set[str] = set()
         self._was_suspended = False
         self._skip_next_resume_refresh = False
-        self._fleet_refresh_inflight = False
+        self._set_refreshing(False)
         self._refresh_spinner_index = 0
-        self._refresh_spinner_timer: Timer | None = None
         self._traffic_refresh_timer: Timer | None = None
         self._clock_refresh_timer: Timer | None = None
         table = self.query_one("#manage-endpoint-table", AdaptiveDataTable)
@@ -684,8 +685,7 @@ class ManageScreen(CopyEnabledScreen):
             self._traffic_refresh_timer.pause()
         if self._clock_refresh_timer is not None:
             self._clock_refresh_timer.pause()
-        if self._refresh_spinner_timer is not None:
-            self._refresh_spinner_timer.pause()
+        self._pause_refresh_spinner()
 
     def on_screen_resume(self, _: events.ScreenResume) -> None:
         """Refresh the fleet after returning from an endpoint operation."""
@@ -693,8 +693,7 @@ class ManageScreen(CopyEnabledScreen):
             self._traffic_refresh_timer.resume()
         if self._clock_refresh_timer is not None:
             self._clock_refresh_timer.resume()
-        if self._refresh_spinner_timer is not None and self._fleet_refresh_inflight:
-            self._refresh_spinner_timer.resume()
+        self._resume_refresh_spinner()
         if self._was_suspended:
             self._was_suspended = False
             show_jobs = self.query_one("#manage-tabs", TabbedContent).active == "manage-jobs"
@@ -704,36 +703,7 @@ class ManageScreen(CopyEnabledScreen):
             else:
                 self.call_after_refresh(self._refresh_if_current)
 
-    def _refresh_spinner_frame(self) -> str:
-        return SUMMARY_SPINNER_FRAMES[self._refresh_spinner_index % len(SUMMARY_SPINNER_FRAMES)]
-
-    def _set_fleet_refreshing(self, active: bool) -> None:
-        self._fleet_refresh_inflight = active
-        if active:
-            if self._refresh_spinner_timer is None:
-                self._refresh_spinner_timer = self.set_interval(
-                    0.15,
-                    self._tick_refresh_spinner,
-                    name="manage-refresh-spinner",
-                )
-            else:
-                self._refresh_spinner_timer.resume()
-        elif self._refresh_spinner_timer is not None:
-            self._refresh_spinner_timer.stop()
-            self._refresh_spinner_timer = None
-
-    def _tick_refresh_spinner(self) -> None:
-        if not self._fleet_refresh_inflight:
-            self._set_fleet_refreshing(False)
-            return
-        if not self.is_current:
-            return
-        self._refresh_spinner_index = (
-            self._refresh_spinner_index + 1
-        ) % len(SUMMARY_SPINNER_FRAMES)
-        self._update_refreshing_status()
-
-    def _update_refreshing_status(self) -> None:
+    def _render_refresh_status(self) -> None:
         frame = self._refresh_spinner_frame()
         if self._rows:
             noun = "endpoint" if len(self._rows) == 1 else "endpoints"
@@ -773,11 +743,11 @@ class ManageScreen(CopyEnabledScreen):
             # token totals visibly frozen after pressing r: the stale rows
             # render, but the status stays "Refreshing" until the live pass
             # lands.
-            self._set_fleet_refreshing(True)
+            self._set_refreshing(True)
             self._render_rows()
             self._refresh_serving_stats()
             return
-        self._set_fleet_refreshing(False)
+        self._set_refreshing(False)
         self._render_rows()
         self._refresh_serving_stats()
 
@@ -958,7 +928,7 @@ class ManageScreen(CopyEnabledScreen):
             else _endpoint_key(self._rows[0])
         )
         noun = "endpoint" if len(self._rows) == 1 else "endpoints"
-        if getattr(self, "_fleet_refresh_inflight", False):
+        if self._refresh_inflight:
             frame = self._refresh_spinner_frame()
             summary = (
                 f"[bold $primary]{frame} Refreshing managed endpoints…[/] "
@@ -1005,7 +975,7 @@ class ManageScreen(CopyEnabledScreen):
         self.app.action_push_deploy()
 
     def on_endpoints_failed(self, message: EndpointsFailed) -> None:
-        self._set_fleet_refreshing(False)
+        self._set_refreshing(False)
         self.query_one("#manage-status", Static).update(
             f"[$warning]Endpoint refresh failed:[/$warning] {escape(message.error)}"
         )
@@ -1076,8 +1046,8 @@ class ManageScreen(CopyEnabledScreen):
         self.app.pop_screen()
 
     def _refresh_endpoints(self, force: bool = False) -> None:
-        self._set_fleet_refreshing(True)
-        self._update_refreshing_status()
+        self._set_refreshing(True)
+        self._render_refresh_status()
         refresh = getattr(self.app, "begin_endpoint_refresh", None)
         if callable(refresh):
             refresh(self, force=force)
@@ -1607,13 +1577,14 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         self.app.pop_screen()
 
 
-class StatusOptionsScreen(CopyEnabledScreen):
-    """Optional status probe overrides for one preselected endpoint."""
+class _EndpointOptionsScreen(CopyEnabledScreen):
+    """Layout and submit handling shared by the endpoint option forms."""
 
-    BINDINGS = [
-        Binding("escape", "pop_screen", "Back", show=True),
-        Binding("enter", "do_submit", "Check", show=True),
-    ]
+    BINDINGS = [Binding("escape", "pop_screen", "Back", show=True)]
+    HEADING: str
+    FORM_ID: str
+    FIRST_INPUT_ID: str
+    SUBMIT_LABEL: str
 
     def __init__(self, endpoint: EndpointInfo) -> None:
         super().__init__()
@@ -1622,28 +1593,26 @@ class StatusOptionsScreen(CopyEnabledScreen):
     def compose(self) -> ComposeResult:
         with VerticalScroll(classes="screen-scroll focused-panel-scroll"):
             with Vertical(classes="focused-panel"):
-                yield Static(screen_title("Status check"), classes="focused-panel-title")
+                yield Static(screen_title(self.HEADING), classes="focused-panel-title")
                 yield Static(
                     f"[bold]{escape(_endpoint_name(self.endpoint))}[/bold]  "
                     f"{_endpoint_summary(self.endpoint)}",
                     classes="focused-panel-context",
                 )
                 with Vertical(classes="focused-form-card"):
-                    yield FormField(
-                        "Server URL override (optional)",
-                        "status-url",
-                        hint="Leave blank to use the endpoint URL.",
-                    )
-                    yield FormField("Timeout (seconds)", "status-timeout", default="60")
-                    yield Static("", id="status-feedback")
-                    yield Button("Check status", id="status-submit", variant="primary")
+                    yield from self._compose_fields()
+                    yield Static("", id=f"{self.FORM_ID}-feedback")
+                    yield Button(self.SUBMIT_LABEL, id=f"{self.FORM_ID}-submit", variant="primary")
         yield FittedFooter()
 
+    def _compose_fields(self) -> ComposeResult:
+        raise NotImplementedError
+
     def on_mount(self) -> None:
-        self.query_one("#status-url", Input).focus()
+        self.query_one(f"#{self.FIRST_INPUT_ID}", Input).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "status-submit":
+        if event.button.id == f"{self.FORM_ID}-submit":
             self._submit()
 
     def action_do_submit(self) -> None:
@@ -1655,6 +1624,27 @@ class StatusOptionsScreen(CopyEnabledScreen):
 
     def action_pop_screen(self) -> None:
         self.app.pop_screen()
+
+    def _submit(self) -> None:
+        raise NotImplementedError
+
+
+class StatusOptionsScreen(_EndpointOptionsScreen):
+    """Optional status probe overrides for one preselected endpoint."""
+
+    BINDINGS = [Binding("enter", "do_submit", "Check", show=True)]
+    HEADING = "Status check"
+    FORM_ID = "status"
+    FIRST_INPUT_ID = "status-url"
+    SUBMIT_LABEL = "Check status"
+
+    def _compose_fields(self) -> ComposeResult:
+        yield FormField(
+            "Server URL override (optional)",
+            "status-url",
+            hint="Leave blank to use the endpoint URL.",
+        )
+        yield FormField("Timeout (seconds)", "status-timeout", default="60")
 
     def _submit(self) -> None:
         timeout_text = self.query_one("#status-timeout", Input).value.strip()
@@ -1679,68 +1669,38 @@ class StatusOptionsScreen(CopyEnabledScreen):
         )
 
 
-class BenchmarkOptionsScreen(CopyEnabledScreen):
+class BenchmarkOptionsScreen(_EndpointOptionsScreen):
     """AIPerf options for one preselected endpoint."""
 
     BINDINGS = [
-        Binding("escape", "pop_screen", "Back", show=True),
         Binding("enter", "do_submit", "Benchmark", show=True),
         Binding("ctrl+b", "do_submit", "Benchmark", show=False),
     ]
+    HEADING = "Benchmark"
+    FORM_ID = "benchmark"
+    FIRST_INPUT_ID = "benchmark-concurrency"
+    SUBMIT_LABEL = "Benchmark"
 
-    def __init__(self, endpoint: EndpointInfo) -> None:
-        super().__init__()
-        self.endpoint = endpoint
-
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="screen-scroll focused-panel-scroll"):
-            with Vertical(classes="focused-panel"):
-                yield Static(screen_title("Benchmark"), classes="focused-panel-title")
-                yield Static(
-                    f"[bold]{escape(_endpoint_name(self.endpoint))}[/bold]  "
-                    f"{_endpoint_summary(self.endpoint)}",
-                    classes="focused-panel-context",
-                )
-                with Vertical(classes="focused-form-card"):
-                    yield FormField(
-                        "Concurrency sweep",
-                        "benchmark-concurrency",
-                        default="1,2,4,8,16",
-                        hint="Comma or space separated values.",
-                    )
-                    yield FormField(
-                        "Request count (optional)",
-                        "benchmark-request-count",
-                        hint="Blank uses max(24, concurrency * 4).",
-                    )
-                    yield FormField("Input tokens", "benchmark-input-tokens", default="550")
-                    yield FormField("Output tokens", "benchmark-output-tokens", default="256")
-                    yield FormField("Tokenizer", "benchmark-tokenizer", default="gpt2")
-                    yield FormField(
-                        "Output directory (optional)",
-                        "benchmark-output-dir",
-                        hint="Blank stores under ~/.llm_launchpad/benchmarks.",
-                    )
-                    yield Static("", id="benchmark-feedback")
-                    yield Button("Benchmark", id="benchmark-submit", variant="primary")
-        yield FittedFooter()
-
-    def on_mount(self) -> None:
-        self.query_one("#benchmark-concurrency", Input).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "benchmark-submit":
-            self._submit()
-
-    def action_do_submit(self) -> None:
-        self._submit()
-
-    def on_input_submitted(self, event: Input.Submitted) -> None:
-        event.stop()
-        self._submit()
-
-    def action_pop_screen(self) -> None:
-        self.app.pop_screen()
+    def _compose_fields(self) -> ComposeResult:
+        yield FormField(
+            "Concurrency sweep",
+            "benchmark-concurrency",
+            default="1,2,4,8,16",
+            hint="Comma or space separated values.",
+        )
+        yield FormField(
+            "Request count (optional)",
+            "benchmark-request-count",
+            hint="Blank uses max(24, concurrency * 4).",
+        )
+        yield FormField("Input tokens", "benchmark-input-tokens", default="550")
+        yield FormField("Output tokens", "benchmark-output-tokens", default="256")
+        yield FormField("Tokenizer", "benchmark-tokenizer", default="gpt2")
+        yield FormField(
+            "Output directory (optional)",
+            "benchmark-output-dir",
+            hint="Blank stores under ~/.llm_launchpad/benchmarks.",
+        )
 
     def _submit(self) -> None:
         concurrency = self.query_one("#benchmark-concurrency", Input).value
@@ -1797,66 +1757,45 @@ class BenchmarkOptionsScreen(CopyEnabledScreen):
         )
 
 
-class StopConfirmScreen(CopyEnabledScreen):
+class StopConfirmScreen(ConfirmationScreen):
     """Require an explicit confirmation before stopping one endpoint."""
 
     BINDINGS = [
-        Binding("left,up", "previous_action", show=False, priority=True),
-        Binding("right,down", "next_action", show=False, priority=True),
-        Binding("escape", "cancel", "Cancel", show=True),
+        *ConfirmationScreen.ARROW_BINDINGS,
         Binding("x", "confirm_stop", "Confirm stop", show=True),
     ]
+    DIALOG_ID = "stop-confirm-dialog"
+    ACTIONS_ID = "stop-confirm-actions"
     ACTION_IDS = ("stop-cancel", "stop-confirm")
 
     def __init__(self, endpoint: EndpointInfo) -> None:
         super().__init__()
         self.endpoint = endpoint
 
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="screen-scroll dialog-scroll"):
-            with Vertical(id="stop-confirm-dialog", classes="dialog-panel"):
-                yield Static(
-                    f"[bold $primary]Stop {escape(_endpoint_name(self.endpoint))}?[/]",
-                    classes="dialog-title",
-                )
-                yield Static(
-                    f"[dim]{escape(self.endpoint.provider.value)}/{escape(_endpoint_backend(self.endpoint))} · "
-                    f"{escape(self.endpoint.app_id or self.endpoint.name)}[/dim]"
-                )
-                yield Static(
-                    (
-                        "[$warning]This destroys the Vast.ai rental and permanently deletes its disk and model cache.[/$warning]"
-                        if self.endpoint.provider == ComputeProvider.VAST
-                        else "[$warning]This will terminate the selected deployment.[/$warning]"
-                    ),
-                    id="stop-warning",
-                )
-                with Horizontal(id="stop-confirm-actions", classes="dialog-actions"):
-                    yield Button("Cancel", id="stop-cancel")
-                    yield Button(
-                        "Destroy rental and disk" if self.endpoint.provider == ComputeProvider.VAST else "Stop endpoint",
-                        id="stop-confirm", variant="error",
-                    )
-        yield FittedFooter()
+    def _compose_prompt(self) -> ComposeResult:
+        yield Static(
+            f"[bold $primary]Stop {escape(_endpoint_name(self.endpoint))}?[/]",
+            classes="dialog-title",
+        )
+        yield Static(
+            f"[dim]{escape(self.endpoint.provider.value)}/{escape(_endpoint_backend(self.endpoint))} · "
+            f"{escape(self.endpoint.app_id or self.endpoint.name)}[/dim]"
+        )
+        yield Static(
+            (
+                "[$warning]This destroys the Vast.ai rental and permanently deletes its disk and model cache.[/$warning]"
+                if self.endpoint.provider == ComputeProvider.VAST
+                else "[$warning]This will terminate the selected deployment.[/$warning]"
+            ),
+            id="stop-warning",
+        )
 
-    def on_mount(self) -> None:
-        self.query_one("#stop-cancel", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "stop-cancel":
-            self.action_cancel()
-        elif event.button.id == "stop-confirm":
-            self.action_confirm_stop()
-
-    def action_cancel(self) -> None:
-        self.app.pop_screen()
-
-    def action_previous_action(self) -> None:
-        move_focus_across_widgets(self, self.ACTION_IDS, -1)
-
-    def action_next_action(self) -> None:
-        move_focus_across_widgets(self, self.ACTION_IDS, 1)
+    def _confirm_label(self) -> str:
+        return "Destroy rental and disk" if self.endpoint.provider == ComputeProvider.VAST else "Stop endpoint"
 
     def action_confirm_stop(self) -> None:
+        self.action_confirm()
+
+    def action_confirm(self) -> None:
         self.app.pop_screen()
         self.app.begin_stop(self.endpoint)

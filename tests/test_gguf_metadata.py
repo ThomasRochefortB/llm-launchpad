@@ -42,6 +42,16 @@ def _gguf_metadata(rows: list[tuple[str, int, object]]) -> bytes:
 
 
 class GgufMetadataTests(unittest.TestCase):
+    def test_empty_string_array_counts_as_one_metadata_entry(self) -> None:
+        payload = _gguf_metadata([
+            ("general.architecture", 8, "llama"),
+            ("llama.context_length", 4, 131_072),
+            ("tokenizer.ggml.tokens", 9, []),
+        ])
+
+        self.assertEqual(parse_gguf_serving_metadata(payload).context_length, 131_072)
+        self.assertEqual(parse_gguf_mtp_metadata(payload).status, GgufMtpStatus.UNSUPPORTED)
+
     def test_serving_parser_preserves_zero_heads_and_layer_arrays(self) -> None:
         payload = bytearray(_gguf_metadata([
             ("general.architecture", 8, "kimi-k3"),
