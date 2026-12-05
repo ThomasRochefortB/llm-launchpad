@@ -63,9 +63,9 @@ def _profile(
         summary="Example summary.",
         server_args=("--ctx-size", "32768"),
         required_vram_gb=30.0,
-        aa_model_id="model-1",
-        aa_coding_score=42.0,
-        aa_rank=3,
+        benchmark_model_id="model-1",
+        benchmark_score=42.0,
+        benchmark_rank=3,
     )
 
 

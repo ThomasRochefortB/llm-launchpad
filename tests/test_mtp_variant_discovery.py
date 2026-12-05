@@ -10,10 +10,10 @@ from llm_launchpad.core.hf_models import GgufQuantMetadata, ModelCandidate
 from llm_launchpad.core.modal_gpu import ModalGpuSpec
 from llm_launchpad.core.quick_deploy_refresh import (
     _profiles_for_model,
-    _resolve_aa_model,
+    _resolve_ranked_model,
     _verified_mtp_variant,
 )
-from tests.test_quick_deploy_refresh import _aa_candidate
+from tests.test_quick_deploy_refresh import _ranked_candidate
 
 
 REPO = "unsloth/Qwen3.6-27B-GGUF"
@@ -75,12 +75,12 @@ class MtpVariantDiscoveryTests(unittest.TestCase):
         fetch.assert_not_called()
 
     def test_cached_base_match_gets_mtp_before_memory_planning(self) -> None:
-        candidate = _aa_candidate("Qwen3.6 27B", 27, 90)
+        candidate = _ranked_candidate("Qwen3.6 27B", 27, 90)
         with patch(
             "llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata",
             return_value=_metadata(),
         ), patch(FETCH, return_value=_metadata(mtp=True)):
-            resolved = _resolve_aa_model(
+            resolved = _resolve_ranked_model(
                 candidate, [ModalGpuSpec("L4", 0.5)],
                 repo_by_model_key={"qwen3627b": REPO},
             )

@@ -73,6 +73,7 @@ class FittedFooter(Footer):
         "focus_model_filter": 31,
         "focus_gpu_filter": 32,
         "toggle_model_view": 33,
+        "toggle_aa_ranking": 34,
         "focus_next_control": 40,
         "focus_previous_control": 40,
         "navigate_option_list_up": 40,

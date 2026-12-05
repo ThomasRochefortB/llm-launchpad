@@ -72,20 +72,9 @@ detaches without interrupting them. Reopen logs and results from Operations
 deployment's resource after the current provider call returns. Failed cleanup
 stays visible for recovery on the next launch.
 
-Deploy is model-first: each model can have multiple runtime recipes and each
-recipe can receive quotes from any compatible provider adapter. For details on
-recommendations, the Artificial Analysis ranking, caching, and llama.cpp
-runtime support, see the [deploy catalog guide](docs/catalog.md).
-
-Artificial Analysis API keys saved with `llm-launchpad aai-auth login` use the OS
-credential store (macOS Keychain, Windows Credential Locker, or Linux Secret
-Service/KWallet). On headless systems, configure a supported credential store or
-provide `ARTIFICIAL_ANALYSIS_API_KEY` through the environment. Plaintext credential
-files are no longer written. Existing JSON credentials migrate and are removed
-only after a successful, verified save to the OS store. If the store is unavailable,
-the legacy file is retained for recovery but is not used for authentication.
-Model caches contain no API-key fingerprints; authentication is checked again
-after restarting the app.
+Deploy is model-first. Fast Deploy opens on trending Hugging Face GGUF models.
+Press **b** for the Artificial Analysis Intelligence Index ranking, which uses
+OpenRouter’s model listing without an API key. See the [deploy catalog guide](docs/catalog.md).
 
 ## Headless CLI examples
 

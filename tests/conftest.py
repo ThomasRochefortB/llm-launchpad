@@ -11,7 +11,6 @@ import unittest
 
 import pytest
 
-from llm_launchpad.core.artificial_analysis import ArtificialAnalysisAuthStatus
 from llm_launchpad.core.hf_auth import HuggingFaceAuthStatus
 from llm_launchpad.core.modal_auth import ModalAuthStatus
 from llm_launchpad.core.modal_gpu import ModalGpuSpec
@@ -129,10 +128,10 @@ def _stub_main_menu_catalog_build(monkeypatch: pytest.MonkeyPatch) -> None:
 def _stub_provider_status_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep home-screen auth probes off the network in UI tests.
 
-    ``MainMenuScreen`` fans out to four auth CLIs (Modal subprocess, HF
-    ``whoami`` HTTPS, Prime config, AAI key check). Auth status has focused
+    ``MainMenuScreen`` fans out to three auth checks (Modal subprocess, HF
+    ``whoami`` HTTPS, Prime config). Auth status has focused
     unit tests of its own; UI tests that mount the menu without patching all
-    four paths otherwise serialize on real subprocess/HTTPS latency on every
+    three paths otherwise serialize on real subprocess/HTTPS latency on every
     ``run_test()`` boot. Stub at the narrow helper boundary; tests that
     exercise a probe override the stub locally.
     """
@@ -147,10 +146,6 @@ def _stub_provider_status_probes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "llm_launchpad.tui.screens.main_menu.get_huggingface_auth_status",
         lambda: HuggingFaceAuthStatus(authenticated=False),
-    )
-    monkeypatch.setattr(
-        "llm_launchpad.tui.screens.main_menu.get_artificial_analysis_auth_status",
-        lambda: ArtificialAnalysisAuthStatus(authenticated=False),
     )
 
 
@@ -355,7 +350,7 @@ def _isolate_user_settings(
     """Redirect every ~/.llm_launchpad path the suite can reach.
 
     These caches hold real user state: OpenCode registrations, deployment
-    connection summaries, Artificial Analysis credentials, saved settings, and
+    connection summaries, saved settings, and
     Prime SSH key material. A test that writes one edits the installed product,
     and a test that reads one inherits whatever the developer's machine happens
     to contain. Both have already happened, so isolation is enforced globally

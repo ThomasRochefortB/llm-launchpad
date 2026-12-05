@@ -14,14 +14,14 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from llm_launchpad.core import connection_store, hf_models, opencode, vision
-from llm_launchpad.core.artificial_analysis import AAModelCandidate
+from llm_launchpad.core.openrouter_catalog import RankedModelCandidate
 from llm_launchpad.core.backend import ModalBackend
 from llm_launchpad.core.hf_models import GgufQuantMetadata
 from llm_launchpad.core.modal_gpu import ModalGpuSpec
 from llm_launchpad.core.orchestrator import Orchestrator
 from llm_launchpad.core.prime_backend import PrimeBackend, resolve_prime_launch_spec
 from llm_launchpad.core.quick_deploy import QuickDeployProfile, build_quick_deploy_config
-from llm_launchpad.core.quick_deploy_refresh import _build_resolved_aa_model
+from llm_launchpad.core.quick_deploy_refresh import _build_resolved_ranked_model
 from llm_launchpad.tui.screens import manage
 from llm_launchpad.core.vision import (
     image_input_verified,
@@ -808,9 +808,9 @@ class FastDeployTextOnlyTests(unittest.TestCase):
         self.assertFalse(state.enabled)
 
     def test_projector_repositories_are_still_offered_by_the_catalog(self) -> None:
-        candidate = AAModelCandidate(
-            aa_model_id="glm", name="GLM-5.3-Flash", slug="glm", creator_name="",
-            coding_score=70.0, intelligence_score=50.0, rank=1,
+        candidate = RankedModelCandidate(
+            benchmark_model_id="glm", name="GLM-5.3-Flash", slug="glm", creator_name="",
+            intelligence_score=50.0, rank=1,
             parameter_count_b=8.0, max_context_tokens=None,
         )
         metadata = GgufQuantMetadata(
@@ -824,7 +824,7 @@ class FastDeployTextOnlyTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh.fetch_model_max_context",
             return_value=32768,
         ):
-            resolved = _build_resolved_aa_model(
+            resolved = _build_resolved_ranked_model(
                 candidate, [ModalGpuSpec("A100-80GB", price_per_hour_usd=2.5)],
                 "unsloth/GLM-5.3-Flash-GGUF", exclusions=exclusions,
             )
