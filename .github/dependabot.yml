@@ -7,6 +7,10 @@ updates:
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 5
+    ignore:
+      # Remove when the bundled Prime CLI supports Typer 0.26 or newer.
+      - dependency-name: "typer"
+        versions: [">= 0.26"]
 
   - package-ecosystem: "github-actions"
     directory: "/"

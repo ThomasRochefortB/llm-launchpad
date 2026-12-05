@@ -1079,7 +1079,7 @@ requires-dist = [
     { name = "requests", specifier = ">=2.32.0" },
     { name = "rich", specifier = ">=13.7.1" },
     { name = "textual", specifier = ">=3.0.0" },
-    { name = "typer", specifier = ">=0.12.3" },
+    { name = "typer", specifier = ">=0.12.3,<0.26" },
     { name = "urllib3", specifier = ">=2.8.0,<3" },
 ]
 provides-extras = ["benchmark"]
