@@ -23,14 +23,7 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.message import Message
 from textual.timer import Timer
 from textual.widget import Widget
-from textual.widgets import (
-    Button,
-    Input,
-    OptionList,
-    Select,
-    Static,
-    Switch,
-)
+from textual.widgets import Button, Input, OptionList, Select, Static, Switch
 from textual.widgets.option_list import Option
 
 from ...core.coerce import positive_int
@@ -40,10 +33,7 @@ from ...core.hf_models import (
     fetch_vllm_memory_breakdown,
     rescale_vllm_memory_breakdown,
 )
-from ...core.inference_options import (
-    recommended_vllm_reasoning_parser,
-    recommended_vllm_tool_call_parser,
-)
+from ...core.inference_options import recommended_vllm_reasoning_parser, recommended_vllm_tool_call_parser
 from ...core.modal_gpu import ModalGpuSpec, fetch_modal_gpu_catalog
 from ...core.serving_runtime import DEFAULT_VLLM_MAX_NUM_SEQS
 from ...core.naming import (
@@ -164,12 +154,7 @@ def _is_plausible_model_lookup(value: str) -> bool:
     """Return whether a partial model value is worth resolving remotely."""
     normalized = value.strip()
     owner, separator, model = normalized.partition("/")
-    return bool(
-        separator
-        and owner
-        and model
-        and not any(character.isspace() for character in normalized)
-    )
+    return bool(separator and owner and model and not any(character.isspace() for character in normalized))
 
 
 @dataclass(eq=False, repr=False)
@@ -309,28 +294,19 @@ def _format_quant_with_vram(quant: str, vram_gb_by_quant: dict[str, float]) -> s
 
 
 def _compatible_prime_offers(
-    offers: list[ComputeOffer],
-    required_vram_gb: float | None,
-    backend: BackendType = BackendType.LLAMACPP,
+    offers: list[ComputeOffer], required_vram_gb: float | None, backend: BackendType = BackendType.LLAMACPP
 ) -> list[ComputeOffer]:
     """Return fixed-price GPU offers that fit one model requirement."""
 
     required_image = preferred_prime_offer_image(backend)
     compatible = [
-        offer
-        for offer in offers
-        if is_compatible_prime_offer(
-            offer,
-            required_vram_gb,
-            required_image=required_image,
-        )
+        offer for offer in offers
+        if is_compatible_prime_offer(offer, required_vram_gb, required_image=required_image)
     ]
     compatible.sort(
         key=lambda offer: (
             offer.price_per_hour is None,
-            offer.price_per_hour
-            if offer.price_per_hour is not None
-            else float("inf"),
+            offer.price_per_hour if offer.price_per_hour is not None else float("inf"),
             offer.gpu_count,
             offer.id,
         )
@@ -338,39 +314,24 @@ def _compatible_prime_offers(
     return compatible
 
 
-def _prime_offer_options(
-    offers: list[ComputeOffer],
-) -> list[tuple[str, str]]:
+def _prime_offer_options(offers: list[ComputeOffer]) -> list[tuple[str, str]]:
     options: list[tuple[str, str]] = []
     for offer in offers:
         location = offer.country or offer.region or offer.data_center or "unknown location"
-        price = (
-            f"${offer.price_per_hour:.3f}/hr"
-            if offer.price_per_hour is not None
-            else "price n/a"
-        )
-        memory = (
-            f" · {offer.gpu_memory_gb:.0f} GB VRAM"
-            if offer.gpu_memory_gb is not None
-            else ""
-        )
+        price = f"${offer.price_per_hour:.3f}/hr" if offer.price_per_hour is not None else "price n/a"
+        memory = f" · {offer.gpu_memory_gb:.0f} GB VRAM" if offer.gpu_memory_gb is not None else ""
         # Price leads because that is what these rows are compared on; the
         # opaque offer id is last and labelled, so it reads as a reference
         # rather than as the name of the thing being chosen.
-        options.append(
-            (
-                f"{price} · {offer.gpu_count}x {escape(offer.gpu_type)}{memory} · "
-                f"in {escape(location)} · offer {escape(clip(offer.id, 8))}",
-                offer.id,
-            )
-        )
+        options.append((
+            f"{price} · {offer.gpu_count}x {escape(offer.gpu_type)}{memory} · "
+            f"in {escape(location)} · offer {escape(clip(offer.id, 8))}",
+            offer.id,
+        ))
     return options
 
 
-def _prime_offer_status(
-    offer_count: int,
-    required_vram_gb: float | None,
-) -> str:
+def _prime_offer_status(offer_count: int, required_vram_gb: float | None) -> str:
     # The provider's image identifier ("ubuntu_22_cuda_12") is an internal
     # detail; the user is choosing capacity, not a base image.
     strategy = "secure on-demand"
@@ -381,9 +342,7 @@ def _prime_offer_status(
                 "Model VRAM is not known yet; "
                 "choose a model to narrow them.[/dim]"
             )
-        return (
-            f"[$warning]No {strategy} GPU offers are currently available.[/$warning]"
-        )
+        return f"[$warning]No {strategy} GPU offers are currently available.[/$warning]"
     required_with_headroom = required_vram_gb * PRIME_VRAM_HEADROOM_FACTOR
     if offer_count:
         return (
@@ -433,15 +392,11 @@ def _provider_field_reasons(provider: ComputeProvider) -> dict[str, str]:
     return reasons
 
 
-def _compatible_vast_offers(
-    offers: list[VastOffer],
-    required_vram_gb: float | None,
-) -> list[VastOffer]:
+def _compatible_vast_offers(offers: list[VastOffer], required_vram_gb: float | None) -> list[VastOffer]:
     """Return priced rentals whose combined GPUs fit one model requirement."""
     required = (required_vram_gb or 0.0) * VAST_VRAM_HEADROOM_FACTOR
     fitting = [
-        offer
-        for offer in offers
+        offer for offer in offers
         if 1 <= offer.gpu_count <= VAST_MAX_GPU_COUNT
         and offer.costs.total_per_hour_usd is not None
         and offer.gpu_memory_gib * offer.gpu_count >= required
@@ -459,17 +414,14 @@ def _vast_offer_options(offers: list[VastOffer]) -> list[tuple[str, str]]:
         location = offer.location or "unknown location"
         total = offer.gpu_memory_gb * offer.gpu_count
         memory = (
-            f"{offer.gpu_memory_gb:.0f} GB each ({total:.0f} GB total)"
-            if offer.gpu_count > 1
+            f"{offer.gpu_memory_gb:.0f} GB each ({total:.0f} GB total)" if offer.gpu_count > 1
             else f"{offer.gpu_memory_gb:.0f} GB VRAM"
         )
-        options.append(
-            (
-                f"{price_text} incl. disk · {offer.gpu_count}x {escape(offer.gpu_type)} · "
-                f"{memory} · in {escape(location)} · offer {escape(clip(offer.id, 8))}",
-                offer.id,
-            )
-        )
+        options.append((
+            f"{price_text} incl. disk · {offer.gpu_count}x {escape(offer.gpu_type)} · "
+            f"{memory} · in {escape(location)} · offer {escape(clip(offer.id, 8))}",
+            offer.id,
+        ))
     return options
 
 
@@ -497,12 +449,7 @@ def _vast_offer_status(offer_count: int, required_vram_gb: float | None) -> str:
 
 def _advance_deploy_focus(screen: CopyEnabledScreen, navigation_order: tuple[str, ...]) -> None:
     """Advance focus to the next visible deploy form widget."""
-    move_focus_across_widgets(
-        screen,
-        navigation_order,
-        direction=1,
-        is_focusable=_is_focusable_for_arrow_navigation,
-    )
+    move_focus_across_widgets(screen, navigation_order, direction=1, is_focusable=_is_focusable_for_arrow_navigation)
 
 
 # The mixins are only ever mixed into a CopyEnabledScreen; saying so lets the
@@ -523,10 +470,7 @@ class _OptionListArrowNavigationMixin(_ScreenMixinBase):
         if move_focus_across_option_lists(self, self.OPTION_LIST_IDS, direction=direction):
             return
         if move_focus_across_widgets(
-            self,
-            self.NAVIGATION_ORDER,
-            direction=direction,
-            is_focusable=_is_focusable_for_arrow_navigation,
+            self, self.NAVIGATION_ORDER, direction=direction, is_focusable=_is_focusable_for_arrow_navigation
         ):
             return
         raise SkipAction()
@@ -572,10 +516,7 @@ class _DeployFormFeedbackMixin(_ScreenMixinBase):
             return
         self._rejected_field_id = field_id
         self._rejected_value = getattr(field, "value", None)
-        container = next(
-            (node for node in field.ancestors_with_self if isinstance(node, FormField)),
-            None,
-        )
+        container = next((node for node in field.ancestors_with_self if isinstance(node, FormField)), None)
         if container is not None:
             container.show_error(message)
         else:
@@ -722,15 +663,11 @@ class _CostPreviewMixin(_DeployFormFeedbackMixin):
         if price is None:
             preview.update("[dim]Hourly: price n/a[/dim]")
             return
-        # A marketplace offer is quoted for the whole rental, GPUs included.
-        # Modal prices one GPU and the form chooses how many to attach, so the
-        # deployment costs that rate times the count -- eight A100s read as
-        # $2.50/hr until this multiplied, an eighth of the real bill.
+        # Marketplace offers quote the whole rental; Modal prices one GPU and the
+        # form picks the count, so multiply to avoid showing an eighth of the bill.
         gpu_count = 1 if capabilities(self._provider).gpu_shape_from_offer else self._attached_gpu_count()
         hourly = price * max(1, gpu_count)
-        suffix = (
-            f" · {gpu_count} x {_format_hourly_cost(price)}/GPU" if gpu_count > 1 else ""
-        )
+        suffix = f" · {gpu_count} x {_format_hourly_cost(price)}/GPU" if gpu_count > 1 else ""
         preview.update(
             f"[dim]Hourly: {_format_hourly_cost(hourly)} · "
             f"{_format_always_on_monthly_cost(hourly)}{suffix}[/dim]"
@@ -803,9 +740,7 @@ class _BaseDeployScreen(
                         ("Top 10 downloads on Hugging Face", "downloads"),
                         ("Trending on Hugging Face", "trending"),
                     ],
-                    value="cached",
-                    allow_blank=False,
-                    id=self.RANK_MODE_ID,
+                    value="cached", allow_blank=False, id=self.RANK_MODE_ID,
                 )
                 yield Static("[dim]Loading model suggestions...[/dim]", id=self.MODEL_STATUS_ID)
                 yield OptionList(id=self.MODEL_LIST_ID)
@@ -840,9 +775,7 @@ class _BaseDeployScreen(
         yield Static("Provider", classes="form-label")
         yield Select(
             options=[(provider.display_name, provider.value) for provider in ComputeProvider],
-            value=ComputeProvider.MODAL.value,
-            allow_blank=False,
-            id=self.PROVIDER_ID,
+            value=ComputeProvider.MODAL.value, allow_blank=False, id=self.PROVIDER_ID,
         )
         yield Static("Prime GPU offer", classes="form-label prime-only")
         yield Select(
@@ -971,9 +904,7 @@ class _BaseDeployScreen(
             self._refresh_model_metadata()
         elif _is_plausible_model_lookup(model):
             self._model_lookup_timer = self.set_timer(
-                _MODEL_LOOKUP_DEBOUNCE_SECONDS,
-                self._refresh_model_metadata,
-                name=self.MODEL_LOOKUP_TIMER_NAME,
+                _MODEL_LOOKUP_DEBOUNCE_SECONDS, self._refresh_model_metadata, name=self.MODEL_LOOKUP_TIMER_NAME
             )
         else:
             self._last_model_lookup = None
@@ -1131,9 +1062,7 @@ class _BaseDeployScreen(
         fields = ((self.GPU_TYPE_ID, "gpu"), (self.GPU_COUNT_FIELD_ID, "gpu"), *self.RUNTIME_PROVIDER_FIELDS)
         for field_id, reason in fields:
             _disable_with_reason(self, f"#{field_id}", reasons.get(reason))
-        _disable_with_reason(
-            self, f"#{self.REVISION_ID}", refuse_deployment_revision(self._provider, self.BACKEND),
-        )
+        _disable_with_reason(self, f"#{self.REVISION_ID}", refuse_deployment_revision(self._provider, self.BACKEND))
 
         advanced_visible = not self.query_one(f"#{self.ADVANCED_MARKER_ID}").has_class("hidden")
         for provider in ComputeProvider:
@@ -1150,14 +1079,8 @@ class _BaseDeployScreen(
             self._refresh_offer_options(ComputeProvider.VAST)
 
     def _refresh_prime_offers(self) -> None:
-        self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update(
-            "[dim]Loading Prime offers...[/dim]"
-        )
-        self.run_worker(
-            self._run_fetch_prime_offers,
-            name=f"{self.WORKER_PREFIX}-fetch-prime-offers",
-            thread=True,
-        )
+        self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update("[dim]Loading Prime offers...[/dim]")
+        self.run_worker(self._run_fetch_prime_offers, name=f"{self.WORKER_PREFIX}-fetch-prime-offers", thread=True)
 
     def _run_fetch_prime_offers(self) -> None:
         try:
@@ -1177,22 +1100,16 @@ class _BaseDeployScreen(
         )
 
     def _refresh_vast_offers(self) -> None:
-        self.query_one(f"#{self.VAST_STATUS_ID}", Static).update(
-            "[dim]Loading Vast.ai rentals...[/dim]"
-        )
+        self.query_one(f"#{self.VAST_STATUS_ID}", Static).update("[dim]Loading Vast.ai rentals...[/dim]")
         disk_gb = self._vast_disk_gb()
         self.run_worker(
-            lambda: self._run_fetch_vast_offers(disk_gb),
-            name=f"{self.WORKER_PREFIX}-fetch-vast-offers",
-            thread=True,
+            lambda: self._run_fetch_vast_offers(disk_gb), name=f"{self.WORKER_PREFIX}-fetch-vast-offers", thread=True
         )
 
     def _run_fetch_vast_offers(self, disk_gb: int | None = None) -> None:
         resolved_disk_gb = DEFAULT_VAST_DISK_GB if disk_gb is None else disk_gb
         try:
-            offers = VastBackend().list_offers(
-                VastOfferQuery(gpu_count=None, disk_gb=resolved_disk_gb)
-            )
+            offers = VastBackend().list_offers(VastOfferQuery(gpu_count=None, disk_gb=resolved_disk_gb))
         except Exception as exc:
             self.post_message(VastOffersFailed(str(exc)))
             return
@@ -1208,17 +1125,12 @@ class _BaseDeployScreen(
         )
 
     def _vast_disk_gb(self) -> int:
-        return (
-            positive_int(self.query_one(f"#{self.VAST_DISK_ID}", Input).value)
-            or self._default_vast_disk_gb()
-        )
+        return positive_int(self.query_one(f"#{self.VAST_DISK_ID}", Input).value) or self._default_vast_disk_gb()
 
     def _refresh_offer_options(self, provider: ComputeProvider) -> None:
         required_vram_gb = self._required_vram_gb()
         if provider == ComputeProvider.PRIME:
-            prime_offers = _compatible_prime_offers(
-                list(self._prime_offers.values()), required_vram_gb, self.BACKEND,
-            )
+            prime_offers = _compatible_prime_offers(list(self._prime_offers.values()), required_vram_gb, self.BACKEND)
             options = _prime_offer_options(prime_offers)
             status = _prime_offer_status(len(options), required_vram_gb)
             selector_id, status_id = self.PRIME_OFFER_ID, self.PRIME_STATUS_ID
@@ -1239,11 +1151,7 @@ class _BaseDeployScreen(
         self.query_one(f"#{status_id}", Static).update(status)
 
     def _refresh_gpu_types(self) -> None:
-        self.run_worker(
-            lambda: self._run_fetch_gpu_types(),
-            name=self.GPU_WORKER_NAME,
-            thread=True,
-        )
+        self.run_worker(lambda: self._run_fetch_gpu_types(), name=self.GPU_WORKER_NAME, thread=True)
 
     def _run_fetch_gpu_types(self) -> None:
         poster = getattr(self, "post_message", None)
@@ -1275,11 +1183,7 @@ class _BaseDeployScreen(
         if not options:
             return
         dropdown.set_options(options)
-        selected = (
-            self._selected_gpu_type
-            if self._selected_gpu_type in option_values
-            else option_values[0]
-        )
+        selected = self._selected_gpu_type if self._selected_gpu_type in option_values else option_values[0]
         dropdown.value = selected
         self._selected_gpu_type = selected
         self._update_cost_preview(self.COST_PREVIEW_ID)
@@ -1292,9 +1196,7 @@ class _BaseDeployScreen(
             return
         self._ranked_models = []
         _set_option_list(self.query_one(f"#{self.MODEL_LIST_ID}", OptionList), [])
-        self._set_model_status(
-            f"[$warning]Could not load cached models:[/$warning] {escape(message.error)}"
-        )
+        self._set_model_status(f"[$warning]Could not load cached models:[/$warning] {escape(message.error)}")
 
     def on_storage_loaded(self, message: StorageLoaded) -> None:
         self._cached_models = _cached_models_from_snapshot(message.snapshot, self.BACKEND)
@@ -1323,9 +1225,7 @@ class _BaseDeployScreen(
             self._set_model_status("")
             self._focus_model_list_if_pending()
         elif not self._fall_back_to_downloads_ranking():
-            self._set_model_status(
-                f"[$warning]No cached {self.ENGINE_TITLE} models found in storage.[/$warning]"
-            )
+            self._set_model_status(f"[$warning]No cached {self.ENGINE_TITLE} models found in storage.[/$warning]")
 
     def _focus_model_list_if_pending(self) -> None:
         """Give the model picker focus once a requested ranking has loaded."""
@@ -1403,9 +1303,7 @@ class _BaseDeployScreen(
         if not gpu_type:
             self._reject("GPU type is required.", f"#{self.GPU_TYPE_ID}")
             return False
-        gpu_count = parse_gpu_count(
-            self.query_one(f"#{self.GPU_COUNT_FIELD_ID}", Input).value, default=0
-        )
+        gpu_count = parse_gpu_count(self.query_one(f"#{self.GPU_COUNT_FIELD_ID}", Input).value, default=0)
         if gpu_count <= 0:
             self._reject("GPU count must be an integer >= 1.", f"#{self.GPU_COUNT_FIELD_ID}")
             return False
@@ -1417,22 +1315,15 @@ class _BaseDeployScreen(
                 self._reject("Select a live Prime GPU offer.", f"#{self.PRIME_OFFER_ID}")
                 return False
             if config.backend == BackendType.LLAMACPP and config.revision:
-                self._reject(
-                    "Prime llama.cpp currently supports only the default HF revision.",
-                    "#revision",
-                )
+                self._reject("Prime llama.cpp currently supports only the default HF revision.", "#revision")
                 return False
             config.gpu_type = offer.gpu_type
             config.gpu_count = offer.gpu_count
             config.provider_options = PrimeProviderOptions(
                 offer_id=offer.id,
                 disk_id=self.query_one(f"#{self.PRIME_DISK_ID}", Input).value.strip() or None,
-                allow_insecure_http=self.query_one(
-                    f"#{self.PRIME_INSECURE_HTTP_ID}", Switch
-                ).value,
-                keep_failed_resource=self.query_one(
-                    f"#{self.PRIME_KEEP_FAILED_ID}", Switch
-                ).value,
+                allow_insecure_http=self.query_one(f"#{self.PRIME_INSECURE_HTTP_ID}", Switch).value,
+                keep_failed_resource=self.query_one(f"#{self.PRIME_KEEP_FAILED_ID}", Switch).value,
                 auto_disk=self.query_one(f"#{self.PRIME_AUTO_DISK_ID}", Switch).value,
             )
         elif self._provider == ComputeProvider.VAST:
@@ -1455,9 +1346,7 @@ class _BaseDeployScreen(
 
     def _update_app_preview_for(self, model_hint: str) -> None:
         _, preview = self._deployment_names(model_hint)
-        self.query_one(f"#{self.APP_PREVIEW_ID}", Static).update(
-            f"[dim]App name preview: {escape(preview)}[/dim]"
-        )
+        self.query_one(f"#{self.APP_PREVIEW_ID}", Static).update(f"[dim]App name preview: {escape(preview)}[/dim]")
 
     def _finalize_and_submit_deploy(self, config: DeploymentConfig, model_hint: str | None) -> None:
         config.instance_name, config.app_name = self._deployment_names(model_hint)
@@ -1501,28 +1390,20 @@ class _BaseDeployScreen(
 class BackendSelectScreen(CopyEnabledScreen):
     """Step 1: pick backend (llama.cpp or vLLM)."""
 
-    BINDINGS = [
-        Binding("escape", "pop_screen", "Back", show=True),
-    ]
+    BINDINGS = [Binding("escape", "pop_screen", "Back", show=True)]
 
     def compose(self) -> ComposeResult:
         from textual.content import Content
 
         backend_list = OptionList(
-            Option(
-                Content.from_markup(
-                    "  [bold]llama.cpp (GGUF)[/bold]  [bold $primary]recommended[/]\n"
-                    "  [dim]Quantized models · smaller GPUs · fast cold starts[/dim]"
-                ),
-                id="llamacpp",
-            ),
-            Option(
-                Content.from_markup(
-                    "  [bold]vLLM[/bold]\n"
-                    "  [dim]Full-precision models · high concurrency · multi-GPU[/dim]"
-                ),
-                id="vllm",
-            ),
+            Option(Content.from_markup(
+                "  [bold]llama.cpp (GGUF)[/bold]  [bold $primary]recommended[/]\n"
+                "  [dim]Quantized models · smaller GPUs · fast cold starts[/dim]"
+            ), id="llamacpp"),
+            Option(Content.from_markup(
+                "  [bold]vLLM[/bold]\n"
+                "  [dim]Full-precision models · high concurrency · multi-GPU[/dim]"
+            ), id="vllm"),
             id="backend-list",
         )
         backend_list.border_title = "Choose inference engine"
@@ -1601,47 +1482,18 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
 
     OPTION_LIST_IDS = ("llama-model-list", "llama-quant-list")
     NAVIGATION_ORDER = (
-        "llama-rank-mode",
-        "llama-model-list",
-        "repo-id",
-        "quant",
-        "llama-quant-list",
-        "provider-llama",
-        "prime-offer-llama",
-        "vast-offer-llama",
-        "gpu-type-llama",
-        "gpu-count-llama",
-        "toggle-advanced-llama",
-        "vision-mode",
-        "projector-repo",
-        "projector-revision",
-        "projector-file",
-        "warmup",
-        "revision",
-        "prime-auto-disk-llama",
-        "prime-disk-id-llama",
-        "prime-insecure-http-llama",
-        "prime-keep-failed-llama",
-        "vast-disk-llama",
-        "server-args",
-        "dspark-llama",
-        "dspark-repo-llama",
-        "dspark-file-llama",
-        "host-input",
-        "port-input",
-        "n-gpu-layers",
-        "llama-image-no-cache",
-        "show-debug-logs-llama",
-        "instance-name-llama",
-        "app-name-llama",
-        "deploy-btn",
+        "llama-rank-mode", "llama-model-list", "repo-id", "quant", "llama-quant-list",
+        "provider-llama", "prime-offer-llama", "vast-offer-llama", "gpu-type-llama",
+        "gpu-count-llama", "toggle-advanced-llama", "vision-mode", "projector-repo",
+        "projector-revision", "projector-file", "warmup", "revision", "prime-auto-disk-llama",
+        "prime-disk-id-llama", "prime-insecure-http-llama", "prime-keep-failed-llama",
+        "vast-disk-llama", "server-args", "dspark-llama", "dspark-repo-llama",
+        "dspark-file-llama", "host-input", "port-input", "n-gpu-layers", "llama-image-no-cache",
+        "show-debug-logs-llama", "instance-name-llama", "app-name-llama", "deploy-btn",
     )
 
     def _model_fields(self) -> ComposeResult:
-        yield FormField(
-            "Hugging Face repo-id", "repo-id",
-            placeholder="e.g., Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
-        )
+        yield FormField("Hugging Face repo-id", "repo-id", placeholder="e.g., Qwen/Qwen2.5-Coder-7B-Instruct-GGUF")
         yield FormField("Quant pattern", "quant", default="Q4_K_M")
         yield Static("[dim]Quantizations: enter repo-id to detect GGUF variants[/dim]", id="llama-quant-status")
         yield OptionList(id="llama-quant-list")
@@ -1673,9 +1525,7 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         self._repo_to_quants: dict[str, tuple[str, ...]] = {}
         self._repo_to_quant_vram: dict[str, dict[str, float]] = {}
         self._repo_to_architecture: dict[tuple[str, str], str | None] = {}
-        self._repo_to_compatibility: dict[
-            tuple[str, str], tuple[str, str, str | None]
-        ] = {}
+        self._repo_to_compatibility: dict[tuple[str, str], tuple[str, str, str | None]] = {}
         self._updating_quant_input = False
         self._quant_touched = False
         self._start_model_browser()
@@ -1745,29 +1595,22 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         )
         self._apply_quantizations(
             self._display_quantizations_for_repo(repo_key, list(message.quantizations)),
-            auto_select=not self._quant_touched,
-            vram_gb_by_quant=self._repo_to_quant_vram[repo_key],
+            auto_select=not self._quant_touched, vram_gb_by_quant=self._repo_to_quant_vram[repo_key],
         )
         architecture_label = escape(message.architecture or "unknown")
         if message.compatibility_status == "supported":
             self._set_quant_status(
-                "[dim]Quantizations:[/dim] "
-                f"[$success]Compatible architecture={architecture_label}[/$success]"
+                f"[dim]Quantizations:[/dim] [$success]Compatible architecture={architecture_label}[/$success]"
             )
         elif message.compatibility_status == "unsupported":
             self._set_quant_status(
-                "[dim]Quantizations:[/dim] "
-                f"[$error]Unsupported architecture {architecture_label}:[/$error] "
+                f"[dim]Quantizations:[/dim] [$error]Unsupported architecture {architecture_label}:[/$error] "
                 f"{escape(message.compatibility_message)}"
             )
         else:
-            detail = (
-                message.compatibility_message
-                or "GGUF architecture metadata was not available."
-            )
+            detail = message.compatibility_message or "GGUF architecture metadata was not available."
             self._set_quant_status(
-                f"[dim]Quantizations:[/dim] "
-                f"[$warning]Compatibility unknown:[/$warning] {escape(detail)}"
+                f"[dim]Quantizations:[/dim] [$warning]Compatibility unknown:[/$warning] {escape(detail)}"
             )
         self._refresh_loaded_offers()
 
@@ -1783,10 +1626,7 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         return self._input_text("quant") or next(iter(model.quantizations), None)
 
     def _do_deploy(self) -> None:
-        config = DeploymentConfig(
-            backend=BackendType.LLAMACPP,
-            provider=self._provider,
-        )
+        config = DeploymentConfig(backend=BackendType.LLAMACPP, provider=self._provider)
         repo_id, revision = self._model_source()
         config.repo_id = repo_id or None
         if not config.repo_id:
@@ -1856,8 +1696,7 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         if model.quantizations:
             self._apply_quantizations(
                 self._display_quantizations_for_repo(repo_key, list(model.quantizations)),
-                auto_select=True,
-                vram_gb_by_quant=cached_vram,
+                auto_select=True, vram_gb_by_quant=cached_vram,
             )
             if not cached_vram:
                 self._lookup_quantizations_for_current_repo()
@@ -1891,8 +1730,7 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         if cached_quants is not None and not force_refresh:
             self._apply_quantizations(
                 self._display_quantizations_for_repo(repo_key, list(cached_quants)),
-                auto_select=not self._quant_touched,
-                vram_gb_by_quant=cached_vram,
+                auto_select=not self._quant_touched, vram_gb_by_quant=cached_vram,
             )
             if cached_vram or not cached_quants:
                 return
@@ -1917,16 +1755,12 @@ class LlamaCppDeployScreen(_BaseDeployScreen):
         self._set_quant_status("[dim]Quantizations: finish entering the repo-id[/dim]")
 
     def _apply_quantizations(
-        self,
-        quantizations: list[str],
-        auto_select: bool,
-        vram_gb_by_quant: dict[str, float] | None = None,
+        self, quantizations: list[str], auto_select: bool, vram_gb_by_quant: dict[str, float] | None = None
     ) -> None:
         normalized_vram = _normalize_vram_map(vram_gb_by_quant)
         if normalized_vram:
             sorted_quantizations = sorted(
-                quantizations,
-                key=lambda q: normalized_vram.get(q.strip().upper(), float("inf")),
+                quantizations, key=lambda q: normalized_vram.get(q.strip().upper(), float("inf"))
             )
         else:
             sorted_quantizations = list(quantizations)
@@ -2017,39 +1851,14 @@ class VllmDeployScreen(_BaseDeployScreen):
 
     OPTION_LIST_IDS = ("vllm-model-list",)
     NAVIGATION_ORDER = (
-        "vllm-rank-mode",
-        "vllm-model-list",
-        "model-name",
-        "provider-vllm",
-        "prime-offer-vllm",
-        "vast-offer-vllm",
-        "gpu-type-vllm",
-        "gpu-count-vllm",
-        "toggle-advanced-vllm",
-        "vision-mode",
-        "image-limit",
-        "mm-processor-kwargs",
-        "n-gpu",
-        "model-revision",
-        "prime-auto-disk",
-        "prime-disk-id",
-        "prime-insecure-http",
-        "prime-keep-failed",
-        "vast-disk-vllm",
-        "smoke-only-vllm",
-        "warmup-vllm",
-        "fast-boot",
-        "trust-remote-code",
-        "show-debug-logs-vllm",
-        "max-model-len",
-        "max-num-seqs",
-        "served-model-name",
-        "reasoning-parser",
-        "tool-call-parser",
-        "chat-template-kwargs",
-        "instance-name-vllm",
-        "app-name-vllm",
-        "deploy-vllm-btn",
+        "vllm-rank-mode", "vllm-model-list", "model-name", "provider-vllm", "prime-offer-vllm",
+        "vast-offer-vllm", "gpu-type-vllm", "gpu-count-vllm", "toggle-advanced-vllm",
+        "vision-mode", "image-limit", "mm-processor-kwargs", "n-gpu", "model-revision",
+        "prime-auto-disk", "prime-disk-id", "prime-insecure-http", "prime-keep-failed",
+        "vast-disk-vllm", "smoke-only-vllm", "warmup-vllm", "fast-boot", "trust-remote-code",
+        "show-debug-logs-vllm", "max-model-len", "max-num-seqs", "served-model-name",
+        "reasoning-parser", "tool-call-parser", "chat-template-kwargs", "instance-name-vllm",
+        "app-name-vllm", "deploy-vllm-btn",
     )
 
     def _model_fields(self) -> ComposeResult:
@@ -2238,11 +2047,7 @@ class VllmDeployScreen(_BaseDeployScreen):
             return
         tensor_parallel = self._current_tensor_parallel()
         per_gpu_gb = estimate.total_gb / max(1, tensor_parallel)
-        vision_note = (
-            " — excludes unknown image working memory"
-            if estimate.vision_working_memory_gb is None
-            else ""
-        )
+        vision_note = " — excludes unknown image working memory" if estimate.vision_working_memory_gb is None else ""
         self._set_vllm_memory_status(
             "[dim]"
             f"Estimated VRAM (heuristic, ctx={estimate.context_tokens}): "
@@ -2293,11 +2098,7 @@ class VllmDeployScreen(_BaseDeployScreen):
         else:
             poster(VllmMemoryLoaded(repo_id=repo_id, revision=revision, estimate=estimate))
         try:
-            discover_reasoning_capabilities(
-                BackendType.VLLM,
-                repo_id,
-                revision,
-            )
+            discover_reasoning_capabilities(BackendType.VLLM, repo_id, revision)
         except Exception:
             pass
 

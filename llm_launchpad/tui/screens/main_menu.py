@@ -16,11 +16,7 @@ from typing import Any
 from rich.cells import cell_len
 from rich.markup import escape
 
-from ..format import (
-    clip,
-    format_token_count,
-    format_token_rate,
-)
+from ..format import clip, format_token_count, format_token_rate
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -116,6 +112,13 @@ def _render_compact_header(version: str = "", *, minimal: bool = False) -> str:
     return f"[bold $primary]L L M[/]  [bold]L A U N C H P A D[/bold]{ver}"
 
 
+_COMPUTE_MARKER_ROWS: tuple[tuple[ComputeProvider, str], ...] = (
+    (ComputeProvider.MODAL, MODAL_MARKER),
+    (ComputeProvider.PRIME, PRIME_MARKER),
+    (ComputeProvider.VAST, VAST_MARKER),
+)
+
+
 def _render_home_tagline(
     version: str = "",
     *,
@@ -127,11 +130,7 @@ def _render_home_tagline(
     states = {row.provider: row for row in readiness} if readiness is not None else {}
     auth_statuses = {ComputeProvider.MODAL: modal_status, ComputeProvider.PRIME: prime_status}
     chips: list[str] = []
-    for provider, marker in (
-        (ComputeProvider.MODAL, MODAL_MARKER),
-        (ComputeProvider.PRIME, PRIME_MARKER),
-        (ComputeProvider.VAST, VAST_MARKER),
-    ):
+    for provider, marker in _COMPUTE_MARKER_ROWS:
         name = escape(provider.display_name)
         if readiness is not None:
             row = states.get(provider)
@@ -332,11 +331,7 @@ def _compute_auth_entries(
         ]
     states = {row.provider: row for row in readiness}
     entries = []
-    for provider, marker in (
-        (ComputeProvider.MODAL, MODAL_MARKER),
-        (ComputeProvider.PRIME, PRIME_MARKER),
-        (ComputeProvider.VAST, VAST_MARKER),
-    ):
+    for provider, marker in _COMPUTE_MARKER_ROWS:
         row = states.get(provider)
         name = provider.display_name
         if row is None or row.stage == ProviderReadinessStage.CREDENTIALS_PRESENT:
@@ -392,10 +387,7 @@ class RuntimeProbeResult:
 
 
 def _probe_row_runtime_status(
-    row: EndpointInfo,
-    username: str,
-    *,
-    explicit: bool = False,
+    row: EndpointInfo, username: str, *, explicit: bool = False
 ) -> RuntimeProbeResult:
     modal_runtime = _runtime_bucket_from_modal_state(row.state)
     if modal_runtime != "healthy":
@@ -452,17 +444,20 @@ def _probe_row_runtime_status(
         return RuntimeProbeResult("in_progress", str(exc))
 
 
-def _annotate_runtime_statuses(
-    rows: list[EndpointInfo],
-    username: str,
-    *,
-    explicit: bool = False,
-) -> None:
-    tracker = default_tracker()
+def _health_reader() -> Callable[[EndpointInfo], Any] | None:
+    """The runtime-health reader, or None when its module cannot be imported."""
     try:
         from ...core.runtime_health import get_health
     except Exception:  # pragma: no cover - import-time safety
-        get_health = None  # type: ignore[assignment]
+        return None
+    return get_health
+
+
+def _annotate_runtime_statuses(
+    rows: list[EndpointInfo], username: str, *, explicit: bool = False
+) -> None:
+    tracker = default_tracker()
+    get_health = _health_reader()
 
     candidates: list[EndpointInfo] = []
     for row in rows:
@@ -536,10 +531,7 @@ def _refresh_cached_passive_rows(rows: list[EndpointInfo]) -> None:
     cached values.
     """
     tracker = default_tracker()
-    try:
-        from ...core.runtime_health import get_health
-    except Exception:  # pragma: no cover - import-time safety
-        get_health = None  # type: ignore[assignment]
+    get_health = _health_reader()
     for row in rows:
         if row.provider not in SCALE_TO_ZERO_PROVIDERS:
             continue
@@ -564,10 +556,7 @@ def _backend_display_name(backend: BackendType | None) -> str:
 def _friendly_count_line(rows: list[EndpointInfo]) -> list[str]:
     from ..fleet_status import fleet_summary_line
 
-    backend_counts = Counter(
-        row.backend.value if row.backend is not None else "unknown"
-        for row in rows
-    )
+    backend_counts = Counter(row.backend.value if row.backend is not None else "unknown" for row in rows)
 
     backend_parts = []
     if backend_counts.get("vllm", 0):
@@ -624,9 +613,7 @@ def _passive_metrics_line(row: EndpointInfo) -> str | None:
 
 
 def _render_deployment_status(
-    rows: list[EndpointInfo],
-    username: str = "",
-    discovery: FleetDiscovery | None = None,
+    rows: list[EndpointInfo], username: str = "", discovery: FleetDiscovery | None = None
 ) -> str:
     # A provider that did not answer is reported before any count, because
     # "no apps" and "we could not ask" lead to opposite decisions.
@@ -688,11 +675,7 @@ def _render_deployment_status(
         show_connection = _state_bucket(row.state) == "healthy" or bool((row.web_url or "").strip())
         if base_url:
             base_root = base_url.rstrip("/")
-            if base_root.endswith("/v1"):
-                host_url = base_root[: -len("/v1")] or base_root
-            else:
-                host_url = base_root
-
+            host_url = base_root.removesuffix("/v1") or base_root
             if show_connection:
                 key_status = "stored locally" if row.endpoint_api_key else "none"
                 app_lines.append(
@@ -701,11 +684,10 @@ def _render_deployment_status(
                 )
             else:
                 app_lines.append("  [dim]OpenAI URL available once serving.[/dim]")
+        elif _state_bucket(row.state) in {"deploying", "queued"}:
+            app_lines.append("  [dim]OpenAI URL unavailable while starting.[/dim]")
         else:
-            if _state_bucket(row.state) in {"deploying", "queued"}:
-                app_lines.append("  [dim]OpenAI URL unavailable while starting.[/dim]")
-            else:
-                app_lines.append("  [dim]OpenAI URL unavailable.[/dim]")
+            app_lines.append("  [dim]OpenAI URL unavailable.[/dim]")
 
         if index != len(display_rows) - 1:
             app_lines.append("")
@@ -864,34 +846,21 @@ class MainMenuScreen(CopyEnabledScreen):
         action_list.border_title = "Actions"
         billing_rows = [self._provider_billing[provider] for provider in PROVIDER_BILLING_ORDER]
         billing_panel = Static(
-            render_provider_billing(
-                billing_rows,
-                storage_snapshot=self._storage_snapshot,
-                compact=True,
-            ),
+            render_provider_billing(billing_rows, storage_snapshot=self._storage_snapshot, compact=True),
             id="home-billing-panel",
         )
         billing_panel.border_title = "Usage & Balance"
         with Center(id="main-menu-center"):
             with VerticalScroll(id="main-menu-primary"):
                 yield Static(BANNER, id="home-banner")
-                yield Static(
-                    _render_home_tagline(self.version, readiness=self._readiness),
-                    id="home-tagline",
-                )
-                yield Static(
-                    _render_compact_header(self.version),
-                    id="compact-menu-header",
-                )
+                yield Static(_render_home_tagline(self.version, readiness=self._readiness), id="home-tagline")
+                yield Static(_render_compact_header(self.version), id="compact-menu-header")
                 yield action_list
                 yield Static("[dim]◦ Checking fleet…[/dim]", id="fleet-summary-line")
                 yield Static("", id="auth-status-block", classes="hidden")
                 yield billing_panel
                 yield Static(
-                    render_provider_billing_inline(
-                        billing_rows,
-                        storage_snapshot=self._storage_snapshot,
-                    ),
+                    render_provider_billing_inline(billing_rows, storage_snapshot=self._storage_snapshot),
                     id="home-billing-inline",
                 )
         yield FittedFooter()
@@ -914,18 +883,15 @@ class MainMenuScreen(CopyEnabledScreen):
         # stay deferred so first paint stays fast.
         self._refresh_quick_deploy_catalog()
         self._secondary_refresh_timer = self.set_timer(
-            self._SECONDARY_REFRESH_DELAY_SECONDS,
-            self._refresh_secondary_panels,
+            self._SECONDARY_REFRESH_DELAY_SECONDS, self._refresh_secondary_panels,
             name="main-menu-secondary-refresh-delay",
         )
         self._endpoint_refresh_timer = self.set_interval(
-            self._ENDPOINT_REFRESH_INTERVAL_SECONDS,
-            self._refresh_panels,
+            self._ENDPOINT_REFRESH_INTERVAL_SECONDS, self._refresh_panels,
             name="main-menu-endpoint-refresh",
         )
         self.set_interval(
-            self._BILLING_REFRESH_INTERVAL_SECONDS,
-            self._refresh_billing_panels,
+            self._BILLING_REFRESH_INTERVAL_SECONDS, self._refresh_billing_panels,
             name="main-menu-billing-refresh",
         )
 
@@ -956,18 +922,12 @@ class MainMenuScreen(CopyEnabledScreen):
             self._refresh_secondary_panels()
 
     def _pause_refresh_timers(self) -> None:
-        for timer in (
-            self._secondary_refresh_timer,
-            self._endpoint_refresh_timer,
-        ):
+        for timer in (self._secondary_refresh_timer, self._endpoint_refresh_timer):
             if timer is not None:
                 timer.pause()
 
     def _resume_refresh_timers(self) -> None:
-        for timer in (
-            self._secondary_refresh_timer,
-            self._endpoint_refresh_timer,
-        ):
+        for timer in (self._secondary_refresh_timer, self._endpoint_refresh_timer):
             if timer is not None:
                 timer.resume()
 
@@ -980,16 +940,12 @@ class MainMenuScreen(CopyEnabledScreen):
             self._show_deployments(self._runtime_rows)
 
     def viewport_profile_changed(
-        self,
-        profile: ViewportProfile,
-        previous: ViewportProfile | None,
+        self, profile: ViewportProfile, previous: ViewportProfile | None
     ) -> None:
-        try:
-            self.query_one("#compact-menu-header", Static).update(
-                _render_compact_header(self.version, minimal=profile.minimal)
-            )
-        except Exception:
-            pass
+        self._update_static(
+            "#compact-menu-header",
+            lambda: _render_compact_header(self.version, minimal=profile.minimal),
+        )
         try:
             action_list = self.query_one("#action-list", OptionList)
             action_list.border_title = None if profile.minimal else "Actions"
@@ -1013,10 +969,7 @@ class MainMenuScreen(CopyEnabledScreen):
             self._fit_action_labels()
         else:
             is_compact = self._action_label_ceiling >= len(tiers) - 1
-            self._apply_action_labels(
-                tiers[self._action_label_ceiling],
-                show_key=not is_compact,
-            )
+            self._apply_action_labels(tiers[self._action_label_ceiling], show_key=not is_compact)
         # Re-fit after layout in case width changed on the same resize pass.
         self.call_after_refresh(self._fit_action_labels)
 
@@ -1061,10 +1014,7 @@ class MainMenuScreen(CopyEnabledScreen):
         self._action_show_key = show_key
         replace_options(
             action_list,
-            [
-                Option(_format_action_prompt(option_id, label, show_key=show_key), id=option_id)
-                for option_id, label in labels
-            ],
+            [Option(_format_action_prompt(option_id, label, show_key=show_key), id=option_id) for option_id, label in labels],
         )
         for index, (option_id, _) in enumerate(labels):
             if option_id == selected_id:
@@ -1087,33 +1037,20 @@ class MainMenuScreen(CopyEnabledScreen):
             return
         if self._quick_deploy_catalog_refresh_inflight:
             return
-        if not force and (
-            self._last_catalog is not None and self._can_reuse_catalog(self._last_catalog)
-        ):
+        if not force and self._last_catalog is not None and self._can_reuse_catalog(self._last_catalog):
             return
         self._quick_deploy_catalog_refresh_inflight = True
         if force:
-            from dataclasses import replace as _dc_replace
-            from ...core.quick_deploy import (
-                get_quick_deploy_catalog_info,
-                list_quick_deploy_profiles,
-            )
+            from ...core.quick_deploy import get_quick_deploy_catalog_info, list_quick_deploy_profiles
 
             active_info = get_quick_deploy_catalog_info()
             active_profiles = list_quick_deploy_profiles()
             if (active_profiles or active_info.exclusions) and not active_info.refreshing:
-                activate_quick_deploy_catalog(
-                    _dc_replace(active_info, refreshing=True),
-                    active_profiles,
-                )
+                activate_quick_deploy_catalog(replace(active_info, refreshing=True), active_profiles)
                 notifier = getattr(self.app, "quick_deploy_catalog_updated", None)
                 if callable(notifier):
                     notifier()
-        worker = (
-            self._run_refresh_quick_deploy_catalog
-            if force
-            else self._run_load_quick_deploy_catalog
-        )
+        worker = self._run_refresh_quick_deploy_catalog if force else self._run_load_quick_deploy_catalog
         self.run_worker(
             worker,
             name="main-menu-quick-deploy-catalog-worker",
@@ -1122,10 +1059,7 @@ class MainMenuScreen(CopyEnabledScreen):
 
     def ensure_quick_deploy_catalog_refresh(self, *, force: bool = False) -> None:
         """Start the live model-catalog refresh before opening the picker."""
-        if force:
-            self._refresh_quick_deploy_catalog(force=True)
-        else:
-            self._refresh_quick_deploy_catalog()
+        self._refresh_quick_deploy_catalog(force=force)
 
     @staticmethod
     def _can_reuse_catalog(info: QuickDeployCatalogInfo) -> bool:
@@ -1155,14 +1089,11 @@ class MainMenuScreen(CopyEnabledScreen):
 
     def _run_refresh_quick_deploy_catalog(self) -> None:
         def publish_partial(
-            partial_info: QuickDeployCatalogInfo,
-            partial_profiles: tuple[QuickDeployProfile, ...],
+            partial_info: QuickDeployCatalogInfo, partial_profiles: tuple[QuickDeployProfile, ...]
         ) -> None:
             self.post_message(
                 QuickDeployCatalogLoaded(
-                    info=partial_info,
-                    profiles=partial_profiles,
-                    refresh_complete=False,
+                    info=partial_info, profiles=partial_profiles, refresh_complete=False
                 )
             )
 
@@ -1186,24 +1117,15 @@ class MainMenuScreen(CopyEnabledScreen):
             upgraded = profiles
         self.post_message(QuickDeployCatalogLoaded(info=info, profiles=upgraded))
 
-    def on_quick_deploy_catalog_loaded(
-        self,
-        message: QuickDeployCatalogLoaded,
-    ) -> None:
+    def on_quick_deploy_catalog_loaded(self, message: QuickDeployCatalogLoaded) -> None:
         self._quick_deploy_catalog_refresh_inflight = not message.refresh_complete
         self._last_catalog = message.info
-        activate_quick_deploy_catalog(
-            message.info,
-            message.profiles,
-        )
+        activate_quick_deploy_catalog(message.info, message.profiles)
         notifier = getattr(self.app, "quick_deploy_catalog_updated", None)
         if callable(notifier):
             notifier()
 
-    def on_quick_deploy_catalog_load_failed(
-        self,
-        message: QuickDeployCatalogLoadFailed,
-    ) -> None:
+    def on_quick_deploy_catalog_load_failed(self, message: QuickDeployCatalogLoadFailed) -> None:
         self._quick_deploy_catalog_refresh_inflight = False
         if record_quick_deploy_catalog_failure(message.error):
             notifier = getattr(self.app, "quick_deploy_catalog_updated", None)
@@ -1230,17 +1152,13 @@ class MainMenuScreen(CopyEnabledScreen):
         block = self.query_one("#auth-status-block", Static)
         block.set_class(not issues, "hidden")
         block.update(f"[$warning]Check {escape(', '.join(issues))}[/] · i Details" if issues else "")
-        try:
-            self.query_one("#home-tagline", Static).update(
-                _render_home_tagline(
-                    self.version,
-                    readiness=self._readiness,
-                    modal_status=self._modal_auth_status,
-                    prime_status=self._prime_auth_status,
-                )
-            )
-        except Exception:
-            pass
+        self._update_static(
+            "#home-tagline",
+            lambda: _render_home_tagline(
+                self.version, readiness=self._readiness, modal_status=self._modal_auth_status,
+                prime_status=self._prime_auth_status,
+            ),
+        )
         details = self.app.screen
         if isinstance(details, HomeDetailsScreen) and details._menu is self and details.is_mounted:
             details.update_connections()
@@ -1250,13 +1168,8 @@ class MainMenuScreen(CopyEnabledScreen):
         self._render_connection_widgets()
 
     def _refresh_auth_status[T](
-        self,
-        service: str,
-        check: Callable[[], T],
-        message: Callable[[T], Message],
-        *,
-        on_error: Callable[[str], T] | None = None,
-        render_pending: bool = False,
+        self, service: str, check: Callable[[], T], message: Callable[[T], Message], *,
+        on_error: Callable[[str], T] | None = None, render_pending: bool = False,
     ) -> None:
         if service in self._pending_auth_checks:
             return
@@ -1285,9 +1198,7 @@ class MainMenuScreen(CopyEnabledScreen):
         self._pending_auth_checks.discard("modal")
         self._modal_auth_status = message.status
         self._render_connection_widgets()
-        self._apply_auth_to_billing(
-            ComputeProvider.MODAL, message.status.authenticated
-        )
+        self._apply_auth_to_billing(ComputeProvider.MODAL, message.status.authenticated)
 
     def _refresh_prime_auth_status(self) -> None:
         self._refresh_auth_status("prime", get_prime_auth_status, PrimeAuthLoaded)
@@ -1323,10 +1234,7 @@ class MainMenuScreen(CopyEnabledScreen):
             on_error=lambda error: ArtificialAnalysisAuthStatus(authenticated=False, error=error),
         )
 
-    def on_artificial_analysis_auth_loaded(
-        self,
-        message: ArtificialAnalysisAuthLoaded,
-    ) -> None:
+    def on_artificial_analysis_auth_loaded(self, message: ArtificialAnalysisAuthLoaded) -> None:
         self._pending_auth_checks.discard("aai")
         self._aai_auth_status = message.status
         self._render_connection_widgets()
@@ -1462,10 +1370,8 @@ class MainMenuScreen(CopyEnabledScreen):
             return
         self.run_worker(
             lambda: self._run_annotate_deployments(rows),
-            name="main-menu-runtime-status-worker",
-            group="main-menu-runtime-status",
-            thread=True,
-            exclusive=True,
+            name="main-menu-runtime-status-worker", group="main-menu-runtime-status",
+            thread=True, exclusive=True,
         )
 
     def _run_annotate_deployments(self, rows: list[EndpointInfo]) -> None:
@@ -1479,35 +1385,29 @@ class MainMenuScreen(CopyEnabledScreen):
     def on_endpoints_failed(self, message: EndpointsFailed) -> None:
         self.post_message(DeploymentsLoadFailed(error=message.error))
 
+    def _update_static(self, selector: str, content: Callable[[], str]) -> None:
+        """Update one widget in place, ignoring a target that is not mounted."""
+        try:
+            self.query_one(selector, Static).update(content())
+        except Exception:
+            pass
+
     def _update_billing_panel(self) -> None:
         rows = [self._provider_billing[provider] for provider in PROVIDER_BILLING_ORDER]
         if self.is_mounted:
-            try:
-                self.query_one("#home-billing-panel", Static).update(
-                    render_provider_billing(
-                        rows,
-                        storage_snapshot=self._storage_snapshot,
-                        compact=True,
-                    )
-                )
-            except Exception:
-                pass
-            try:
-                self.query_one("#home-billing-inline", Static).update(
-                    render_provider_billing_inline(
-                        rows,
-                        storage_snapshot=self._storage_snapshot,
-                    )
-                )
-            except Exception:
-                pass
+            self._update_static(
+                "#home-billing-panel",
+                lambda: render_provider_billing(rows, storage_snapshot=self._storage_snapshot, compact=True),
+            )
+            self._update_static(
+                "#home-billing-inline",
+                lambda: render_provider_billing_inline(rows, storage_snapshot=self._storage_snapshot),
+            )
         details = self.app.screen
         if isinstance(details, HomeDetailsScreen) and details._menu is self and details.is_mounted:
             details.update_billing()
 
-    def _apply_auth_to_billing(
-        self, provider: ComputeProvider, authenticated: bool
-    ) -> None:
+    def _apply_auth_to_billing(self, provider: ComputeProvider, authenticated: bool) -> None:
         """Fold a fresh auth verdict into that provider's billing row.
 
         Auth resolves separately from billing and usually first. A provider
@@ -1532,12 +1432,10 @@ class MainMenuScreen(CopyEnabledScreen):
         # Auth is resolved on the UI thread where the cached status lives; the
         # loaders take it as a fact so an unauthenticated provider names its
         # setup command instead of reaching the network to be refused.
-        modal_authenticated = (
-            None if self._modal_auth_status is None else self._modal_auth_status.authenticated
-        )
-        prime_authenticated = (
-            None if self._prime_auth_status is None else self._prime_auth_status.authenticated
-        )
+        modal_status = self._modal_auth_status
+        prime_status = self._prime_auth_status
+        modal_authenticated = None if modal_status is None else modal_status.authenticated
+        prime_authenticated = None if prime_status is None else prime_status.authenticated
         if self._readiness is not None:
             auth = {
                 row.provider: row.verified
@@ -1548,18 +1446,14 @@ class MainMenuScreen(CopyEnabledScreen):
             prime_authenticated = auth.get(ComputeProvider.PRIME)
         self.run_worker(
             lambda: self._run_load_provider_billing(
-                modal_authenticated=modal_authenticated,
-                prime_authenticated=prime_authenticated,
+                modal_authenticated=modal_authenticated, prime_authenticated=prime_authenticated
             ),
             name="main-menu-billing-worker",
             thread=True,
         )
 
     def _run_load_provider_billing(
-        self,
-        *,
-        modal_authenticated: bool | None,
-        prime_authenticated: bool | None,
+        self, *, modal_authenticated: bool | None, prime_authenticated: bool | None
     ) -> None:
         poster = getattr(self, "post_message", None)
         if poster is None:
@@ -1573,12 +1467,8 @@ class MainMenuScreen(CopyEnabledScreen):
                 poster(ProviderBillingFinished())
             return
         loaders = {
-            ComputeProvider.MODAL: lambda: load_modal_billing(
-                authenticated=modal_authenticated
-            ),
-            ComputeProvider.PRIME: lambda: load_prime_billing(
-                authenticated=prime_authenticated
-            ),
+            ComputeProvider.MODAL: lambda: load_modal_billing(authenticated=modal_authenticated),
+            ComputeProvider.PRIME: lambda: load_prime_billing(authenticated=prime_authenticated),
             ComputeProvider.VAST: load_vast_billing,
         }
         # One provider's slow API must not hold up the two that already
@@ -1639,17 +1529,14 @@ class MainMenuScreen(CopyEnabledScreen):
             summary.update(f"[$warning]⋯[/] {state} · [$warning]{names} unavailable[/]")
             return
         summary.set_class(False, "fleet-warning")
-        if not current and self._status_refresh_inflight:
-            summary.set_class(False, "fleet-active")
-            summary.update("[dim]◦ Checking fleet...[/dim]")
-            return
-        if not current and self._fleet_discovery is not None and not self._fleet_discovery.listings:
-            summary.set_class(False, "fleet-active")
-            summary.update("[dim]◦ Fleet status unknown · No provider listing available[/dim]")
-            return
         if not current:
             summary.set_class(False, "fleet-active")
-            summary.update("[dim]◦ No active endpoints · Deploy to start[/dim]")
+            if self._status_refresh_inflight:
+                summary.update("[dim]◦ Checking fleet...[/dim]")
+            elif self._fleet_discovery is not None and not self._fleet_discovery.listings:
+                summary.update("[dim]◦ Fleet status unknown · No provider listing available[/dim]")
+            else:
+                summary.update("[dim]◦ No active endpoints · Deploy to start[/dim]")
             return
         summary.set_class(True, "fleet-active")
         summary.update(f"[$primary]▸[/] {fleet_summary_line(current)}")
@@ -1748,29 +1635,18 @@ class HomeDetailsScreen(CopyEnabledScreen):
     def compose(self) -> ComposeResult:
         from ..widgets.fitted_footer import FittedFooter
 
-        fleet_card = Vertical(
-            Static("[dim]Loading fleet...[/dim]", id="home-details-fleet"),
-            classes="details-card",
-        )
-        fleet_card.border_title = "Fleet"
-        billing_card = Vertical(
-            Static("[dim]Loading billing...[/dim]", id="home-details-billing"),
-            classes="details-card",
-        )
-        billing_card.border_title = "Billing"
-        connections_card = Vertical(
-            Static("[dim]Loading connections...[/dim]", id="home-details-connections"),
-            classes="details-card",
-        )
-        connections_card.border_title = "Connections"
-
+        cards = (("fleet", "Fleet"), ("billing", "Billing"), ("connections", "Connections"))
         with VerticalScroll(id="home-details-scroll", classes="screen-scroll"):
             with Vertical(id="home-details-container"):
                 version = f"v{self._menu.version}" if self._menu.version else ""
                 yield Static(screen_title("Details", version), id="home-details-title")
-                yield fleet_card
-                yield billing_card
-                yield connections_card
+                for key, title in cards:
+                    card = Vertical(
+                        Static(f"[dim]Loading {key}...[/dim]", id=f"home-details-{key}"),
+                        classes="details-card",
+                    )
+                    card.border_title = title
+                    yield card
         yield FittedFooter()
 
     def on_mount(self) -> None:
@@ -1802,12 +1678,9 @@ class HomeDetailsScreen(CopyEnabledScreen):
         menu = self._menu
         self.query_one("#home-details-connections", Static).update(
             _render_auth_status_block(
-                username=menu.username,
-                modal_status=menu._modal_auth_status,
-                hf_status=menu._hf_auth_status,
-                prime_status=menu._prime_auth_status,
-                aai_status=menu._aai_auth_status,
-                readiness=menu._readiness,
+                username=menu.username, modal_status=menu._modal_auth_status,
+                hf_status=menu._hf_auth_status, prime_status=menu._prime_auth_status,
+                aai_status=menu._aai_auth_status, readiness=menu._readiness,
             )
         )
 
