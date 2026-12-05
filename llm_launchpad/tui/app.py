@@ -733,6 +733,7 @@ class TuiApp(App):
         self.push_screen(
             FastDeployScreen(
                 initial_model_id=last.model_id,
+                initial_model_name=last.display_name,
                 preferred_context=last.context_tokens,
                 preferred_placement=(last.provider, last.gpu_type, last.gpu_count),
             )

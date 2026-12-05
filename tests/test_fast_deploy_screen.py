@@ -492,7 +492,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                     [options.get_option_at_index(i).id for i in range(options.option_count)],
                     [model.id for model in models[:10]],
                 )
-                self.assertTrue(screen._show_top_models)
+                self.assertEqual(screen._model_view, "trending")
                 await pilot.press("down")
                 selected = screen._highlighted_model_id()
                 await pilot.resize_terminal(80, 24)
@@ -502,7 +502,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("enter")
                     open_model.assert_called_once_with(selected)
                 await pilot.press("v")
-                self.assertFalse(screen._show_top_models)
+                self.assertEqual(screen._model_view, "all")
                 self.assertEqual(screen._highlighted_model_id(), selected)
 
     async def test_top_view_excludes_unranked_and_respects_search(self) -> None:
@@ -520,6 +520,8 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 screen = app.screen
                 assert isinstance(screen, FastDeployScreen)
+                self.assertEqual([model.id for model in screen._visible_models()], ["unranked", "low", "high"])
+                await pilot.press("b")
                 self.assertEqual([model.id for model in screen._visible_models()], ["high", "low"])
                 search = screen.query_one("#fast-deploy-model-search", Input)
                 search.value = "unranked"
@@ -1529,10 +1531,9 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             id="fresh-model-q4-cheap",
             display_name="Fresh Streamed Model",
             repo_id="unsloth/Fresh-Streamed-Model-GGUF",
-            aa_model_id="aa-fresh-streamed",
-            aa_model_slug="fresh-streamed-model",
-            aa_intelligence_score=99.0,
-            aa_rank=1,
+            benchmark_model_id="aa-fresh-streamed",
+            benchmark_score=99.0,
+            benchmark_rank=1,
         )
         quick_deploy.activate_quick_deploy_catalog(
             QuickDeployCatalogInfo(source_label="Live", is_live=True, ready=True, refreshing=True),
@@ -1581,7 +1582,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             await screen.workers.wait_for_complete()
             await pilot.pause()
 
-            self.assertIn("aa-fresh-streamed", screen._model_by_id)
+            self.assertIn("fresh streamed model", screen._model_by_id)
             self.assertIs(screen._prices.get(first_model_id), first_price)
             status_after = str(screen.query_one("#fast-deploy-status", Static).render())
             self.assertNotIn("Refreshing model catalog…", status_after)
@@ -1612,12 +1613,6 @@ class FastDeployMainMenuTests(unittest.IsolatedAsyncioTestCase):
             lambda self: None,
         )
         self._catalog_refresh_patch.start()
-        self._aai_refresh_patch = patch.object(
-            MainMenuScreen,
-            "_refresh_aai_auth_status",
-            lambda self: None,
-        )
-        self._aai_refresh_patch.start()
         self._availability_patch = patch(
             "llm_launchpad.tui.screens.fast_deploy.load_compute_availability",
             return_value=aggregate_compute_availability(),
@@ -1628,7 +1623,6 @@ class FastDeployMainMenuTests(unittest.IsolatedAsyncioTestCase):
     def tearDown(self) -> None:
         self._prime_refresh_patch.stop()
         self._catalog_refresh_patch.stop()
-        self._aai_refresh_patch.stop()
         self._availability_patch.stop()
         quick_deploy._reset_quick_deploy_catalog_cache()
 

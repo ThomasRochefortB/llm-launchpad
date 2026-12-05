@@ -1,7 +1,7 @@
 """Guard: no test may touch the real ~/.llm_launchpad directory.
 
 These caches hold live product state -- OpenCode registrations, deployment
-connection summaries, Artificial Analysis credentials, Prime SSH key material,
+connection summaries, Prime SSH key material,
 and the Fast Deploy catalog. Reading one makes a test depend on the developer's
 machine; writing one edits the installed product. Both have happened, so this
 enumerates every SETTINGS_DIR-derived path and fails when one is not isolated.

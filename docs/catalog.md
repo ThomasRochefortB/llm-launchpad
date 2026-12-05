@@ -14,14 +14,14 @@ use live Prime Intellect offers through the same plan-to-deployment path.
 Prime CPU rows are excluded, and live GPU options are filtered per model using
 its estimated VRAM requirement plus safety headroom.
 
-## Artificial Analysis ranking
+## Trending and AA ranking
 
-When the TUI opens, it loads the cached Deploy catalog and builds a new one in the background when needed. With an
-Artificial Analysis API key configured (`ARTIFICIAL_ANALYSIS_API_KEY` or
-`llm-launchpad aai-auth login`), the opening view shows up to ten models ranked by the Artificial
-Analysis Intelligence Index. Each needs a priced placement for the model’s full
-context at a verified quantization of at least four bits. Discovery keeps models
-across all sizes. **v** opens the wider catalog, including unranked models.
+Fast Deploy opens with trending GGUF models from Hugging Face. Press **b** to
+see up to ten deployable models by [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/leaderboards/models),
+with scores supplied by [OpenRouter’s model listing](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties).
+OpenRouter supplies scores for some of the open models it lists. Fast Deploy
+checks the matching Hugging Face weights before offering a recipe. Press **v**
+to browse all catalog models, including models without a score.
 
 Press **/** to search names and repositories across the catalog. Spaces,
 hyphens, and punctuation are optional. Unavailable and unchecked matches show
@@ -54,19 +54,11 @@ by this discovery path.
 
 ## Caching and fallbacks
 
-Artificial Analysis responses are cached for 24 hours under
-`~/.llm_launchpad/artificial_analysis_models.json`; the API key resolves from
-`ARTIFICIAL_ANALYSIS_API_KEY` first, then from an owner-only file written by
-`llm-launchpad aai-auth login` under `~/.llm_launchpad/`. A one-way key
-fingerprint lets the TUI reuse a recent successful validation safely. The
-authentication footer shows the AAI status and account tier alongside Modal,
-Prime Intellect, and Hugging Face. The TUI reuses a complete ranked catalog for six hours. Stale, partial, or
-fallback catalogs appear immediately while discovery retries in the background.
-Opening Deploy still fetches provider availability and prices independently. Free AAI keys are supported, with model
-size inferred when the free response omits parameter counts. Without a key or
-cached AAI response, startup falls back to Hugging Face trending GGUF models.
-If that also fails the Deploy screen shows a clear unavailable state that
-points to Custom deploy.
+Launchpad reuses a complete catalog for six hours. It shows the cached catalog
+while a stale or partial snapshot refreshes in the background. Press **r** in
+Fast Deploy to refresh the catalog and provider availability. OpenRouter scores
+are optional, so Trending remains available when the score feed is unreachable.
+Catalog discovery and ranking use public requests and require no API keys.
 
 ## llama.cpp runtime support
 

@@ -29,7 +29,6 @@ class MainMenuAuthBlockLayoutTests(unittest.IsolatedAsyncioTestCase):
             patch.object(MainMenuScreen, "_refresh_modal_auth_status", lambda self: None),
             patch.object(MainMenuScreen, "_refresh_prime_auth_status", lambda self: None),
             patch.object(MainMenuScreen, "_refresh_hf_auth_status", lambda self: None),
-            patch.object(MainMenuScreen, "_refresh_aai_auth_status", lambda self: None),
             patch.object(MainMenuScreen, "_refresh_panels", lambda self: None),
             patch.object(MainMenuScreen, "_refresh_quick_deploy_catalog", lambda self: None),
             patch.object(MainMenuScreen, "_refresh_storage_estimate", lambda self: None),

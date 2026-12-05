@@ -8,9 +8,6 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 ## Commands
 
 - [`llm-launchpad`](#llm-launchpad)
-- [`llm-launchpad aai-auth clear`](#llm-launchpad-aai-auth-clear)
-- [`llm-launchpad aai-auth login`](#llm-launchpad-aai-auth-login)
-- [`llm-launchpad aai-auth status`](#llm-launchpad-aai-auth-status)
 - [`llm-launchpad benchmark`](#llm-launchpad-benchmark)
 - [`llm-launchpad deploy`](#llm-launchpad-deploy)
 - [`llm-launchpad doctor`](#llm-launchpad-doctor)
@@ -66,62 +63,10 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ stop               Stop a deployed backend app. Storage consequences differ by provider.         │
 │ switch             Switch model and optionally redeploy.                                         │
 │ opencode           OpenCode integration commands.                                                │
-│ aai-auth           Manage the stored Artificial Analysis API key.                                │
 │ vast-auth          Manage Vast.ai credentials for offer discovery.                               │
 │ vast               Manage local SSH connections to Vast rentals.                                 │
 │ prime-disks        Inspect and remove persistent Prime cache disks.                              │
 │ jobs               Inspect and control background deployment jobs.                               │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-```
-
-## `llm-launchpad aai-auth clear`
-
-```text
-
- Usage: llm-launchpad aai-auth clear [OPTIONS]
-
- Remove the stored Artificial Analysis API key.
-
-╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-```
-
-## `llm-launchpad aai-auth login`
-
-```text
-
- Usage: llm-launchpad aai-auth login [OPTIONS] [api_key]
-
- Store an Artificial Analysis API key for llm-launchpad.
-
-╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
-│   api_key      <str>  Artificial Analysis API key (prompts when omitted)                         │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --no-verify          Store the key without validating it                                         │
-│ --help               Show this message and exit.                                                 │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-```
-
-Saved keys use a supported OS credential store; plaintext and null keyring
-backends are rejected. If the store is unavailable or locked, login fails with a
-clear message. `ARTIFICIAL_ANALYSIS_API_KEY` remains available for headless use.
-Legacy JSON credentials migrate when the secure store is available and are deleted
-only after the saved key is read back successfully. Failed migration retains the
-legacy file without using its key. Authentication is revalidated after an app
-restart; disk caches do not authenticate credentials.
-
-## `llm-launchpad aai-auth status`
-
-```text
-
- Usage: llm-launchpad aai-auth status [OPTIONS]
-
- Show the Artificial Analysis API key source and auth status.
-
-╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 

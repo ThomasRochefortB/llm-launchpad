@@ -72,8 +72,6 @@ from .vast import vast_app, vast_auth_app, print_vast_offers
 app = typer.Typer(help="llm-launchpad CLI - configure and deploy LLM backends on Modal.", invoke_without_command=True)
 opencode_app = typer.Typer(help="OpenCode integration commands.")
 app.add_typer(opencode_app, name="opencode")
-aai_auth_app = typer.Typer(help="Manage the stored Artificial Analysis API key.")
-app.add_typer(aai_auth_app, name="aai-auth")
 app.add_typer(vast_auth_app, name="vast-auth")
 app.add_typer(vast_app, name="vast")
 app.add_typer(prime_disks_app, name="prime-disks")
@@ -1621,89 +1619,6 @@ def opencode_sync(
         dry_run=dry_run,
         fail_on_error=True,
     )
-
-
-@aai_auth_app.command("login")
-def aai_auth_login(
-    api_key: str | None = typer.Argument(None, help="Artificial Analysis API key (prompts when omitted)"),
-    no_verify: Annotated[bool, typer.Option("--no-verify", help="Store the key without validating it")] = False,
-) -> None:
-    """Store an Artificial Analysis API key for llm-launchpad."""
-    from ..core.artificial_analysis_auth import save_artificial_analysis_api_key
-    from ..core.artificial_analysis import get_artificial_analysis_auth_status
-
-    key = (api_key or "").strip()
-    if not key and sys.stdin.isatty():
-        key = typer.prompt("Artificial Analysis API key", hide_input=True).strip()
-    if not key:
-        typer.echo("Error: an Artificial Analysis API key is required.", err=True)
-        raise typer.Exit(code=1)
-
-    if not no_verify:
-        status = get_artificial_analysis_auth_status(api_key=key)
-        if not status.authenticated:
-            typer.echo(f"Error: {status.error or 'Artificial Analysis auth check failed'}", err=True)
-            raise typer.Exit(code=1)
-    try:
-        save_artificial_analysis_api_key(key)
-    except RuntimeError as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-    if no_verify:
-        typer.echo("Artificial Analysis API key stored in the OS credential store without verification.")
-        return
-    tier_suffix = f" ({status.tier} tier)" if status.tier else ""
-    typer.echo(f"Artificial Analysis API key stored in the OS credential store. Authenticated{tier_suffix}.")
-
-
-@aai_auth_app.command("status")
-def aai_auth_status() -> None:
-    """Show the Artificial Analysis API key source and auth status."""
-    from ..core.artificial_analysis_auth import (
-        AAI_API_KEY_ENV,
-        load_saved_artificial_analysis_api_key,
-    )
-    from ..core.artificial_analysis import get_artificial_analysis_auth_status
-
-    env_key = os.getenv(AAI_API_KEY_ENV, "").strip()
-    stored_key = load_saved_artificial_analysis_api_key()
-    if env_key:
-        source = "environment"
-    elif stored_key:
-        source = "stored"
-    else:
-        typer.echo(
-            "No Artificial Analysis API key configured. "
-            "Run `llm-launchpad aai-auth login` to store one.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-    status = get_artificial_analysis_auth_status()
-    if not status.authenticated:
-        typer.echo(
-            f"Artificial Analysis auth check failed for the {source} key: "
-            f"{status.error or 'unknown error'}",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-    tier_suffix = f" ({status.tier} tier)" if status.tier else ""
-    typer.echo(f"AAI API key source: {source}. Authenticated{tier_suffix}.")
-
-
-@aai_auth_app.command("clear")
-def aai_auth_clear() -> None:
-    """Remove the stored Artificial Analysis API key."""
-    from ..core.artificial_analysis_auth import clear_artificial_analysis_api_key
-
-    try:
-        removed = clear_artificial_analysis_api_key()
-    except RuntimeError as exc:
-        typer.echo(f"Error: {exc}", err=True)
-        raise typer.Exit(code=1) from None
-    if not removed:
-        typer.echo("No stored Artificial Analysis API key to remove.", err=True)
-        raise typer.Exit(code=1)
-    typer.echo("Stored Artificial Analysis API key removed.")
 
 
 def main() -> None:
