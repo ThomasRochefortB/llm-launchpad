@@ -101,9 +101,7 @@ def _render_decision_facts(profile: QuickDeployProfile, plan: InferencePlan) -> 
     compute_parts = [f"[bold]{escape(plan.quote.provider.display_name)}[/bold]"]
     if plan.quote.region:
         compute_parts.append(escape(plan.quote.region))
-    compute_parts.append(
-        f"{escape(display_gpu_type(plan.quote.gpu_type))} x{plan.quote.gpu_count}"
-    )
+    compute_parts.append(f"{escape(display_gpu_type(plan.quote.gpu_type))} x{plan.quote.gpu_count}")
     compute_parts.append(f"{escape(_short_context_label(profile.max_context_tokens))} ctx")
 
     cost_parts = [
@@ -164,11 +162,7 @@ def _render_profile_details(profile: QuickDeployProfile, plan: InferencePlan) ->
         if profile.profile_label and profile.profile_label != profile.resource_tier_label:
             tier_detail = f"{tier_detail} {profile.profile_label}"
         lines.append(_summary_row("Tier", escape(tier_detail)))
-    lines.extend(
-        [
-            _summary_row("Backend", escape(plan.recipe.backend.display_name)),
-        ]
-    )
+    lines.append(_summary_row("Backend", escape(plan.recipe.backend.display_name)))
     if plan.quote.region:
         lines.append(_summary_row("Region", escape(plan.quote.region)))
     reference = (plan.quote.provider_reference or "").strip()
@@ -191,9 +185,7 @@ def _render_profile_details(profile: QuickDeployProfile, plan: InferencePlan) ->
             lines.append(_summary_row("VRAM", f"{required_memory:.0f} {unit} required"))
     requirements = plan.recipe.serving_requirements
     if requirements is not None:
-        lines.append(
-            _summary_row("Optimize", escape(requirements.objective.display_name))
-        )
+        lines.append(_summary_row("Optimize", escape(requirements.objective.display_name)))
     if plan.assessment is not None:
         single = max(
             (
@@ -257,9 +249,7 @@ def _show_placement_reference(reference: str, gpu_type: str) -> bool:
 
 
 def _billing_label(value: BillingModel) -> str:
-    if value == BillingModel.SCALE_TO_ZERO:
-        return "Scale to zero"
-    return "Dedicated"
+    return "Scale to zero" if value == BillingModel.SCALE_TO_ZERO else "Dedicated"
 
 
 def _availability_label(plan: InferencePlan) -> str:
@@ -424,18 +414,9 @@ class QuickDeployScreen(CopyEnabledScreen):
                 self.profile = get_quick_deploy_profile(profile_id)
                 self.plan = get_quick_deploy_plan(self.profile.id)
         alternatives = alternative_plans or (self.plan,)
-        matching = tuple(
-            plan
-            for plan in alternatives
-            if plan.recipe.id == self.plan.recipe.id
-        )
-        self._alternative_plans = _dedupe_fulfillment_options(
-            matching or (self.plan,), self.plan
-        )
-        self._plan_by_id = {
-            plan.quote.id: plan
-            for plan in self._alternative_plans
-        }
+        matching = tuple(plan for plan in alternatives if plan.recipe.id == self.plan.recipe.id)
+        self._alternative_plans = _dedupe_fulfillment_options(matching or (self.plan,), self.plan)
+        self._plan_by_id = {plan.quote.id: plan for plan in self._alternative_plans}
         requirements = self.plan.recipe.serving_requirements
         self._objective = (
             requirements.objective
@@ -479,10 +460,7 @@ class QuickDeployScreen(CopyEnabledScreen):
                     yield Static("Runs on", classes="form-label quick-advanced")
                     yield Select(
                         options=[
-                            (
-                                _fulfillment_option(plan, recommended=index == 0),
-                                plan.quote.id,
-                            )
+                            (_fulfillment_option(plan, recommended=index == 0), plan.quote.id)
                             for index, plan in enumerate(self._alternative_plans)
                         ],
                         value=self.plan.quote.id,
@@ -620,9 +598,7 @@ class QuickDeployScreen(CopyEnabledScreen):
             return
         deploy_prefix = "▸ " if deploy_btn.has_focus else ""
         toggle_prefix = "▸ " if toggle_btn.has_focus else ""
-        toggle_text = (
-            "More options..." if self._options_collapsed() else "Fewer options"
-        )
+        toggle_text = "More options..." if self._options_collapsed() else "Fewer options"
         deploy_btn.label = f"{deploy_prefix}Deploy"
         toggle_btn.label = f"{toggle_prefix}{toggle_text}"
 
@@ -665,13 +641,8 @@ class QuickDeployScreen(CopyEnabledScreen):
                 retune_quick_deploy_plan(self.profile, plan, objective)
                 for plan in self._alternative_plans
             )
-            self._plan_by_id = {
-                plan.quote.id: plan for plan in self._alternative_plans
-            }
-            self.plan = self._plan_by_id.get(
-                selected_quote_id,
-                self._alternative_plans[0],
-            )
+            self._plan_by_id = {plan.quote.id: plan for plan in self._alternative_plans}
+            self.plan = self._plan_by_id.get(selected_quote_id, self._alternative_plans[0])
             self._refresh_plan_widgets()
             try:
                 fulfillment = self.query_one("#quick-fulfillment", Select)
@@ -680,10 +651,7 @@ class QuickDeployScreen(CopyEnabledScreen):
             if fulfillment is not None:
                 fulfillment.set_options(
                     [
-                        (
-                            _fulfillment_option(plan, recommended=index == 0),
-                            plan.quote.id,
-                        )
+                        (_fulfillment_option(plan, recommended=index == 0), plan.quote.id)
                         for index, plan in enumerate(self._alternative_plans)
                     ]
                 )
@@ -716,9 +684,7 @@ class QuickDeployScreen(CopyEnabledScreen):
         self.query_one("#quick-deploy-form").set_class(self._options_collapsed(), "-bare")
 
     def _options_collapsed(self) -> bool:
-        return all(
-            widget.has_class("hidden") for widget in self.query(".quick-advanced")
-        )
+        return all(widget.has_class("hidden") for widget in self.query(".quick-advanced"))
 
     def _sync_prime_option_visibility(self) -> None:
         advanced_visible = any(
@@ -734,9 +700,7 @@ class QuickDeployScreen(CopyEnabledScreen):
             )
 
     def _deploy_key_hint(self) -> str:
-        return deploy_key_hint(
-            narrow=self.viewport_profile.compact,
-        )
+        return deploy_key_hint(narrow=self.viewport_profile.compact)
 
     def refresh_keyboard_hints(self) -> None:
         """Re-render the keyboard hint for the current viewport."""
