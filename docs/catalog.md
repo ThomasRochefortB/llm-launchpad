@@ -14,14 +14,16 @@ use live Prime Intellect offers through the same plan-to-deployment path.
 Prime CPU rows are excluded, and live GPU options are filtered per model using
 its estimated VRAM requirement plus safety headroom.
 
-## Trending and AA ranking
+## AA ranking and Trending
 
-Fast Deploy opens with trending GGUF models from Hugging Face. Press **b** to
-see up to ten deployable models by [Artificial Analysis Intelligence Index](https://artificialanalysis.ai/leaderboards/models),
-with scores supplied by [OpenRouter’s model listing](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties).
+Fast Deploy opens with up to ten deployable models ranked by the
+[Artificial Analysis Intelligence Index](https://artificialanalysis.ai/leaderboards/models),
+with scores supplied by [OpenRouter’s public model listing](https://openrouter.ai/docs/api/api-reference/models/list-all-models-and-their-properties).
 OpenRouter supplies scores for some of the open models it lists. Fast Deploy
-checks the matching Hugging Face weights before offering a recipe. Press **v**
-to browse all catalog models, including models without a score.
+checks the matching Hugging Face weights before offering a recipe. When no
+scores are available, the default view shows trending GGUF models from Hugging Face.
+Press **b** to switch between AA ranking and Trending, or **v** to browse
+all catalog models, including models without a score.
 
 Press **/** to search names and repositories across the catalog. Spaces,
 hyphens, and punctuation are optional. Unavailable and unchecked matches show

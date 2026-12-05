@@ -72,9 +72,10 @@ detaches without interrupting them. Reopen logs and results from Operations
 deployment's resource after the current provider call returns. Failed cleanup
 stays visible for recovery on the next launch.
 
-Deploy is model-first. Fast Deploy opens on trending Hugging Face GGUF models.
-Press **b** for the Artificial Analysis Intelligence Index ranking, which uses
-OpenRouter’s model listing without an API key. See the [deploy catalog guide](docs/catalog.md).
+Fast Deploy opens with up to ten deployable models ranked by the Artificial
+Analysis Intelligence Index. Scores come from OpenRouter’s public model list
+without an API key. Press **b** to switch to Hugging Face Trending, which is
+also the fallback when scores are unavailable. See the [deploy catalog guide](docs/catalog.md).
 
 ## Headless CLI examples
 

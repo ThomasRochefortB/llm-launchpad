@@ -480,7 +480,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
         app = _StyledApp()
         with patch(
             "llm_launchpad.tui.screens.fast_deploy.list_quick_deploy_models",
-            return_value=(*models, unranked),
+            return_value=(unranked, *reversed(models)),
         ):
             async with app.run_test(size=(140, 42)) as pilot:
                 app.push_screen(FastDeployScreen())
@@ -492,7 +492,8 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                     [options.get_option_at_index(i).id for i in range(options.option_count)],
                     [model.id for model in models[:10]],
                 )
-                self.assertEqual(screen._model_view, "trending")
+                status = screen.query_one("#fast-deploy-status", Static)
+                self.assertIn("Top 10 by AA score", str(status.content))
                 await pilot.press("down")
                 selected = screen._highlighted_model_id()
                 await pilot.resize_terminal(80, 24)
@@ -502,13 +503,24 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                     await pilot.press("enter")
                     open_model.assert_called_once_with(selected)
                 await pilot.press("v")
-                self.assertEqual(screen._model_view, "all")
+                self.assertIn("All catalog models", str(status.content))
+                self.assertEqual(options.option_count, len(models) + 1)
+                self.assertEqual(screen._highlighted_model_id(), selected)
+                await pilot.press("v")
+                self.assertIn("Top 10 by AA score", str(status.content))
                 self.assertEqual(screen._highlighted_model_id(), selected)
 
     async def test_top_view_excludes_unranked_and_respects_search(self) -> None:
         models = tuple(
-            replace(_model((_profile(name, required_vram_gb=8.0),)), quality_score=score)
-            for name, score in (("unranked", None), ("low", 2.0), ("high", 90.0))
+            replace(
+                _model((replace(_profile(name, required_vram_gb=8.0), source_label=source),)),
+                quality_score=score,
+            )
+            for name, score, source in (
+                ("unranked", None, "Hugging Face trending"),
+                ("low", 2.0, "Hugging Face trending"),
+                ("high", 90.0, "OpenRouter benchmarks"),
+            )
         )
         app = _StyledApp()
         with patch(
@@ -520,7 +532,10 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 screen = app.screen
                 assert isinstance(screen, FastDeployScreen)
-                self.assertEqual([model.id for model in screen._visible_models()], ["unranked", "low", "high"])
+                self.assertEqual([model.id for model in screen._visible_models()], ["high", "low"])
+                await pilot.press("b")
+                self.assertEqual([model.id for model in screen._visible_models()], ["unranked", "low"])
+                self.assertIn("Trending", str(screen.query_one("#fast-deploy-status", Static).content))
                 await pilot.press("b")
                 self.assertEqual([model.id for model in screen._visible_models()], ["high", "low"])
                 search = screen.query_one("#fast-deploy-model-search", Input)
@@ -530,6 +545,31 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 search.value = "low"
                 await pilot.pause()
                 self.assertEqual([model.id for model in screen._visible_models()], ["low"])
+
+    async def test_trending_fallback_switches_to_aa_ranking_when_scores_arrive(self) -> None:
+        trending = replace(
+            _model((replace(_profile("trending", required_vram_gb=8.0), source_label="Hugging Face trending"),)),
+            quality_score=None,
+        )
+        ranked = _model((_profile("ranked", required_vram_gb=8.0),))
+        app = _StyledApp()
+        with patch(
+            "llm_launchpad.tui.screens.fast_deploy.list_quick_deploy_models",
+            return_value=(trending,),
+        ) as list_models:
+            async with app.run_test(size=(140, 42)) as pilot:
+                screen = FastDeployScreen()
+                await app.push_screen(screen)
+                await pilot.pause()
+                status = screen.query_one("#fast-deploy-status", Static)
+                self.assertEqual(screen._visible_models(), (trending,))
+                self.assertIn("Trending", str(status.content))
+
+                list_models.return_value = (trending, ranked)
+                screen.refresh_quick_deploy_catalog()
+                await pilot.pause()
+                self.assertEqual(screen._visible_models(), (ranked,))
+                self.assertIn("Top 10 by AA score", str(status.content))
 
     async def test_search_removes_empty_sections_and_keeps_typing_focus(self) -> None:
         models = tuple(
