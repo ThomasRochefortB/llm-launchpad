@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import time
 from typing import Any
@@ -13,6 +12,7 @@ from ..protocol.models import DeploymentConfig, EndpointInfo
 from .vision import vision_from_dict, vision_to_dict
 from .config import SETTINGS_DIR
 from .coerce import positive_int
+from .json_store import load_json_entries, write_json_atomic
 from .opencode import build_openai_connection_payload
 from .tool_call_probe import TOOL_CALLING_FAILED, TOOL_CALLING_PASSED
 from .llamacpp_planner import runtime_attestation_from_dict, runtime_attestation_to_dict
@@ -48,39 +48,11 @@ def _storage_path(path: Path | None) -> Path:
 
 def load_connection_entries(path: Path | None = None) -> dict[str, dict[str, Any]]:
     """Load valid connection entries, returning an empty mapping on corruption."""
-    path = _connections_path(path)
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return {}
-    entries = payload.get("entries") if isinstance(payload, dict) else None
-    if not isinstance(entries, dict):
-        return {}
-    return {
-        str(key): value
-        for key, value in entries.items()
-        if str(key).strip() and isinstance(value, dict)
-    }
+    return load_json_entries(_connections_path(path))
 
 
 def _write(entries: dict[str, dict[str, Any]], path: Path) -> None:
-    import tempfile
-
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, raw_tmp = tempfile.mkstemp(prefix=".connections-", suffix=".tmp", dir=path.parent)
-    tmp_path: Path | None = Path(raw_tmp)
-    try:
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"entries": entries}, indent=2))
-        tmp_path.replace(path)
-        tmp_path = None
-    finally:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
+    write_json_atomic(path, {"entries": entries}, indent=2)
 
 
 def save_connection(
@@ -140,14 +112,7 @@ def merge_connections(
     persist_backfill: bool = True,
 ) -> list[EndpointInfo]:
     """Hydrate provider rows with locally persisted endpoint metadata."""
-    path, storage_path = _connections_path(path), _storage_path(storage_path)
-    entries = load_connection_entries(path)
-    _backfill_legacy_reasoning(
-        entries,
-        path=path,
-        storage_path=storage_path,
-        persist=persist_backfill,
-    )
+    entries = _load_connections_with_backfill(path, storage_path, persist_backfill)
     for row in rows:
         cached = entries.get((row.name or "").strip())
         if not cached:
@@ -163,53 +128,12 @@ def merge_connections(
         url_conflict = bool(row_url and cached_url and row_url != cached_url)
         if resource_conflict or url_conflict:
             continue
-        row.vision = row.vision or vision_from_dict(cached.get("vision"))
-        provider_raw = str(cached.get("provider") or "")
-        cached_provider = (
-            ComputeProvider(provider_raw)
-            if provider_raw in {item.value for item in ComputeProvider}
-            else None
-        )
+        cached_provider = _cached_provider(cached)
         # A missing Vast URL means its local SSH tunnel is disconnected. A
         # cached listener address cannot establish that the tunnel is alive.
         if row.provider != ComputeProvider.VAST and cached_provider != ComputeProvider.VAST:
             row.web_url = row.web_url or cached_url
-        row.served_model_name = row.served_model_name or str(cached.get("model_id") or "") or None
-        row.display_name = row.display_name or str(cached.get("display_name") or "") or None
-        row.model_name = row.model_name or str(cached.get("model_name") or "") or None
-        row.repo_id = row.repo_id or str(cached.get("repo_id") or "") or None
-        row.quant = row.quant or str(cached.get("quant") or "") or None
-        row.endpoint_api_key = row.endpoint_api_key or str(cached.get("api_key") or "") or None
-        row.app_id = row.app_id or str(cached.get("resource_id") or "")
-        row.instance_name = row.instance_name or str(cached.get("instance_name") or "") or None
-        row.max_context_tokens = row.max_context_tokens or positive_int(
-            cached.get("max_context_tokens")
-        )
-        row.max_output_tokens = row.max_output_tokens or positive_int(
-            cached.get("max_output_tokens")
-        )
-        row.reasoning = row.reasoning or reasoning_capabilities_from_dict(
-            cached.get("reasoning")
-        )
-        row.runtime_attestation = row.runtime_attestation or runtime_attestation_from_dict(
-            cached.get("runtime_attestation")
-        )
-        row.tool_calling = row.tool_calling or _tool_calling(cached)
-        if row.hourly_cost_usd is None:
-            try:
-                from .coerce import optional_float as _optional_float
-
-                cached_rate = _optional_float(cached.get("price_per_hour_usd"))
-            except Exception:
-                cached_rate = None
-            if cached_rate is not None and cached_rate >= 0:
-                row.hourly_cost_usd = cached_rate
-        provider = str(cached.get("provider") or "")
-        if provider in {item.value for item in ComputeProvider}:
-            row.provider = ComputeProvider(provider)
-        backend = str(cached.get("backend") or "")
-        if backend in {item.value for item in BackendType}:
-            row.backend = BackendType(backend)
+        _hydrate_connection(row, cached, cached_provider)
     return rows
 
 
@@ -220,55 +144,59 @@ def rows_from_connection_cache(
     persist_backfill: bool = True,
 ) -> list[EndpointInfo]:
     """Build endpoint rows from locally persisted connection metadata."""
-    path, storage_path = _connections_path(path), _storage_path(storage_path)
-    entries = load_connection_entries(path)
-    _backfill_legacy_reasoning(
-        entries,
-        path=path,
-        storage_path=storage_path,
-        persist=persist_backfill,
-    )
+    entries = _load_connections_with_backfill(path, storage_path, persist_backfill)
     rows: list[EndpointInfo] = []
     for app_name, entry in entries.items():
         base_url = _endpoint_root(str(entry.get("base_url") or ""))
         if not base_url:
             continue
-        provider_value = str(entry.get("provider") or "")
-        backend_value = str(entry.get("backend") or "")
-        rows.append(
-            EndpointInfo(
-                name=app_name,
-                app_id=str(entry.get("resource_id") or ""),
-                backend=(
-                    BackendType(backend_value)
-                    if backend_value in {item.value for item in BackendType}
-                    else None
-                ),
-                instance_name=str(entry.get("instance_name") or "") or None,
-                web_url=base_url,
-                served_model_name=str(entry.get("model_id") or "") or None,
-                display_name=str(entry.get("display_name") or "") or None,
-                model_name=str(entry.get("model_name") or "") or None,
-                repo_id=str(entry.get("repo_id") or "") or None,
-                quant=str(entry.get("quant") or "") or None,
-                provider=(
-                    ComputeProvider(provider_value)
-                    if provider_value in {item.value for item in ComputeProvider}
-                    else ComputeProvider.MODAL
-                ),
-                endpoint_api_key=str(entry.get("api_key") or "") or None,
-                max_context_tokens=positive_int(entry.get("max_context_tokens")),
-                max_output_tokens=positive_int(entry.get("max_output_tokens")),
-                reasoning=reasoning_capabilities_from_dict(entry.get("reasoning")),
-                vision=vision_from_dict(entry.get("vision")),
-                runtime_attestation=runtime_attestation_from_dict(
-                    entry.get("runtime_attestation")
-                ),
-                tool_calling=_tool_calling(entry),
-                hourly_cost_usd=_cached_price(entry),
-            )
-        )
+        row = EndpointInfo(name=app_name, web_url=base_url)
+        _hydrate_connection(row, entry, _cached_provider(entry))
+        rows.append(row)
     return rows
+
+
+def _load_connections_with_backfill(
+    path: Path | None, storage_path: Path | None, persist: bool,
+) -> dict[str, dict[str, Any]]:
+    path = _connections_path(path)
+    entries = load_connection_entries(path)
+    _backfill_legacy_reasoning(entries, path=path, storage_path=_storage_path(storage_path), persist=persist)
+    return entries
+
+
+def _cached_provider(entry: dict[str, Any]) -> ComputeProvider | None:
+    try:
+        return ComputeProvider(str(entry.get("provider") or ""))
+    except ValueError:
+        return None
+
+
+def _hydrate_connection(
+    row: EndpointInfo, entry: dict[str, Any], provider: ComputeProvider | None,
+) -> None:
+    row.vision = row.vision or vision_from_dict(entry.get("vision"))
+    row.served_model_name = row.served_model_name or str(entry.get("model_id") or "") or None
+    row.display_name = row.display_name or str(entry.get("display_name") or "") or None
+    row.model_name = row.model_name or str(entry.get("model_name") or "") or None
+    row.repo_id = row.repo_id or str(entry.get("repo_id") or "") or None
+    row.quant = row.quant or str(entry.get("quant") or "") or None
+    row.endpoint_api_key = row.endpoint_api_key or str(entry.get("api_key") or "") or None
+    row.app_id = row.app_id or str(entry.get("resource_id") or "")
+    row.instance_name = row.instance_name or str(entry.get("instance_name") or "") or None
+    row.max_context_tokens = row.max_context_tokens or positive_int(entry.get("max_context_tokens"))
+    row.max_output_tokens = row.max_output_tokens or positive_int(entry.get("max_output_tokens"))
+    row.reasoning = row.reasoning or reasoning_capabilities_from_dict(entry.get("reasoning"))
+    row.runtime_attestation = row.runtime_attestation or runtime_attestation_from_dict(entry.get("runtime_attestation"))
+    row.tool_calling = row.tool_calling or _tool_calling(entry)
+    if row.hourly_cost_usd is None:
+        row.hourly_cost_usd = _cached_price(entry)
+    if provider is not None:
+        row.provider = provider
+    try:
+        row.backend = BackendType(str(entry.get("backend") or ""))
+    except ValueError:
+        pass
 
 
 def _tool_calling(entry: dict[str, Any]) -> str | None:

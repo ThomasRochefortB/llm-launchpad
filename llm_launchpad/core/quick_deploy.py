@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 import hashlib
 import shlex
 from threading import Lock
 from collections.abc import Sequence
+from typing import Any
 
 from ..protocol.enums import (
     BackendType,
@@ -27,6 +28,7 @@ from ..protocol.models import (
     ModalProviderOptions,
     PrimeProviderOptions,
     MemoryEstimate,
+    ResolvedDeploymentPlan,
     RuntimeTuning,
     ServingRequirements,
     SpeculativeDecodingConfig,
@@ -666,6 +668,17 @@ def intent_from_legacy_flags(
     raise ValueError("Deployment requires serve, smoke, or preload intent.")
 
 
+_DeploymentInputs = (
+    DeploymentConfig | DeploymentRequest | LlamacppRequestOptions | VllmRequestOptions | ResolvedDeploymentPlan
+)
+
+
+def _shared_inputs(source: _DeploymentInputs, target: type[_DeploymentInputs]) -> dict[str, Any]:
+    """Copy declared fields shared by the request, its options, and legacy config."""
+    target_names = {field.name for field in fields(target)}
+    return {field.name: getattr(source, field.name) for field in fields(source) if field.name in target_names}
+
+
 def request_from_config(config: DeploymentConfig) -> DeploymentRequest:
     """Convert a legacy config to an immutable request without resolving it.
 
@@ -674,63 +687,14 @@ def request_from_config(config: DeploymentConfig) -> DeploymentRequest:
     ``preflight_request`` recomputes what it means.
     """
     return DeploymentRequest(
-        backend=config.backend,
-        provider=config.provider,
+        **_shared_inputs(config, DeploymentRequest),
         intent=intent_from_legacy_flags(
             do_deploy=config.do_deploy,
             run_smoke=config.run_smoke,
             preload=config.preload,
         ),
-        do_warmup=config.do_warmup,
-        show_debug_logs=config.show_debug_logs,
-        vision_mode=config.vision_mode,
-        projector_repo=config.projector_repo,
-        projector_revision=config.projector_revision,
-        projector_file=config.projector_file,
-        image_limit=config.image_limit,
-        mm_processor_kwargs=config.mm_processor_kwargs,
-        llamacpp=LlamacppRequestOptions(
-            preset=config.preset,
-            repo_id=config.repo_id,
-            quant=config.quant,
-            revision=config.revision,
-            preload=config.preload,
-            server_args=config.server_args,
-            host=config.host,
-            port=config.port,
-            n_gpu_layers=config.n_gpu_layers,
-            llamacpp_image_no_cache=config.llamacpp_image_no_cache,
-            gguf_architecture=config.gguf_architecture,
-            llamacpp_runtime_id=config.llamacpp_runtime_id,
-            speculative_decoding=config.speculative_decoding,
-            allow_speculative_decoding=config.allow_speculative_decoding,
-            dspark=config.dspark,
-            dspark_repo=config.dspark_repo,
-            dspark_file=config.dspark_file,
-            gguf_artifact=config.gguf_artifact,
-        ),
-        vllm=VllmRequestOptions(
-            model_name=config.model_name,
-            model_revision=config.model_revision,
-            served_model_name=config.served_model_name,
-            fast_boot=config.fast_boot,
-            n_gpu=config.n_gpu,
-            trust_remote_code=config.trust_remote_code,
-            reasoning_parser=config.reasoning_parser,
-            tool_call_parser=config.tool_call_parser,
-            default_chat_template_kwargs=config.default_chat_template_kwargs,
-        ),
-        gpu_type=config.gpu_type,
-        gpu_count=config.gpu_count,
-        required_vram_gb=config.required_vram_gb,
-        serving_requirements=config.serving_requirements,
-        max_context_tokens=config.max_context_tokens,
-        max_output_tokens=config.max_output_tokens,
-        instance_name=config.instance_name,
-        app_name=config.app_name,
-        function_slug=config.function_slug,
-        provider_options=config.provider_options,
-        price_per_hour_usd=config.price_per_hour_usd,
+        llamacpp=LlamacppRequestOptions(**_shared_inputs(config, LlamacppRequestOptions)),
+        vllm=VllmRequestOptions(**_shared_inputs(config, VllmRequestOptions)),
     )
 
 
@@ -744,60 +708,18 @@ def config_from_request(
     Compatibility bridge while provider adapters consume ``DeploymentConfig``.
     Resolution results attach through ``resolve_deployment_request`` instead.
     """
-    config = DeploymentConfig(backend=request.backend, provider=request.provider)
-    config.vision_mode = request.vision_mode
-    config.projector_repo = request.projector_repo
-    config.projector_revision = request.projector_revision
-    config.projector_file = request.projector_file
-    config.image_limit = request.image_limit
-    config.mm_processor_kwargs = request.mm_processor_kwargs
-    llamacpp = request.llamacpp
-    config.preset = llamacpp.preset
-    config.repo_id = llamacpp.repo_id
-    config.quant = llamacpp.quant
-    config.revision = llamacpp.gguf_artifact.revision if llamacpp.gguf_artifact else llamacpp.revision
-    config.preload = llamacpp.preload
-    config.server_args = llamacpp.server_args
-    config.host = llamacpp.host
-    config.port = llamacpp.port
-    config.n_gpu_layers = llamacpp.n_gpu_layers
-    config.llamacpp_image_no_cache = llamacpp.llamacpp_image_no_cache
-    config.gguf_architecture = llamacpp.gguf_architecture
-    config.llamacpp_runtime_id = llamacpp.llamacpp_runtime_id
-    config.speculative_decoding = llamacpp.speculative_decoding
-    config.allow_speculative_decoding = llamacpp.allow_speculative_decoding
-    config.dspark = llamacpp.dspark
-    config.dspark_repo = llamacpp.dspark_repo
-    config.dspark_file = llamacpp.dspark_file
-    config.gguf_artifact = llamacpp.gguf_artifact
-    vllm = request.vllm
-    config.model_name = vllm.model_name
-    config.model_revision = vllm.model_revision
-    config.served_model_name = vllm.served_model_name
-    config.fast_boot = vllm.fast_boot
-    config.n_gpu = vllm.n_gpu
-    config.trust_remote_code = vllm.trust_remote_code
-    config.reasoning_parser = vllm.reasoning_parser
-    config.tool_call_parser = vllm.tool_call_parser
-    config.default_chat_template_kwargs = vllm.default_chat_template_kwargs
-    config.gpu_type = request.gpu_type
-    config.gpu_count = request.gpu_count
-    config.required_vram_gb = request.required_vram_gb
-    config.serving_requirements = request.serving_requirements
-    config.max_context_tokens = request.max_context_tokens
-    config.max_output_tokens = request.max_output_tokens
-    config.price_per_hour_usd = request.price_per_hour_usd
-    config.do_deploy = request.intent == OperationIntent.SERVE
-    config.run_smoke = request.intent == OperationIntent.SMOKE
+    config = DeploymentConfig(
+        **_shared_inputs(request, DeploymentConfig),
+        **_shared_inputs(request.llamacpp, DeploymentConfig),
+        **_shared_inputs(request.vllm, DeploymentConfig),
+        do_deploy=request.intent == OperationIntent.SERVE,
+        run_smoke=request.intent == OperationIntent.SMOKE,
+        endpoint_api_key=endpoint_api_key,
+    )
+    if config.gguf_artifact is not None:
+        config.revision = config.gguf_artifact.revision
     if request.intent == OperationIntent.PRELOAD:
         config.preload = True
-    config.do_warmup = request.do_warmup
-    config.show_debug_logs = request.show_debug_logs
-    config.instance_name = request.instance_name
-    config.app_name = request.app_name
-    config.function_slug = request.function_slug
-    config.provider_options = request.provider_options
-    config.endpoint_api_key = endpoint_api_key
     return config
 
 
@@ -848,11 +770,8 @@ def build_quick_deploy_config(
             # The approved ceiling is set from the accepted quote, but the
             # quote itself is recorded separately: calibration and
             # value-per-dollar must use the price, never the cap.
-            config.serving_requirements = ServingRequirements(
-                context_tokens=config.serving_requirements.context_tokens,
-                objective=config.serving_requirements.objective,
-                full_context_per_request=config.serving_requirements.full_context_per_request,
-                gpu_only=config.serving_requirements.gpu_only,
+            config.serving_requirements = replace(
+                config.serving_requirements,
                 max_hourly_cost_usd=plan.quote.price_per_hour_usd,
             )
             config.price_per_hour_usd = plan.quote.price_per_hour_usd
@@ -945,10 +864,7 @@ def build_quick_deploy_config(
         config.app_name = app_override
         inferred_instance = infer_instance_from_app_name(app_override, config.backend)
         config.instance_name = slugify_instance_name(instance_override or inferred_instance or app_override)
-    elif instance_override:
-        config.instance_name = slugify_instance_name(instance_override)
-        config.app_name = build_deployment_name(provider, config.backend, config.instance_name)
     else:
-        config.instance_name = slugify_instance_name(instance_slug_for_plan(profile, plan))
+        config.instance_name = slugify_instance_name(instance_override or instance_slug_for_plan(profile, plan))
         config.app_name = build_deployment_name(provider, config.backend, config.instance_name)
     return config

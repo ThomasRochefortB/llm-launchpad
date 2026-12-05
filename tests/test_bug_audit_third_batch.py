@@ -560,6 +560,7 @@ def test_a_background_deploy_records_its_startup_phases(tmp_path) -> None:
     store = _JobStore(tmp_path / "jobs.db")
     config = DeploymentConfig(backend=BackendType.LLAMACPP, provider=ComputeProvider.MODAL)
     config.app_name = "llamacpp-phases"
+    config.repo_id = "acme/model-gguf"
     config.do_deploy = True
     config.do_warmup = True
     record = store.create_job(config)
@@ -581,8 +582,13 @@ def test_a_background_deploy_records_its_startup_phases(tmp_path) -> None:
                 operation=OperationType.WARMUP, success=True, data={"url": url}
             )
 
-    with patch.object(job_runner, "_save_connection", lambda *a, **k: None):
-        job_runner._run_attempt_phases(record.id, store, _Orchestrator(), config, None)
+    with (
+        patch.object(job_runner, "_orchestrator", return_value=_Orchestrator()),
+        patch.object(job_runner, "_save_connection"),
+        patch.object(job_runner, "_record_journal"),
+        patch.object(job_runner, "_clear_journal"),
+    ):
+        assert job_runner.run_job(record.id, store) == 0
 
     phases = [
         parsed

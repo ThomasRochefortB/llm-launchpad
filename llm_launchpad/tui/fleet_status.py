@@ -85,7 +85,7 @@ def _is_loopback_url(url: str) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
-def _state_bucket(state: str) -> str:
+def deployment_state_bucket(state: str) -> str:
     """Deployment state bucket: running vs starting vs stopped vs failed."""
     normalized = (state or "").strip().lower()
     if normalized in {"active", "running", "deployed"}:
@@ -112,7 +112,7 @@ def _health_bucket(row: EndpointInfo) -> str:
     status = (row.runtime_status or "").strip().lower()
     if status in {"healthy", "in_progress", "error", "unchecked"}:
         return status
-    if row.provider in SCALE_TO_ZERO_PROVIDERS and _state_bucket(row.state) == "running":
+    if row.provider in SCALE_TO_ZERO_PROVIDERS and deployment_state_bucket(row.state) == "running":
         try:
             from ..core.runtime_health import get_health as _get_health
 
@@ -122,18 +122,12 @@ def _health_bucket(row: EndpointInfo) -> str:
         if stored is not None:
             return stored.status
         return "unchecked"
-    return _health_bucket_from_state(row.state)
+    return health_bucket_from_state(row.state)
 
 
-def _health_bucket_from_state(state: str) -> str:
-    bucket = _state_bucket(state)
-    if bucket == "running":
-        return "healthy"
-    if bucket in {"starting", "queued"}:
-        return "in_progress"
-    if bucket == "failed":
-        return "error"
-    return "in_progress"
+def health_bucket_from_state(state: str) -> str:
+    """Map provider state to the health label used when a runtime was not probed."""
+    return {"running": "healthy", "failed": "error"}.get(deployment_state_bucket(state), "in_progress")
 
 
 def style_health_bucket(bucket: str) -> str:
@@ -157,7 +151,7 @@ def style_health_bucket(bucket: str) -> str:
 
 def deployment_and_health_line(row: EndpointInfo) -> str:
     """Compact `Deployment: X · Health: Y` summary shared by fleet screens."""
-    bucket = _state_bucket(row.state)
+    bucket = deployment_state_bucket(row.state)
     state_label = {
         "running": "Running",
         "starting": "Starting",
@@ -179,7 +173,7 @@ def fleet_summary_line(rows: list[EndpointInfo]) -> str:
     """
     from collections import Counter
 
-    counts = Counter(_state_bucket(row.state) for row in rows)
+    counts = Counter(deployment_state_bucket(row.state) for row in rows)
     running = counts.get("running", 0)
     starting = counts.get("starting", 0) + counts.get("queued", 0)
     failed = counts.get("failed", 0)

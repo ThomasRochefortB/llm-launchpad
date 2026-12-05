@@ -11,7 +11,7 @@ import re
 import struct
 from threading import Lock
 from typing import Any
-from collections.abc import Generator
+from collections.abc import Callable, Generator, Iterator
 from urllib.parse import quote
 
 import requests as _requests_mod
@@ -181,6 +181,19 @@ class GgufServingMetadata:
     feed_forward_length_by_layer: tuple[int, ...] = ()
     shortconv_cache_length: int | None = None
 
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> GgufServingMetadata:
+        """Restore a cached header, including tuple fields encoded as JSON arrays."""
+        fields = dict(payload)
+        for name in (
+            "attention_head_count_kv_by_layer",
+            "recurrent_layers",
+            "sliding_window_pattern",
+            "feed_forward_length_by_layer",
+        ):
+            fields[name] = tuple(fields.get(name) or ())
+        return cls(**fields)
+
 
 @dataclass(frozen=True)
 class GgufPleTensorInfo:
@@ -245,17 +258,22 @@ def select_target_gguf_file(siblings: Any, quant: str | None = None) -> str | No
     return min(candidates, key=_sort_key)
 
 
+type _HeaderBuffer = bytes | bytearray | memoryview
+
+
 class _IncrementalMetadataCursor:
     """Resume GGUF metadata table scanning across range chunks without reparsing."""
 
-    def __init__(self) -> None:
+    def __init__(self, source_file: str | None = None) -> None:
+        self.source_file = source_file
         self.header_parsed = False
+        self.tensor_count = 0
         self.metadata_count = 0
         self.entry_index = 0
         self.offset = 24
         self.pending_string_array_remaining = 0
 
-    def ensure_header(self, data: bytes | bytearray | memoryview) -> None:
+    def ensure_header(self, data: _HeaderBuffer) -> None:
         if self.header_parsed:
             return
         if len(data) < 24:
@@ -265,13 +283,10 @@ class _IncrementalMetadataCursor:
         version = _unpack(data, 4, "<I")[0]
         if version not in {2, 3}:
             raise _InvalidGguf(f"Unsupported GGUF version {version}")
-        metadata_count = _unpack(data, 16, "<Q")[0]
-        if metadata_count > 10_000_000:
-            raise _InvalidGguf("Implausible GGUF metadata count")
-        self.metadata_count = metadata_count
+        self.tensor_count, self.metadata_count = _unpack(data, 8, "<QQ")
         self.header_parsed = True
 
-    def finish_pending_string_array(self, data: bytes | bytearray | memoryview) -> None:
+    def finish_pending_string_array(self, data: _HeaderBuffer) -> None:
         if self.pending_string_array_remaining <= 0:
             return
         remaining = self.pending_string_array_remaining
@@ -297,18 +312,13 @@ class _IncrementalMetadataCursor:
         self.pending_string_array_remaining = 0
         self.entry_index += 1
 
-
-class _MtpMetadataReader(_IncrementalMetadataCursor):
-    """Incremental reader for embedded MTP metadata."""
-
-    def __init__(self, source_file: str | None = None) -> None:
-        super().__init__()
-        self.source_file = source_file
-        self.architecture: str | None = None
-        self.nextn_by_architecture: dict[str, int] = {}
-
-    def feed(self, data: bytes | bytearray | memoryview) -> GgufMtpCapability:
+    def read_entries(
+        self, data: _HeaderBuffer, capture_key: Callable[[str], bool],
+    ) -> Iterator[tuple[str, Any]]:
+        """Advance over the table, yielding only requested metadata."""
         self.ensure_header(data)
+        if self.metadata_count > 10_000_000:
+            raise _InvalidGguf("Implausible GGUF metadata count")
         self.finish_pending_string_array(data)
         while self.entry_index < self.metadata_count:
             entry_start = self.offset
@@ -318,9 +328,7 @@ class _MtpMetadataReader(_IncrementalMetadataCursor):
                     raise _InvalidGguf("GGUF metadata key could not be decoded")
                 value_type = _unpack(data, offset, "<I")[0]
                 offset += 4
-                capture = key == "general.architecture" or key.endswith(
-                    ".nextn_predict_layers"
-                )
+                capture = capture_key(key)
                 if value_type == _GGUF_ARRAY:
                     element_type = _unpack(data, offset, "<I")[0]
                     length = _unpack(data, offset + 4, "<Q")[0]
@@ -328,8 +336,11 @@ class _MtpMetadataReader(_IncrementalMetadataCursor):
                         raise _InvalidGguf("Implausible GGUF array length")
                     if element_type == _GGUF_STRING:
                         self.offset = offset + 12
-                        self.pending_string_array_remaining = length
-                        self.finish_pending_string_array(data)
+                        if length:
+                            self.pending_string_array_remaining = length
+                            self.finish_pending_string_array(data)
+                        else:
+                            self.entry_index += 1
                         continue
                 value, offset = _read_value(data, offset, value_type, capture=capture)
             except _NeedMoreData:
@@ -338,6 +349,22 @@ class _MtpMetadataReader(_IncrementalMetadataCursor):
                 raise
             self.offset = offset
             self.entry_index += 1
+            if capture:
+                yield key, value
+
+
+class _MtpMetadataReader(_IncrementalMetadataCursor):
+    """Incremental reader for embedded MTP metadata."""
+
+    def __init__(self, source_file: str | None = None) -> None:
+        super().__init__(source_file)
+        self.architecture: str | None = None
+        self.nextn_by_architecture: dict[str, int] = {}
+
+    def feed(self, data: _HeaderBuffer) -> GgufMtpCapability:
+        for key, value in self.read_entries(
+            data, lambda key: key == "general.architecture" or key.endswith(".nextn_predict_layers"),
+        ):
             if key == "general.architecture" and isinstance(value, str):
                 self.architecture = value.strip().casefold() or None
             elif key.endswith(".nextn_predict_layers"):
@@ -400,29 +427,11 @@ def fetch_gguf_mtp_capability(
     if chunk_bytes <= 0 or max_bytes <= 0:
         return GgufMtpCapability.unknown("Invalid GGUF metadata byte limit.")
 
-    payload = bytearray()
-    next_chunk_bytes = chunk_bytes
     reader = _MtpMetadataReader(source_file=filename)
     try:
-        while len(payload) < max_bytes:
-            end = min(len(payload) + next_chunk_bytes, max_bytes) - 1
-            chunk = _fetch_hf_file_range(
-                repo_id,
-                filename,
-                revision=revision,
-                start=len(payload),
-                end=end,
-            )
-            if not chunk:
-                break
-            payload.extend(chunk)
-            try:
-                return reader.feed(memoryview(payload))
-            except _NeedMoreData:
-                # Large tokenizers need several MiB. Grow geometrically to
-                # avoid fetching and reparsing the table one MiB at a time.
-                next_chunk_bytes *= 2
-                continue
+        capability = _fetch_header(repo_id, filename, reader.feed, revision, chunk_bytes, max_bytes)
+        if capability is not None:
+            return capability
     except Exception as exc:
         return GgufMtpCapability.unknown(
             f"Could not inspect {filename!r}: {exc}"
@@ -436,44 +445,18 @@ class _ServingMetadataReader(_IncrementalMetadataCursor):
     """Incremental reader for complete GGUF serving metadata."""
 
     def __init__(self, source_file: str | None = None) -> None:
-        super().__init__()
-        self.source_file = source_file
+        super().__init__(source_file)
         self.architecture: str | None = None
         self.values: dict[str, Any] = {}
 
-    def feed(self, data: bytes | bytearray | memoryview) -> GgufServingMetadata:
-        self.ensure_header(data)
-        self.finish_pending_string_array(data)
-        while self.entry_index < self.metadata_count:
-            entry_start = self.offset
-            try:
-                key, offset = _read_string(data, entry_start, max_length=1024 * 1024)
-                if key is None:
-                    raise _InvalidGguf("GGUF metadata key could not be decoded")
-                value_type = _unpack(data, offset, "<I")[0]
-                offset += 4
-                matched = _match_serving_suffix(key)
-                capture = key == "general.architecture" or matched is not None
-                if value_type == _GGUF_ARRAY:
-                    element_type = _unpack(data, offset, "<I")[0]
-                    length = _unpack(data, offset + 4, "<Q")[0]
-                    if length > 100_000_000:
-                        raise _InvalidGguf("Implausible GGUF array length")
-                    if element_type == _GGUF_STRING:
-                        self.offset = offset + 12
-                        self.pending_string_array_remaining = length
-                        self.finish_pending_string_array(data)
-                        continue
-                value, offset = _read_value(data, offset, value_type, capture=capture)
-            except _NeedMoreData:
-                if self.pending_string_array_remaining == 0:
-                    self.offset = entry_start
-                raise
-            self.offset = offset
-            self.entry_index += 1
-            if key == "general.architecture" and isinstance(value, str):
-                self.architecture = value.strip().casefold() or None
-            elif matched is not None:
+    def feed(self, data: _HeaderBuffer) -> GgufServingMetadata:
+        for key, value in self.read_entries(
+            data, lambda key: key == "general.architecture" or _match_serving_suffix(key) is not None,
+        ):
+            if key == "general.architecture":
+                if isinstance(value, str):
+                    self.architecture = value.strip().casefold() or None
+            else:
                 self.values[key.casefold()] = value
 
         # Only the target architecture may supply these fields (not a vision tower).
@@ -537,88 +520,43 @@ def fetch_gguf_serving_metadata(
     filename = filename or select_target_gguf_file(siblings, quant=quant)
     if filename is None or chunk_bytes <= 0 or max_bytes <= 0:
         return None
-    payload = bytearray()
-    next_chunk_bytes = chunk_bytes
     reader = _ServingMetadataReader(source_file=filename)
     try:
-        while len(payload) < max_bytes:
-            end = min(len(payload) + next_chunk_bytes, max_bytes) - 1
-            chunk = _fetch_hf_file_range(
-                repo_id,
-                filename,
-                revision=revision,
-                start=len(payload),
-                end=end,
-            )
-            if not chunk:
-                break
-            payload.extend(chunk)
-            try:
-                return reader.feed(memoryview(payload))
-            except _NeedMoreData:
-                # Large tokenizers need several MiB. Grow geometrically to
-                # avoid fetching and reparsing the table one MiB at a time.
-                next_chunk_bytes *= 2
-                continue
+        return _fetch_header(repo_id, filename, reader.feed, revision, chunk_bytes, max_bytes)
     except Exception:
         if strict:
             raise
     return None
 
 
-def parse_gguf_ple_tensor_info(
-    data: bytes,
-    source_file: str | None = None,
-) -> GgufPleTensorInfo | None:
-    """Parse a GGUF shard header and return PLE tensor info if it is PLE-only.
+class _PleTensorReader(_IncrementalMetadataCursor):
+    def feed(self, data: _HeaderBuffer) -> GgufPleTensorInfo | None:
+        self.ensure_header(data)
+        if self.tensor_count != 1:
+            return None
+        for _ in self.read_entries(data, lambda _: False):
+            pass
 
-    Returns ``None`` immediately when the shard holds more (or fewer) than one
-    tensor, or when its lone tensor is not ``per_layer_token_embd.weight``.
-    """
-
-    if len(data) < 24:
-        raise _NeedMoreData
-    if data[:4] != _GGUF_MAGIC:
-        raise _InvalidGguf("Missing GGUF magic")
-    version = _unpack(data, 4, "<I")[0]
-    if version not in {2, 3}:
-        raise _InvalidGguf(f"Unsupported GGUF version {version}")
-    tensor_count = _unpack(data, 8, "<Q")[0]
-    if tensor_count != 1:
-        return None
-    metadata_count = _unpack(data, 16, "<Q")[0]
-    if metadata_count > 10_000_000:
-        raise _InvalidGguf("Implausible GGUF metadata count")
-
-    offset = 24
-    for _ in range(metadata_count):
-        key, offset = _read_string(data, offset, max_length=1024 * 1024)
-        if key is None:
-            raise _InvalidGguf("GGUF metadata key could not be decoded")
-        value_type = _unpack(data, offset, "<I")[0]
+        tensor_name, offset = _read_string(data, self.offset, max_length=1024 * 1024)
+        if tensor_name is None:
+            raise _InvalidGguf("GGUF tensor name could not be decoded")
+        n_dims = _unpack(data, offset, "<I")[0]
         offset += 4
-        _, offset = _read_value(data, offset, value_type, capture=False)
+        if n_dims > 8:
+            raise _InvalidGguf(f"Implausible GGUF tensor rank {n_dims}")
+        dims = tuple(int(dim) for dim in _unpack(data, offset, f"<{n_dims}Q")) if n_dims else ()
+        offset += 8 * n_dims
+        type_id = int(_unpack(data, offset, "<I")[0])
+        # Verify the tensor data offset is present before trusting the entry.
+        _unpack(data, offset + 4, "<Q")
+        if tensor_name != PLE_TENSOR_NAME:
+            return None
+        return GgufPleTensorInfo(name=tensor_name, dims=dims, type_id=type_id, source_file=self.source_file)
 
-    tensor_name, offset = _read_string(data, offset, max_length=1024 * 1024)
-    if tensor_name is None:
-        raise _InvalidGguf("GGUF tensor name could not be decoded")
-    n_dims = _unpack(data, offset, "<I")[0]
-    offset += 4
-    if n_dims > 8:
-        raise _InvalidGguf(f"Implausible GGUF tensor rank {n_dims}")
-    dims = tuple(int(dim) for dim in _unpack(data, offset, f"<{n_dims}Q")) if n_dims else ()
-    offset += 8 * n_dims
-    type_id = int(_unpack(data, offset, "<I")[0])
-    # Verify the 8-byte tensor data offset is present before trusting the entry.
-    _unpack(data, offset + 4, "<Q")
-    if tensor_name != PLE_TENSOR_NAME:
-        return None
-    return GgufPleTensorInfo(
-        name=tensor_name,
-        dims=dims,
-        type_id=type_id,
-        source_file=source_file,
-    )
+
+def parse_gguf_ple_tensor_info(data: bytes, source_file: str | None = None) -> GgufPleTensorInfo | None:
+    """Return the tensor descriptor only for a single-tensor PLE shard."""
+    return _PleTensorReader(source_file=source_file).feed(data)
 
 
 def fetch_gguf_ple_tensor_info(
@@ -633,28 +571,34 @@ def fetch_gguf_ple_tensor_info(
 
     if not filename or chunk_bytes <= 0 or max_bytes <= 0:
         return None
-    payload = bytearray()
-    next_chunk_bytes = chunk_bytes
+    reader = _PleTensorReader(source_file=filename)
     try:
-        while len(payload) < max_bytes:
-            end = min(len(payload) + next_chunk_bytes, max_bytes) - 1
-            chunk = _fetch_hf_file_range(
-                repo_id,
-                filename,
-                revision=revision,
-                start=len(payload),
-                end=end,
-            )
-            if not chunk:
-                break
-            payload.extend(chunk)
-            try:
-                return parse_gguf_ple_tensor_info(bytes(payload), source_file=filename)
-            except _NeedMoreData:
-                next_chunk_bytes *= 2
-                continue
+        return _fetch_header(repo_id, filename, reader.feed, revision, chunk_bytes, max_bytes)
     except Exception:
         return None
+
+
+def _fetch_header[T](
+    repo_id: str,
+    filename: str,
+    parse: Callable[[_HeaderBuffer], T],
+    revision: str | None,
+    chunk_bytes: int,
+    max_bytes: int,
+) -> T | None:
+    payload = bytearray()
+    while len(payload) < max_bytes:
+        end = min(len(payload) + chunk_bytes, max_bytes) - 1
+        chunk = _fetch_hf_file_range(repo_id, filename, revision=revision, start=len(payload), end=end)
+        if not chunk:
+            break
+        payload.extend(chunk)
+        try:
+            with memoryview(payload) as view:
+                return parse(view)
+        except _NeedMoreData:
+            # Large tokenizer arrays need several MiB; grow the range geometrically.
+            chunk_bytes *= 2
     return None
 
 
@@ -743,23 +687,7 @@ def _read_value(
             raise _InvalidGguf("Implausible GGUF array length")
         if element_type == _GGUF_ARRAY:
             raise _InvalidGguf("Nested GGUF arrays are invalid")
-        if element_type == _GGUF_STRING:
-            # Tokenizer arrays may contain hundreds of thousands of strings.
-            # Skip their bytes directly. Even empty strings need length words.
-            available = len(data)
-            if length * _STRING_LENGTH.size > available - offset:
-                raise _NeedMoreData
-            unpack_length = _STRING_LENGTH.unpack_from
-            for _ in range(length):
-                if offset + 8 > available:
-                    raise _NeedMoreData
-                size, = unpack_length(data, offset)
-                if size > GGUF_METADATA_MAX_BYTES:
-                    raise _InvalidGguf("GGUF string exceeds the metadata inspection limit")
-                offset += 8 + size
-            if offset > available:
-                raise _NeedMoreData
-            return None, offset
+        # String arrays are handled by the cursor so partial reads can resume.
         size = _GGUF_SCALAR_SIZES.get(element_type)
         if size is None:
             raise _InvalidGguf(f"Unknown GGUF array element type {element_type}")

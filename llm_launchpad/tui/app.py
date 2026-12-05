@@ -1493,9 +1493,26 @@ class TuiApp(App):
                 self._in_flight_deploys[key] = pending
                 record_in_flight(pending)
 
-    # ------------------------------------------------------------------
-    # Manage: status
-    # ------------------------------------------------------------------
+    def _begin_monitored_operation(
+        self,
+        title: str,
+        subject: str,
+        worker_name: str,
+        run: Callable[[MonitorScreen], None],
+        *,
+        backend: BackendType | None = None,
+    ) -> None:
+        monitor = MonitorScreen(title=title, deploy_backend=backend)
+        self.push_screen(self._track_operation(monitor, subject))
+        self.run_worker(partial(run, monitor), name=worker_name, thread=True)
+
+    def _endpoint_operation_target(self, endpoint: EndpointInfo) -> tuple[BackendType, str, str] | None:
+        backend = endpoint.backend
+        if backend is None:
+            self.notify("This endpoint has no recognized backend.", severity="error", timeout=6)
+            return None
+        name = endpoint.name or legacy_app_name(backend)
+        return backend, name, (endpoint.app_id or name).strip()
 
     def begin_status(
         self,
@@ -1509,10 +1526,10 @@ class TuiApp(App):
         refreshes it may start a scaled-to-zero Modal GPU, which is why
         Manage labels it accordingly.
         """
-        if endpoint.backend is None:
-            self.notify("This endpoint has no recognized backend.", severity="error", timeout=6)
+        target = self._endpoint_operation_target(endpoint)
+        if target is None:
             return
-        target_app_name = endpoint.name or legacy_app_name(endpoint.backend)
+        backend, target_app_name, _ = target
         url = url_override or endpoint.web_url
         if not url and endpoint.provider == ComputeProvider.MODAL:
             url = ModalBackend.default_server_url(self._username, app_name=target_app_name)
@@ -1524,18 +1541,10 @@ class TuiApp(App):
                 "Checking health now — this may start the GPU.",
                 timeout=4,
             )
-        monitor = MonitorScreen(title="Status Check", deploy_backend=endpoint.backend)
-        self.push_screen(self._track_operation(monitor, endpoint.name or endpoint.app_id or ""))
-        self.run_worker(
-            lambda: self._run_status(
-                endpoint,
-                url,
-                timeout,
-                target_app_name,
-                monitor,
-            ),
-            name="status-worker",
-            thread=True,
+        self._begin_monitored_operation(
+            "Status Check", endpoint.name or endpoint.app_id or "", "status-worker",
+            partial(self._run_status, endpoint, url, timeout, target_app_name),
+            backend=backend,
         )
 
     def _run_status(
@@ -1545,7 +1554,7 @@ class TuiApp(App):
         timeout: int,
         app_name: str,
         monitor: MonitorScreen,
-    ):  # type: ignore[return]
+    ) -> None:
         backend = endpoint.backend
         assert backend is not None
         _dispatch_event(monitor, LogEvent(line=f"Target app: {app_name}"))
@@ -1619,26 +1628,17 @@ class TuiApp(App):
         follow: bool = True,
     ) -> None:
         """Tail logs for one selected endpoint."""
-        if endpoint.backend is None:
-            self.notify("This endpoint has no recognized backend.", severity="error", timeout=6)
+        target = self._endpoint_operation_target(endpoint)
+        if target is None:
             return
-        # Bound here: a lambda does not keep the `is None` narrowing above.
-        backend = endpoint.backend
-        monitor = MonitorScreen(title="Logs", deploy_backend=backend)
-        self.push_screen(self._track_operation(monitor, endpoint.name or endpoint.app_id or ""))
-        target_app_name = endpoint.name or legacy_app_name(backend)
-        target_ref = (endpoint.app_id or target_app_name).strip()
-        self.run_worker(
-            lambda: self._run_logs(
-                backend,
-                follow,
-                target_ref,
-                target_app_name,
-                monitor,
+        backend, target_app_name, target_ref = target
+        self._begin_monitored_operation(
+            "Logs", endpoint.name or endpoint.app_id or "", "logs-worker",
+            partial(
+                self._run_logs, backend, follow, target_ref, target_app_name,
                 provider=endpoint.provider,
             ),
-            name="logs-worker",
-            thread=True,
+            backend=backend,
         )
 
     def _run_logs(
@@ -1649,7 +1649,7 @@ class TuiApp(App):
         app_name: str,
         monitor: MonitorScreen,
         provider: ComputeProvider = ComputeProvider.MODAL,
-    ):  # type: ignore[return]
+    ) -> None:
         target_label = app_name if app_ref == app_name else f"{app_name} ({app_ref})"
         _dispatch_event(monitor, LogEvent(line=f"Target app: {target_label}"))
         events = (
@@ -1675,24 +1675,14 @@ class TuiApp(App):
         endpoint: EndpointInfo,
     ) -> None:
         """Stop one explicitly confirmed endpoint."""
-        if endpoint.backend is None:
-            self.notify("This endpoint has no recognized backend.", severity="error", timeout=6)
+        target = self._endpoint_operation_target(endpoint)
+        if target is None:
             return
-        backend = endpoint.backend
-        monitor = MonitorScreen(title="Stop", deploy_backend=backend)
-        self.push_screen(self._track_operation(monitor, endpoint.name or endpoint.app_id or ""))
-        target_app_name = endpoint.name or legacy_app_name(backend)
-        target_ref = (endpoint.app_id or target_app_name).strip()
-        self.run_worker(
-            lambda: self._run_stop(
-                backend,
-                target_ref,
-                target_app_name,
-                monitor,
-                provider=endpoint.provider,
-            ),
-            name="stop-worker",
-            thread=True,
+        backend, target_app_name, target_ref = target
+        self._begin_monitored_operation(
+            "Stop", endpoint.name or endpoint.app_id or "", "stop-worker",
+            partial(self._run_stop, backend, target_ref, target_app_name, provider=endpoint.provider),
+            backend=backend,
         )
 
     def _run_stop(
@@ -1702,7 +1692,7 @@ class TuiApp(App):
         app_name: str,
         monitor: MonitorScreen,
         provider: ComputeProvider = ComputeProvider.MODAL,
-    ):  # type: ignore[return]
+    ) -> None:
         target_label = app_name if app_ref == app_name else f"{app_name} ({app_ref})"
         _dispatch_event(monitor, LogEvent(line=f"Target app: {target_label}"))
         events = (
@@ -2021,53 +2011,26 @@ class TuiApp(App):
         quant: str | None = None,
         revision: str | None = None,
     ) -> None:
-        monitor = MonitorScreen(title="Pre-download", deploy_backend=backend)
-        self.push_screen(self._track_operation(monitor, model_id))
-        self.run_worker(
-            lambda: self._run_storage_predownload(
-                backend=backend,
-                model_id=model_id,
-                quant=quant,
-                revision=revision,
-                monitor=monitor,
+        self._begin_monitored_operation(
+            "Pre-download", model_id, "storage-predownload-worker",
+            lambda monitor: self._run_storage_mutation(
+                monitor,
+                self._orchestrator.predownload_model(
+                    backend=backend, model_id=model_id, quant=quant, revision=revision,
+                ),
             ),
-            name="storage-predownload-worker",
-            thread=True,
-        )
-
-    def _run_storage_predownload(
-        self,
-        backend: BackendType,
-        model_id: str,
-        quant: str | None,
-        revision: str | None,
-        monitor: MonitorScreen,
-    ):  # type: ignore[return]
-        for event in self._orchestrator.predownload_model(
             backend=backend,
-            model_id=model_id,
-            quant=quant,
-            revision=revision,
-        ):
-            if isinstance(event, OperationCompleteEvent) and event.success:
-                self._invalidate_storage_cache()
-            _dispatch_event(monitor, event)
+        )
 
     def begin_storage_delete(self, model: StoredModelInfo) -> None:
-        monitor = MonitorScreen(title="Delete model", deploy_backend=model.backend)
-        self.push_screen(self._track_operation(monitor, model.model_id))
-        self.run_worker(
-            lambda: self._run_storage_delete(model=model, monitor=monitor),
-            name="storage-delete-worker",
-            thread=True,
+        self._begin_monitored_operation(
+            "Delete model", model.model_id, "storage-delete-worker",
+            lambda monitor: self._run_storage_mutation(monitor, self._orchestrator.delete_stored_model(model)),
+            backend=model.backend,
         )
 
-    def _run_storage_delete(
-        self,
-        model: StoredModelInfo,
-        monitor: MonitorScreen,
-    ):  # type: ignore[return]
-        for event in self._orchestrator.delete_stored_model(model):
+    def _run_storage_mutation(self, monitor: MonitorScreen, events: Iterable[BaseEvent]) -> None:
+        for event in events:
             if isinstance(event, OperationCompleteEvent) and event.success:
                 self._invalidate_storage_cache()
             _dispatch_event(monitor, event)
@@ -2113,21 +2076,12 @@ class TuiApp(App):
 
     def begin_prime_disk_delete(self, disk_id: str, receiver: MessagePump) -> None:
         """Delete one Prime disk, then refresh the Storage screen's inventory."""
-        from .screens.monitor import MonitorScreen
-
-        monitor = MonitorScreen(title="Delete Prime disk")
-        self.push_screen(self._track_operation(monitor, disk_id))
-        self.run_worker(
-            lambda: self._run_prime_disk_delete(disk_id=disk_id, monitor=monitor, receiver=receiver),
-            name="prime-disk-delete-worker",
-            thread=True,
+        self._begin_monitored_operation(
+            "Delete Prime disk", disk_id, "prime-disk-delete-worker",
+            lambda monitor: self._run_prime_disk_delete(disk_id=disk_id, monitor=monitor, receiver=receiver),
         )
 
     def _run_prime_disk_delete(self, *, disk_id: str, monitor: MonitorScreen, receiver: MessagePump) -> None:
-        from ..protocol.enums import OperationType
-        from ..protocol.events import LogEvent, OperationCompleteEvent
-        from .workers import _dispatch_event
-
         try:
             from ..core.prime_backend import PrimeBackend
             from ..core.prime_disks import delete_retained_prime_disk
@@ -2197,51 +2151,35 @@ class TuiApp(App):
         self._storage_snapshot_cache = snapshot
         self._storage_snapshot_cached_at_epoch = cached_at
 
-    # ------------------------------------------------------------------
-    # vLLM model discovery
-    # ------------------------------------------------------------------
-
     def begin_fetch_vllm_models(self, mode: str, receiver: MessagePump) -> None:
         """Load ranked HF model candidates for vLLM without blocking the UI."""
-        self.run_worker(
-            lambda: self._run_fetch_vllm_models(mode, receiver),
-            name=f"fetch-vllm-models-{mode}",
-            thread=True,
-        )
-
-    def _run_fetch_vllm_models(self, mode: str, receiver: MessagePump) -> None:
-        poster = getattr(receiver, "post_message", None)
-        if poster is None:
-            return
-        try:
-            models = list_vllm_candidates(mode=mode if mode in {"downloads", "trending"} else "downloads")
-        except Exception as exc:
-            poster(VllmModelsFailed(mode=mode, error=str(exc)))
-            return
-        poster(VllmModelsLoaded(mode=mode, models=models))
-
-    # ------------------------------------------------------------------
-    # llama.cpp model discovery
-    # ------------------------------------------------------------------
+        self._begin_fetch_ranked_models(BackendType.VLLM, mode, receiver)
 
     def begin_fetch_llamacpp_models(self, mode: str, receiver: MessagePump) -> None:
         """Load ranked HF model candidates for llama.cpp without blocking UI."""
+        self._begin_fetch_ranked_models(BackendType.LLAMACPP, mode, receiver)
+
+    def _begin_fetch_ranked_models(self, backend: BackendType, mode: str, receiver: MessagePump) -> None:
         self.run_worker(
-            lambda: self._run_fetch_llamacpp_models(mode, receiver),
-            name=f"fetch-llamacpp-models-{mode}",
+            lambda: self._run_fetch_ranked_models(backend, mode, receiver),
+            name=f"fetch-{backend.value}-models-{mode}",
             thread=True,
         )
 
-    def _run_fetch_llamacpp_models(self, mode: str, receiver: MessagePump) -> None:
+    def _run_fetch_ranked_models(self, backend: BackendType, mode: str, receiver: MessagePump) -> None:
         poster = getattr(receiver, "post_message", None)
         if poster is None:
             return
+        if backend == BackendType.LLAMACPP:
+            fetch, loaded, failed = list_llamacpp_candidates, LlamaCppModelsLoaded, LlamaCppModelsFailed
+        else:
+            fetch, loaded, failed = list_vllm_candidates, VllmModelsLoaded, VllmModelsFailed
         try:
-            models = list_llamacpp_candidates(mode=mode if mode in {"downloads", "trending"} else "downloads")
+            models = fetch(mode=mode if mode in {"downloads", "trending"} else "downloads")
         except Exception as exc:
-            poster(LlamaCppModelsFailed(mode=mode, error=str(exc)))
-            return
-        poster(LlamaCppModelsLoaded(mode=mode, models=models))
+            poster(failed(mode=mode, error=str(exc)))
+        else:
+            poster(loaded(mode=mode, models=models))
 
     def begin_fetch_llamacpp_quants(self, repo_id: str, revision: str | None, receiver: MessagePump) -> None:
         """Load GGUF quant variants for a llama.cpp model repo."""
