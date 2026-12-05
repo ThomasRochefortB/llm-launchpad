@@ -402,32 +402,6 @@ def _parse_llamacpp_models(
     return models, needs_backend_refinement
 
 
-def list_llamacpp_models_from_volume(
-    *,
-    llamacpp_volume: str = LLAMACPP_STORAGE_VOLUME,
-) -> list[StoredModelInfo]:
-    hub_files = walk_volume_files(llamacpp_volume, "/hub")
-    models, _needs_refinement = _parse_llamacpp_models(
-        _index_hub_repos(hub_files), llamacpp_volume=llamacpp_volume
-    )
-    return models
-
-
-def list_llamacpp_models(
-    *,
-    llamacpp_volume: str = LLAMACPP_STORAGE_VOLUME,
-) -> list[StoredModelInfo]:
-    hub_files = walk_volume_files(llamacpp_volume, "/hub")
-    models, needs_refinement = _parse_llamacpp_models(
-        _index_hub_repos(hub_files), llamacpp_volume=llamacpp_volume
-    )
-    if needs_refinement:
-        backend_rows = list_llamacpp_models_via_backend(llamacpp_volume=llamacpp_volume)
-        if backend_rows is not None:
-            return _merge_incomplete_flags(backend_rows, models)
-    return models
-
-
 def _merge_incomplete_flags(
     backend_rows: list[StoredModelInfo],
     volume_rows: list[StoredModelInfo],
@@ -468,12 +442,7 @@ def _parse_vllm_models(
     return models
 
 
-def list_vllm_models(
-    *,
-    vllm_volume: str = VLLM_STORAGE_VOLUME,
-) -> list[StoredModelInfo]:
-    files = walk_volume_files(vllm_volume, "/hub")
-    return _parse_vllm_models(_index_hub_repos(files), vllm_volume=vllm_volume)
+
 
 
 def stream_list_storage(

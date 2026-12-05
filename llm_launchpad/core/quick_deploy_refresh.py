@@ -199,11 +199,7 @@ def _active_shared_hf_api(api: Any | None) -> Generator[None, None, None]:
         _ACTIVE_SHARED_HF_API.reset(token)
 
 
-def _reset_unsloth_repo_index_cache() -> None:
-    """Clear the process-local Unsloth repository index cache."""
-    global _UNSLOTH_INDEX_CACHE
-    with _UNSLOTH_INDEX_LOCK:
-        _UNSLOTH_INDEX_CACHE = None
+
 
 
 def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
