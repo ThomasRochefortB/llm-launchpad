@@ -5,8 +5,15 @@ from __future__ import annotations
 import re
 
 GGUF_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+_CACHED_QUANT_RE = re.compile(r"(Q\d(?:_[A-Z0-9]+)+|IQ\d+_[A-Z0-9_]+)", re.IGNORECASE)
 _AUXILIARY_GGUF_MARKERS = ("mmproj", "imatrix", "dspark", "draft", "eagle")
 _AUXILIARY_GGUF_DIRS = ("mtp", "mtp-*", "engram")
+
+
+def cached_gguf_quant(path: str) -> str | None:
+    """Find the quantization shown in the Modal cache inventory."""
+    match = _CACHED_QUANT_RE.search(path.upper())
+    return match[1].upper() if match else None
 
 
 def is_dspark_gguf(filename: str) -> bool:

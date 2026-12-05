@@ -306,6 +306,29 @@ def is_startup_phase_line(text: str) -> bool:
     return parse_startup_phase_line(text) is not None
 
 
+def _prefixed_milestone(
+    text: str, milestones: tuple[tuple[str | tuple[str, ...], str], ...],
+) -> str | None:
+    for prefix, label in milestones:
+        if text.startswith(prefix):
+            return label
+    return None
+
+
+def _modal_image_milestone(text: str) -> str | None:
+    stripped = text.strip()
+    if (
+        _MODAL_IMAGE_BUILD_RE.search(text)
+        or _MODAL_BUILDKIT_PREFIX_RE.match(stripped)
+        or _MODAL_APT_BUILD_RE.match(stripped)
+    ):
+        return "Building runtime image"
+    cmake = _CMAKE_BUILD_PERCENT_RE.search(text)
+    if cmake and (stripped.startswith("[") or any(verb in text for verb in ("Building", "Linking", "Compiling"))):
+        return f"Building runtime image ({min(100, int(cmake.group(1)))}%)"
+    return None
+
+
 class DeployLogSummarizer:
     """Convert raw backend logs into canonical milestone messages."""
 
@@ -317,16 +340,17 @@ class DeployLogSummarizer:
         self._operation: OperationType | None = None
         self._seen_milestones: set[str] = set()
 
+    def _select_operation(self, operation: OperationType | None) -> None:
+        if operation != self._operation:
+            self._operation = operation
+            self._seen_milestones.intersection_update(_STICKY_MILESTONES)
+
     def transform(self, line: str, operation: OperationType | None) -> list[str]:
         text = redact_log_secrets(strip_ansi(line or "")).rstrip()
         if not text:
             return []
 
-        if operation != self._operation:
-            self._operation = operation
-            self._seen_milestones = {
-                item for item in self._seen_milestones if item in _STICKY_MILESTONES
-            }
+        self._select_operation(operation)
 
         preserved = self._preserve_common_line(text)
         if preserved is not None:
@@ -339,37 +363,16 @@ class DeployLogSummarizer:
         # conclusions about the model, and the only report that speculative
         # decoding is on. Dropping one confines it to --debug-logs, where a
         # reader checking whether MTP engaged would never think to look.
-        if is_preflight_decision_line(text):
-            return [text]
-
-        # Whether this rental deletes itself when idle, and from where, is a
-        # billing fact the reader must see; the summary used to drop it.
-        if text.startswith("Idle shutdown"):
+        if is_preflight_decision_line(text) or text.startswith("Idle shutdown"):
             return [text]
 
         mapped = self._map_line(text)
         if mapped:
             return self._emit_once(mapped)
 
-        if is_error_like(text):
+        # Preserve errors, the planner's memory explanations and startup timings.
+        if is_error_like(text) or is_fit_arithmetic_line(text) or is_startup_phase_line(text):
             return [text]
-
-        # Kept ahead of the noise rules: the planner's own narration is
-        # otherwise filtered wholesale, and these lines are the only statement
-        # of how much memory a rejected plan was missing.
-        if is_fit_arithmetic_line(text):
-            return [text]
-
-        # Startup-phase timing lines are orchestrator milestones, not runtime
-        # chatter. The headless CLI prints warmup events through here and the
-        # monitor's summary view transforms them, so dropping one would
-        # confine its measurement to --debug-logs.
-        if is_startup_phase_line(text):
-            return [text]
-
-        if self._is_noise(text):
-            return []
-
         return []
 
     def transform_state(self, detail: str, operation: OperationType | None) -> list[str]:
@@ -378,18 +381,12 @@ class DeployLogSummarizer:
         if not text:
             return []
 
-        if operation != self._operation:
-            self._operation = operation
-            self._seen_milestones = {
-                item for item in self._seen_milestones if item in _STICKY_MILESTONES
-            }
+        self._select_operation(operation)
 
         mapped = self._map_state_detail(text)
         if mapped:
             return self._emit_once(mapped)
-        if self._looks_like_command(text):
-            return []
-        if self._is_noise(text):
+        if self._looks_like_command(text) or self._is_noise(text):
             return []
         return self._emit_once(text)
 
@@ -412,7 +409,7 @@ class DeployLogSummarizer:
             return self._emit_once(mapped) if mapped else []
         if stripped.startswith("env: "):
             return []
-        if text.startswith("Probing readiness at: ") or text.startswith("Probing "):
+        if text.startswith("Probing "):
             return self._emit_once("Waiting for readiness")
         if text.startswith("Waiting for GPU scheduling"):
             return [text]
@@ -425,11 +422,7 @@ class DeployLogSummarizer:
             # not each announce readiness. Emitting it directly kept it out of
             # the seen set, which is what _STICKY_MILESTONES is checked against.
             return self._emit_once(text)
-        if text.startswith("Test command:"):
-            return []
-        if text.startswith("=== OpenAI-compatible") or text == "=========================":
-            return []
-        if text.startswith("OpenCode "):
+        if text.startswith(("Test command:", "=== OpenAI-compatible", "OpenCode ", "View Deployment: ")):
             return []
         if stripped.startswith(
             (
@@ -442,11 +435,9 @@ class DeployLogSummarizer:
                 "Headers: ",
                 "- ID: ",
             )
-        ) or stripped == "Models:":
+        ) or stripped == "Models:" or text == "=========================":
             return []
         if "Created web function serve" in text and "http" in text:
-            return []
-        if text.startswith("View Deployment: "):
             return []
         if "App deployed in " in text:
             return self._emit_once("Endpoint published")
@@ -479,15 +470,13 @@ class DeployLogSummarizer:
         lowered = text.casefold()
         if "fetching prime gpu" in lowered:
             return "Finding a GPU"
-        if lowered.startswith("provisioning prime pod") or lowered.startswith("provisioning"):
+        if lowered.startswith("provisioning"):
             return "Provisioning machine"
         if "installing the portable prime" in lowered or "installing runtime" in lowered:
             return "Installing runtime"
         if "creating a secure prime tunnel" in lowered:
             return "Opening secure endpoint"
-        if "waiting for the public inference endpoint" in lowered:
-            return "Waiting for readiness"
-        if lowered.startswith("probing "):
+        if "waiting for the public inference endpoint" in lowered or lowered.startswith("probing "):
             return "Waiting for readiness"
         if "preparing deployment" in lowered:
             return "Preparing deployment"
@@ -569,38 +558,28 @@ class DeployLogSummarizer:
                 if separator and transfer.strip():
                     return f"Downloading model — {transfer.strip()}"
                 return "Downloading model"
-            if "loading the model" in detail:
-                pct = percent_in_text(text)
-                if pct is not None:
-                    return f"Loading model ({pct}%)"
-                return "Loading model"
-            if "building the runtime image" in detail:
-                pct = percent_in_text(text)
-                if pct is not None:
-                    return f"Building container image ({pct}%)"
-                return "Building container image"
+            for marker, label in (
+                ("loading the model", "Loading model"),
+                ("building the runtime image", "Building container image"),
+            ):
+                if marker in detail:
+                    pct = percent_in_text(text)
+                    return f"{label} ({pct}%)" if pct is not None else label
             if "pulling" in detail:
                 return "Pulling container image"
             return "Installing runtime"
-        if text.startswith("Prime endpoint URL ready:") or text.startswith("Prime endpoint:"):
+        if text.startswith(("Prime endpoint URL ready:", "Prime endpoint:")):
             return ""
-        if text.startswith("Attaching Prime disk") or text.startswith("Reusing Prime cache disk"):
-            return "Using cache disk"
-        if text.startswith("Created Prime cache disk"):
-            return "Created cache disk"
-        if text.startswith("Terminated failed Prime pod"):
-            return "Terminated failed machine"
-        if text.startswith("Keeping failed Prime pod"):
-            return "Keeping failed machine; billing may continue"
-        if text.startswith("Kept Prime cache disk"):
-            # Named in full: the point of the line is the disk's identity, so
-            # a collapsed milestone would remove what makes it actionable.
+        if text.startswith(("Kept Prime cache disk", "Prime cache disk")):
+            # Retain the disk's identity.
             return text
-        if text.startswith("Prime cache disk"):
-            return text
-        if text.startswith("Selected Prime offer"):
-            return "GPU ready"
-        return None
+        return _prefixed_milestone(text, (
+            (("Attaching Prime disk", "Reusing Prime cache disk"), "Using cache disk"),
+            ("Created Prime cache disk", "Created cache disk"),
+            ("Terminated failed Prime pod", "Terminated failed machine"),
+            ("Keeping failed Prime pod", "Keeping failed machine; billing may continue"),
+            ("Selected Prime offer", "GPU ready"),
+        ))
 
     def _map_vast_line(self, text: str) -> str | None:
         """Return a friendly Vast milestone, or None when the line is not Vast's.
@@ -639,38 +618,18 @@ class DeployLogSummarizer:
         if text.startswith("Vast instance state: "):
             state = text.split(": ", 1)[1].strip().casefold()
             return "Waiting for SSH" if state == "running" else "Provisioning machine"
-        if text.startswith("Vast is throttling status checks"):
-            return "Provisioning machine"
-        if text.startswith("Vast host is running but not accepting SSH yet"):
-            return "Waiting for SSH"
-        if text.startswith("Vast streaming chat verified"):
-            return "Server is ready!"
-        return None
+        return _prefixed_milestone(text, (
+            ("Vast is throttling status checks", "Provisioning machine"),
+            ("Vast host is running but not accepting SSH yet", "Waiting for SSH"),
+            ("Vast streaming chat verified", "Server is ready!"),
+        ))
 
     def _map_modal_cli_line(self, text: str) -> str | None:
-        stripped = text.strip()
-        if stripped.startswith("✓ Created objects") or stripped.startswith("Created objects"):
+        if text.strip().startswith(("✓ Created objects", "Created objects")):
             return None
         if "App deployed in " in text:
             return "Endpoint published"
-        if _MODAL_IMAGE_BUILD_RE.search(text):
-            return "Building runtime image"
-        if _MODAL_BUILDKIT_PREFIX_RE.match(stripped):
-            return "Building runtime image"
-        if _MODAL_APT_BUILD_RE.match(stripped):
-            return "Building runtime image"
-        cmake_pct = _CMAKE_BUILD_PERCENT_RE.search(text)
-        if cmake_pct is not None and (
-            "Building" in text or "Linking" in text or "Compiling" in text or text.lstrip().startswith("[")
-        ):
-            try:
-                pct = max(0, min(100, int(cmake_pct.group(1))))
-            except ValueError:
-                pct = None
-            if pct is not None:
-                return f"Building runtime image ({pct}%)"
-            return "Building runtime image"
-        return None
+        return _modal_image_milestone(text)
 
     def _map_llamacpp_line(self, text: str) -> str | None:
         if "dflash requires ctx_other to be set (this warning is normal during memory fitting)" in text:
@@ -679,9 +638,7 @@ class DeployLogSummarizer:
             return "Model cached"
         if "cache hit:" in text:
             return "Loading cached model"
-        if "cache miss" in text or "acquired download lease" in text:
-            return "Downloading model"
-        if "forcing fresh GGUF download" in text:
+        if any(marker in text for marker in ("cache miss", "acquired download lease", "forcing fresh GGUF download")):
             return "Downloading model"
         if "download in progress..." in text:
             if self._llamacpp_progress_indicates_actual_transfer(text):
@@ -699,30 +656,18 @@ class DeployLogSummarizer:
             return "Cached weights read"
         if "starting llama-server:" in text:
             return "Starting server"
-        if text.startswith("ggml_cuda_init:") or text.startswith("load_backend:"):
-            return "Initializing GPU"
-        if (
-            text.startswith("main: loading model")
-            or text.startswith("srv    load_model:")
-            or text.startswith("llama_model_loader: loaded meta data")
-        ):
-            return "Loading model metadata"
-        if text.startswith("load_tensors: loading model tensors"):
-            return "Loading model weights"
-        if text.startswith("load_tensors: offloading") or text.startswith("load_tensors: offloaded"):
-            return "Loading weights on GPU"
-        if text.startswith("common_init_from_params: warming up the model"):
-            return "Warming up model"
-        if text.startswith("main: model loaded"):
-            return "Model loaded"
-        if text.startswith("main: server is listening"):
-            return "Server listening"
-        return None
+        return _prefixed_milestone(text, (
+            (("ggml_cuda_init:", "load_backend:"), "Initializing GPU"),
+            (("main: loading model", "srv    load_model:", "llama_model_loader: loaded meta data"), "Loading model metadata"),
+            ("load_tensors: loading model tensors", "Loading model weights"),
+            (("load_tensors: offloading", "load_tensors: offloaded"), "Loading weights on GPU"),
+            ("common_init_from_params: warming up the model", "Warming up model"),
+            ("main: model loaded", "Model loaded"),
+            ("main: server is listening", "Server listening"),
+        ))
 
     def _map_vllm_line(self, text: str) -> str | None:
-        if text.startswith("Starting vLLM command:"):
-            return "Starting server"
-        if "vLLM API server version" in text:
+        if text.startswith("Starting vLLM command:") or "vLLM API server version" in text:
             return "Starting server"
         if "Resolved architecture:" in text:
             return "Loading model metadata"
@@ -759,15 +704,9 @@ class DeployLogSummarizer:
 
     def _is_noise(self, text: str) -> bool:
         stripped = text.strip()
-        if stripped.startswith(("├", "└", "│", "╭", "╰")):
-            return True
-        if stripped.startswith("✓ Initialized") or stripped.startswith("✓ Created"):
-            return True
-        if stripped.startswith("✓ App completed") or stripped.startswith("Stopping app"):
-            return True
-        if "View run at" in text:
-            return True
-        if stripped.startswith("Fetching "):
+        if "View run at" in text or stripped.startswith((
+            "├", "└", "│", "╭", "╰", "✓ Initialized", "✓ Created", "✓ App completed", "Stopping app", "Fetching ",
+        )):
             return True
         if self.backend == BackendType.LLAMACPP:
             return self._is_llamacpp_noise(text)
@@ -777,75 +716,31 @@ class DeployLogSummarizer:
     def _is_llamacpp_noise(text: str) -> bool:
         stripped = text.strip()
         return (
-            "download in progress..." in text
-            or text.startswith("llama_model_loader: - kv")
-            or text.startswith("llama_model_loader: - type")
-            or text.startswith("print_info:")
-            or text.startswith("load: ")
-            or text.startswith("system info:")
-            or text.startswith("system_info:")
-            or text.startswith("srv  log_server_r:")
-            or text.startswith("common_init_result:")
-            or text.startswith(("llama_params_fit", "common_params_fit"))
-            or text.startswith("llama_model_load_from_file_impl:")
-            or text.startswith("llama_context:")
-            or text.startswith("llama_kv_cache:")
-            or text.startswith("sched_reserve:")
-            or text.startswith("slot   load_model:")
-            or text.startswith("load_tensors:")
-            or text.startswith("main: n_parallel")
-            or text.startswith("main: starting the main loop")
-            or text.startswith("main: server is listening")
-            or text.startswith("build:")
-            or text.startswith("Running without SSL")
-            or text.startswith("init: using ")
-            or text.startswith("init: chat template")
-            or text.startswith("start: binding port")
-            or text.startswith("srv          init:")
-            or text.startswith("srv  update_slots:")
-            or text.startswith("srv    load_model: prompt cache")
-            or text.startswith("srv    load_model: use `--cache-ram")
-            or text.startswith("srv    load_model: for more info")
-            or text.startswith("srv    load_model: initializing slots")
-            or text.startswith("no implementations specified")
-            or text.startswith("warn:")
-            or stripped.startswith("📝 Saved config")
-            or stripped.startswith("{")
-            or stripped.startswith('"')
-            or stripped == "}"
-            or stripped == "Next steps:"
-            or stripped.startswith("Use the exact URL from the `Created web function serve =>")
-            or stripped.startswith("(Modal may truncate long labels and append a hash")
-            or stripped.startswith("1) Deploy the server:")
-            or stripped.startswith("2) Once deployed, curl the server")
-            or stripped.startswith("3) Faster iteration")
-            or stripped.startswith("4) Image cache behavior")
-            or stripped.startswith("Default: reuse cached image layers")
-            or stripped.startswith("Force fresh latest image pull/build:")
-            or stripped.startswith("Example: LLAMA_CPP_IMAGE_NO_CACHE=true modal deploy")
-            or stripped.startswith("modal run ")
-            or stripped.startswith("modal deploy ")
-            or stripped.startswith("curl -sS -X POST ")
-            or stripped.startswith("curl -s -X POST ")
-            or stripped.startswith("✅ Weights cached in Modal Volume")
-            or stripped.startswith("ℹ️ `--deploy` runs `modal deploy`")
-            or stripped.startswith("🚀 Deploying...")
-            or stripped.startswith("✅ Deploy triggered.")
-            or "using llama-server" in text
-            # Image-build output is summarized as "Building runtime image" by
-            # _map_modal_cli_line; the raw inner lines stay out of the summary.
-            or _MODAL_IMAGE_BUILD_RE.search(text) is not None
-            or _MODAL_BUILDKIT_PREFIX_RE.match(stripped) is not None
-            or _MODAL_APT_BUILD_RE.match(stripped) is not None
-            or (
-                _CMAKE_BUILD_PERCENT_RE.search(text) is not None
-                and (
-                    "Building" in text
-                    or "Linking" in text
-                    or "Compiling" in text
-                    or text.lstrip().startswith("[")
-                )
-            )
+            any(marker in text for marker in ("download in progress...", "using llama-server"))
+            or text.startswith((
+                "llama_model_loader: - kv", "llama_model_loader: - type", "print_info:", "load: ",
+                "system info:", "system_info:", "srv  log_server_r:", "common_init_result:",
+                "llama_params_fit", "common_params_fit", "llama_model_load_from_file_impl:",
+                "llama_context:", "llama_kv_cache:", "sched_reserve:", "slot   load_model:", "load_tensors:",
+                "main: n_parallel", "main: starting the main loop", "main: server is listening",
+                "build:", "Running without SSL", "init: using ", "init: chat template", "start: binding port",
+                "srv          init:", "srv  update_slots:", "srv    load_model: prompt cache",
+                "srv    load_model: use `--cache-ram", "srv    load_model: for more info",
+                "srv    load_model: initializing slots", "no implementations specified", "warn:",
+            ))
+            or stripped in {"}", "Next steps:"}
+            or stripped.startswith((
+                "📝 Saved config", "{", '"',
+                "Use the exact URL from the `Created web function serve =>",
+                "(Modal may truncate long labels and append a hash",
+                "1) Deploy the server:", "2) Once deployed, curl the server",
+                "3) Faster iteration", "4) Image cache behavior",
+                "Default: reuse cached image layers", "Force fresh latest image pull/build:",
+                "Example: LLAMA_CPP_IMAGE_NO_CACHE=true modal deploy", "modal run ", "modal deploy ",
+                "curl -sS -X POST ", "curl -s -X POST ", "✅ Weights cached in Modal Volume",
+                "ℹ️ `--deploy` runs `modal deploy`", "🚀 Deploying...", "✅ Deploy triggered.",
+            ))
+            or _modal_image_milestone(text) is not None
         )
 
     @staticmethod

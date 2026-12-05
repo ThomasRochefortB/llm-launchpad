@@ -11,7 +11,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
-from tempfile import NamedTemporaryFile
 from threading import Event, Lock
 from typing import Any, Literal
 from collections.abc import Generator
@@ -20,6 +19,7 @@ from ..gguf_files import GGUF_SHARD_RE, is_target_gguf
 from ..protocol.models import GgufArtifact
 from .coerce import optional_str, positive_int
 from .diagnostics import log_debug
+from .json_store import write_json_atomic
 from .hf_budget import HubLookupIncomplete
 from .gguf_metadata import (
     GgufMtpCapability,
@@ -850,15 +850,7 @@ def _serving_metadata_from_dict(payload: Any) -> GgufServingMetadata | None:
     if not isinstance(payload, dict):
         return None
     try:
-        fields: dict[str, Any] = dict(payload)
-        for name in (
-            "attention_head_count_kv_by_layer",
-            "recurrent_layers",
-            "sliding_window_pattern",
-            "feed_forward_length_by_layer",
-        ):
-            fields[name] = tuple(fields.get(name) or ())
-        layout = GgufServingMetadata(**fields)
+        layout = GgufServingMetadata.from_dict(payload)
     except (TypeError, ValueError):
         return None
     return layout if layout.architecture else None
@@ -942,25 +934,12 @@ class GgufHeaderCache:
             "entries": {key: asdict(layout) for key, layout in snapshot.items()},
         }
         target = path or _gguf_header_cache_path()
-        temporary_path: Path | None = None
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=target.parent, delete=False
-            ) as output:
-                temporary_path = Path(output.name)
-                json.dump(envelope, output)
-            temporary_path.replace(target)
+            write_json_atomic(target, envelope)
             with self._lock:
                 self._dirty = False
         except Exception as exc:
             log_debug(f"Could not persist GGUF header cache: {exc}")
-        finally:
-            if temporary_path is not None:
-                try:
-                    temporary_path.unlink(missing_ok=True)
-                except OSError:
-                    pass
 
 
 @contextmanager

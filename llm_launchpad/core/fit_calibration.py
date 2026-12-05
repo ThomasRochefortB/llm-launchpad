@@ -6,14 +6,13 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 import hashlib
 import json
-import os
 from pathlib import Path
 import re
-from tempfile import NamedTemporaryFile
 
 from ..protocol.enums import ComputeProvider
 from ..protocol.models import LLAMACPP_FIT_START_MARKER, PlacementAssessment, RuntimeTuning, ServingRequirements
 from .config import SETTINGS_DIR
+from .json_store import write_json_atomic
 from .runtime_support import load_llamacpp_support_manifest
 
 CALIBRATION_SCHEMA_VERSION = 4
@@ -80,17 +79,7 @@ def calibration_key(
 
 def _save_memory_calibration(calibration: MemoryCalibration, directory: Path) -> None:
     """Persist one observation atomically without rewriting other jobs' evidence."""
-    directory.mkdir(parents=True, exist_ok=True)
-    target = directory / f"{calibration.key}.json"
-    temporary = None
-    try:
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=directory, delete=False) as output:
-            temporary = Path(output.name)
-            json.dump(asdict(calibration), output)
-        os.replace(temporary, target)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
+    write_json_atomic(directory / f"{calibration.key}.json", asdict(calibration))
 
 
 def load_memory_calibration(key: str, path: Path | None = None) -> MemoryCalibration | None:

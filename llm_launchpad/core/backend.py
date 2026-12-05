@@ -433,96 +433,63 @@ class ModalBackend:
     @staticmethod
     def list_apps_result() -> ModalListAppsResult:
         """Return parsed app list plus diagnostics on failure."""
-        command = ["modal", "app", "list", "--json"]
+        command, result, error = ModalBackend._run_app_list("--json")
+        if result is None:
+            return ModalListAppsResult(error=error)
         try:
-            result = subprocess.run(
-                ModalBackend._resolve_command(command),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=ModalBackend._CLI_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired:
-            return ModalListAppsResult(
-                rows=None,
-                error=ModalCliError(
-                    message="Timed out while querying Modal app list.",
-                    command=tuple(command),
-                    timed_out=True,
-                ),
-            )
+            payload = json.loads(result.stdout or "[]")
         except Exception as exc:
-            return ModalListAppsResult(
-                rows=None,
-                error=ModalCliError(
-                    message=f"Failed to query Modal app list: {exc}",
-                    command=tuple(command),
-                ),
-            )
-        if result.returncode != 0:
-            return ModalListAppsResult(
-                rows=None,
-                error=_modal_cli_error_from_completed_process(
-                    command,
-                    result,
-                    fallback_message="Modal app list failed.",
-                ),
-            )
-        try:
-            payload: Any = json.loads(result.stdout or "[]")
-        except Exception as exc:
-            return ModalListAppsResult(
-                rows=None,
-                error=ModalCliError(
-                    message=f"Modal app list returned invalid JSON: {exc}",
-                    command=tuple(command),
-                    exit_code=result.returncode,
-                    stdout=result.stdout or "",
-                    stderr=result.stderr or "",
-                ),
-            )
-
-        return ModalListAppsResult(rows=_extract_modal_app_rows(payload), error=None)
+            error = _modal_cli_diagnostic(command, result, f"Modal app list returned invalid JSON: {exc}")
+            return ModalListAppsResult(error=error)
+        return ModalListAppsResult(rows=_extract_modal_app_rows(payload))
 
     @staticmethod
     def list_apps_raw_result() -> ModalTextResult:
         """Fallback: return raw app-list text plus diagnostics on failure."""
-        command = ["modal", "app", "list"]
+        _, result, error = ModalBackend._run_app_list()
+        return ModalTextResult(output=(result.stdout or "") if result is not None else None, error=error)
+
+    @staticmethod
+    def _run_app_list(*args: str) -> tuple[list[str], subprocess.CompletedProcess[str] | None, ModalCliError | None]:
+        command = ["modal", "app", "list", *args]
+        result, error = ModalBackend._run_listing_command(
+            command,
+            timeout_message="Timed out while querying Modal app list.",
+            start_message="Failed to query Modal app list",
+            failure_message="Modal app list failed.",
+        )
+        return command, result, error
+
+    @staticmethod
+    def _capture_command(
+        command: list[str], *, timeout: float, env: dict[str, str] | None = None,
+    ) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ModalBackend._resolve_command(command),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=timeout,
+            env=env,
+        )
+
+    @staticmethod
+    def _run_listing_command(
+        command: list[str], *, timeout_message: str, start_message: str, failure_message: str,
+    ) -> tuple[subprocess.CompletedProcess[str] | None, ModalCliError | None]:
         try:
-            result = subprocess.run(
-                ModalBackend._resolve_command(command),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=ModalBackend._CLI_TIMEOUT_SECONDS,
-            )
-            if result.returncode == 0:
-                return ModalTextResult(output=result.stdout or "", error=None)
-            return ModalTextResult(
-                output=None,
-                error=_modal_cli_error_from_completed_process(
-                    command,
-                    result,
-                    fallback_message="Modal app list failed.",
-                ),
-            )
+            result = ModalBackend._capture_command(command, timeout=ModalBackend._CLI_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
-            return ModalTextResult(
-                output=None,
-                error=ModalCliError(
-                    message="Timed out while querying Modal app list.",
-                    command=tuple(command),
-                    timed_out=True,
-                ),
+            return None, ModalCliError(
+                message=timeout_message, command=tuple(command), timed_out=True,
             )
         except Exception as exc:
-            return ModalTextResult(
-                output=None,
-                error=ModalCliError(
-                    message=f"Failed to query Modal app list: {exc}",
-                    command=tuple(command),
-                ),
+            return None, ModalCliError(message=f"{start_message}: {exc}", command=tuple(command))
+        if result.returncode != 0:
+            return None, _modal_cli_diagnostic(
+                command, result, f"{failure_message} {_process_failure_detail(result)}",
             )
+        return result, None
 
     @staticmethod
     def billing_report_json() -> tuple[Any | None, str | None]:
@@ -541,13 +508,7 @@ class ModalBackend:
         for prefix in prefixes:
             command = ["modal", *prefix, "billing", operation, "--for", "this month", "--json"]
             try:
-                result = subprocess.run(
-                    ModalBackend._resolve_command(command),
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                    timeout=ModalBackend._CLI_TIMEOUT_SECONDS,
-                )
+                result = ModalBackend._capture_command(command, timeout=ModalBackend._CLI_TIMEOUT_SECONDS)
             except subprocess.TimeoutExpired:
                 return None, f"Timed out while requesting billing {operation}."
             except FileNotFoundError:
@@ -561,9 +522,7 @@ class ModalBackend:
                 except Exception:
                     return None, f"Billing {operation} returned invalid JSON."
 
-            stderr = (result.stderr or "").strip()
-            stdout = (result.stdout or "").strip()
-            details = stderr or stdout or f"Exit code {result.returncode}"
+            details = _process_failure_detail(result)
             if not any(
                 marker in details.lower()
                 for marker in (
@@ -595,81 +554,40 @@ class ModalBackend:
         ModalBackend._volume_error_state.error = result.error
         return result.entries if result.success else None
 
+    _default_list_volume = list_volume
+
     @staticmethod
     def list_volume_result(volume_name: str, path: str = "/") -> ModalVolumeListResult:
         """List Modal Volume entries plus diagnostics on failure."""
         if _is_shutting_down():
             return ModalVolumeListResult(entries=[], error=None)
         command = ["modal", "volume", "ls", volume_name, path, "--json"]
-        try:
-            result = subprocess.run(
-                ModalBackend._resolve_command(command),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                timeout=ModalBackend._CLI_TIMEOUT_SECONDS,
-            )
-        except subprocess.TimeoutExpired:
-            return ModalVolumeListResult(
-                entries=None,
-                error=ModalCliError(
-                    message=f"Timed out while listing Modal volume '{volume_name}' at {path}.",
-                    command=tuple(command),
-                    timed_out=True,
-                ),
-            )
-        except Exception as exc:
-            return ModalVolumeListResult(
-                entries=None,
-                error=ModalCliError(
-                    message=f"Failed to list Modal volume '{volume_name}' at {path}: {exc}",
-                    command=tuple(command),
-                ),
-            )
-        if result.returncode != 0:
-            return ModalVolumeListResult(
-                entries=None,
-                error=_modal_cli_error_from_completed_process(
-                    command,
-                    result,
-                    fallback_message=f"Modal volume list failed for '{volume_name}' at {path}.",
-                ),
-            )
+        target = f"'{volume_name}' at {path}"
+        result, error = ModalBackend._run_listing_command(
+            command,
+            timeout_message=f"Timed out while listing Modal volume {target}.",
+            start_message=f"Failed to list Modal volume {target}",
+            failure_message=f"Modal volume list failed for {target}.",
+        )
+        if result is None:
+            return ModalVolumeListResult(error=error)
         try:
             payload = json.loads(result.stdout or "[]")
         except Exception as exc:
-            return ModalVolumeListResult(
-                entries=None,
-                error=ModalCliError(
-                    message=f"Modal volume list returned invalid JSON for '{volume_name}' at {path}: {exc}",
-                    command=tuple(command),
-                    exit_code=result.returncode,
-                    stdout=result.stdout or "",
-                    stderr=result.stderr or "",
-                ),
+            error = _modal_cli_diagnostic(
+                command, result, f"Modal volume list returned invalid JSON for {target}: {exc}",
             )
+            return ModalVolumeListResult(error=error)
+        if isinstance(payload, dict):
+            payload = payload.get("entries") or payload.get("items") or []
         if isinstance(payload, list):
             return ModalVolumeListResult(
                 entries=[entry for entry in payload if isinstance(entry, dict)],
-                error=None,
             )
-        if isinstance(payload, dict):
-            nested = payload.get("entries") or payload.get("items") or []
-            if isinstance(nested, list):
-                return ModalVolumeListResult(
-                    entries=[entry for entry in nested if isinstance(entry, dict)],
-                    error=None,
-                )
-        return ModalVolumeListResult(
-            entries=None,
-            error=ModalCliError(
-                message=f"Modal volume list returned an unsupported JSON shape for '{volume_name}' at {path}.",
-                command=tuple(command),
-                exit_code=result.returncode,
-                stdout=result.stdout or "",
-                stderr=result.stderr or "",
-            ),
+        error = _modal_cli_diagnostic(
+            command, result, f"Modal volume list returned an unsupported JSON shape for {target}.",
         )
+        return ModalVolumeListResult(error=error)
 
     @staticmethod
     def list_volume_recursive_result(
@@ -793,16 +711,7 @@ class ModalBackend:
         cmd = ModalBackend.build_modal_entrypoint_command(script, entrypoint, args=args)
         merged = {**os.environ, **(env or {})}
         try:
-            result = subprocess.run(
-                ModalBackend._resolve_command(cmd),
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                env=merged,
-                timeout=timeout,
-            )
-        except subprocess.TimeoutExpired:
-            return None
+            result = ModalBackend._capture_command(cmd, env=merged, timeout=timeout)
         except Exception:
             return None
         return result.returncode, result.stdout or "", result.stderr or ""
@@ -836,17 +745,17 @@ class ModalBackend:
 # Internal helpers
 # ------------------------------------------------------------------
 
-def _modal_cli_error_from_completed_process(
-    command: list[str],
-    result: subprocess.CompletedProcess[str],
-    *,
-    fallback_message: str,
-) -> ModalCliError:
+def _process_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
     stderr = (result.stderr or "").strip()
     stdout = (result.stdout or "").strip()
-    details = stderr or stdout or f"Exit code {result.returncode}"
+    return stderr or stdout or f"Exit code {result.returncode}"
+
+
+def _modal_cli_diagnostic(
+    command: list[str], result: subprocess.CompletedProcess[str], message: str,
+) -> ModalCliError:
     return ModalCliError(
-        message=f"{fallback_message} {details}",
+        message=message,
         command=tuple(command),
         exit_code=result.returncode,
         stdout=result.stdout or "",

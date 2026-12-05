@@ -7,10 +7,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import tempfile
 
 from ..protocol.models import VastDeploymentRecord
 from .config import SETTINGS_DIR
+from .json_store import write_json_atomic
 
 VAST_STATE_DIR = SETTINGS_DIR / "vast"
 
@@ -59,21 +59,12 @@ class VastState:
     def save(self, record: VastDeploymentRecord) -> None:
         directory = self.directory(record.name)
         directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        fd, name = tempfile.mkstemp(prefix="record-", dir=directory)
-        temporary = Path(name)
+        write_json_atomic(directory / "record.json", asdict(record), sync_file=True)
+        directory_fd = os.open(directory, os.O_RDONLY)
         try:
-            with os.fdopen(fd, "w") as stream:
-                json.dump(asdict(record), stream)
-                stream.flush()
-                os.fsync(stream.fileno())
-            temporary.replace(directory / "record.json")
-            directory_fd = os.open(directory, os.O_RDONLY)
-            try:
-                os.fsync(directory_fd)
-            finally:
-                os.close(directory_fd)
+            os.fsync(directory_fd)
         finally:
-            temporary.unlink(missing_ok=True)
+            os.close(directory_fd)
 
     # Written by VastSsh for one rental and useless once it is destroyed. The
     # lock file is deliberately absent: remove() runs inside locked(), and

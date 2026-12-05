@@ -1,19 +1,15 @@
 import json
 import os
-import re
 from pathlib import Path
 from typing import Any
 
 import modal
 
-
-def default_served_model_name(model_name: str | None, default: str = "llm") -> str:
-    """Local helper so this file is self-contained in Modal runtimes."""
-    candidate = (model_name or "").strip()
-    if not candidate:
-        return default
-    tail = candidate.rsplit("/", 1)[-1].strip()
-    return tail or default
+from llm_launchpad.backends.modal_env import read_bool_env as _read_bool_env
+from llm_launchpad.backends.modal_env import read_int_env as _read_int_env
+from llm_launchpad.backends.modal_env import read_optional_bool_env as _read_optional_bool_env
+from llm_launchpad.core.hf_download import describe_transport, download_path_with_fallback, download_worker_code, hf_download_env
+from llm_launchpad.core.naming import default_served_model_name
 
 
 APP_NAME = os.environ.get("MODAL_APP_NAME", "vllm-server").strip() or "vllm-server"
@@ -28,30 +24,6 @@ HF_HUB_DIR = Path(HF_CACHE_DIR) / "hub"
 def _read_str_env(name: str, default: str) -> str:
     raw = os.environ.get(name, "").strip()
     return raw or default
-
-
-def _read_int_env(name: str, default: int) -> int:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        raise RuntimeError(f"Environment variable {name} must be an integer, got: {raw!r}") from None
-
-
-def _read_bool_env(name: str, default: bool) -> bool:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return default
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _read_optional_bool_env(name: str) -> bool | None:
-    raw = os.environ.get(name, "").strip()
-    if not raw:
-        return None
-    return raw.strip().lower() in {"1", "true", "yes", "on"}
 
 
 def tool_call_flags(
@@ -141,20 +113,11 @@ hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=Tru
 vllm_cache_vol = modal.Volume.from_name("vllm-cache", create_if_missing=True)
 
 def _download_image_env() -> dict[str, str]:
-    """Download env matching the shared policy (Xet high-performance default).
-
-    Kept inline so the remote module stays self-contained; tests pin it to
-    ``core.hf_download``.
-    """
-    env = {
-        "HF_HUB_ETAG_TIMEOUT": "30",
-        "HF_HUB_DOWNLOAD_TIMEOUT": "120",
-    }
-    if HF_HUB_DISABLE_XET:
-        env["HF_HUB_DISABLE_XET"] = "1"
-    elif HF_XET_HIGH_PERFORMANCE:
-        env["HF_XET_HIGH_PERFORMANCE"] = "1"
-    return env
+    return hf_download_env(
+        disable_xet=HF_HUB_DISABLE_XET,
+        high_performance=HF_XET_HIGH_PERFORMANCE,
+        environ={},
+    )
 
 
 # The official image already ships a CUDA-built vLLM, and ``serve`` execs that
@@ -167,6 +130,13 @@ vllm_image = (
     .entrypoint([])
     .uv_pip_install("huggingface-hub")
     .env(_download_image_env())
+    .add_local_python_source(
+        "llm_launchpad.backends.modal_env",
+        "llm_launchpad.core.hf_download",
+        "llm_launchpad.core.naming",
+        "llm_launchpad.gguf_files",
+        "llm_launchpad.protocol",
+    )
 )
 
 
@@ -196,37 +166,16 @@ def predownload_model(
         "repo_id": repo_id,
         "revision": revision,
         "cache_dir": str(HF_HUB_DIR),
+        "allow_patterns": None,
         "max_workers": SNAPSHOT_MAX_WORKERS,
     }
-    worker_code = (
-        "import json, os, sys\n"
-        "from huggingface_hub import snapshot_download\n"
-        "cfg = json.loads(os.environ['LLM_LAUNCHPAD_SNAPSHOT_CFG'])\n"
-        "try:\n"
-        "    path = snapshot_download("
-        "repo_id=cfg['repo_id'],"
-        "revision=cfg.get('revision'),"
-        "cache_dir=cfg['cache_dir'],"
-        "allow_patterns=None,"
-        "max_workers=cfg.get('max_workers', 16)"
-        ")\n"
-        "except Exception as exc:\n"
-        "    print(f'LLM_LAUNCHPAD_DOWNLOAD_ERROR: {exc}', file=sys.stderr)\n"
-        "    raise\n"
-        "print(path)\n"
-    )
+    worker_code = download_worker_code("snapshot_download", "LLM_LAUNCHPAD_SNAPSHOT_CFG")
 
-    def _attempt_env(*, disable_xet: bool) -> dict[str, str]:
-        env = {**os.environ, "LLM_LAUNCHPAD_SNAPSHOT_CFG": json.dumps(payload)}
-        if disable_xet:
-            env["HF_HUB_DISABLE_XET"] = "1"
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-            return env
-        enabled = _read_bool_env("HF_HUB_DISABLE_XET", HF_HUB_DISABLE_XET)
-        if enabled:
-            env["HF_HUB_DISABLE_XET"] = "1"
-            env.pop("HF_XET_HIGH_PERFORMANCE", None)
-            return env
+    env = {**os.environ, "LLM_LAUNCHPAD_SNAPSHOT_CFG": json.dumps(payload)}
+    if _read_bool_env("HF_HUB_DISABLE_XET", HF_HUB_DISABLE_XET):
+        env["HF_HUB_DISABLE_XET"] = "1"
+        env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    else:
         env.pop("HF_HUB_DISABLE_XET", None)
         perf = _read_bool_env("HF_XET_HIGH_PERFORMANCE", HF_XET_HIGH_PERFORMANCE)
         current = (env.get("HF_XET_HIGH_PERFORMANCE") or "").strip().lower()
@@ -234,62 +183,17 @@ def predownload_model(
             env["HF_XET_HIGH_PERFORMANCE"] = "1"
         elif not perf:
             env.pop("HF_XET_HIGH_PERFORMANCE", None)
-        return env
-
-    _http_auth_re = re.compile(
-        r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?[:=\s]+|\bclient\s+error[:=\s]+)(?:401|403)\b"
-        r"|\b(?:401|403)\s+client\s+error\b|\b401\s+unauthorized\b|\b403\s+forbidden\b"
-    )
-    _http_not_found_re = re.compile(
-        r"(?:\bhttp(?:/\d(?:\.\d)?)?\s+|\bstatus(?:\s+code)?[:=\s]+|\bclient\s+error[:=\s]+)404\b"
-        r"|\b404\s+client\s+error\b|\b404\s+not\s+found\b"
-    )
-
-    def _failure_kind(stderr: str) -> str | None:
-        text = (stderr or "").lower()
-        if not text.strip():
-            return None
-        if _http_auth_re.search(text) or any(m in text for m in ("unauthorized", "forbidden", "invalid token", "gated repo", "access denied")):
-            return "auth"
-        if _http_not_found_re.search(text) or any(m in text for m in ("repository not found", "repo not found", "revision not found", "no such revision", "entry not found", "does not exist")):
-            return "not_found"
-        if any(m in text for m in ("no space left", "disk quota", "enospc", "no space on device", "volume out of space")):
-            return "no_space"
-        return None
 
     def _run(env: dict[str, str]) -> tuple[int, str, str]:
-        transport = "http" if (env.get("HF_HUB_DISABLE_XET") or "").strip().lower() in {"1", "true", "yes", "on"} else (
-            "xet-high-performance" if (env.get("HF_XET_HIGH_PERFORMANCE") or "").strip().lower() in {"1", "true", "yes", "on"} else "xet"
-        )
-        print(f"⬇️ downloading {repo_id} with transport={transport}")
+        print(f"⬇️ downloading {repo_id} with transport={describe_transport(env)}")
         completed = subprocess.run(
             [sys.executable, "-c", worker_code], env=env, capture_output=True, text=True
         )
         return completed.returncode, (completed.stdout or "").strip(), completed.stderr or ""
 
-    env = _attempt_env(disable_xet=False)
-    returncode, stdout, stderr = _run(env)
-    if returncode == 0 and stdout.splitlines():
-        path = stdout.splitlines()[-1].strip()
-        hf_cache_vol.commit()
-        return {"repo_id": repo_id, "revision": revision, "path": path}
-    kind = _failure_kind(stderr)
-    last_line = stderr.strip().splitlines()[-1] if stderr.strip() else "unknown"
-    if kind is not None:
-        raise RuntimeError(f"snapshot_download failed ({kind}): {last_line}")
-    if not _read_bool_env("HF_HUB_DISABLE_XET", HF_HUB_DISABLE_XET):
-        print("⬇️ snapshot_download failed over Xet; retrying once with HF_HUB_DISABLE_XET=1")
-        fallback_code, fallback_out, fallback_err = _run(_attempt_env(disable_xet=True))
-        if fallback_code == 0 and fallback_out.splitlines():
-            path = fallback_out.splitlines()[-1].strip()
-            hf_cache_vol.commit()
-            return {"repo_id": repo_id, "revision": revision, "path": path}
-        fallback_last = fallback_err.strip().splitlines()[-1] if fallback_err.strip() else "unknown"
-        raise RuntimeError(
-            f"snapshot_download failed with exit code {fallback_code} "
-            f"after retrying with HF_HUB_DISABLE_XET=1. Last error: {fallback_last}"
-        )
-    raise RuntimeError(f"snapshot_download failed with exit code {returncode}. Last error: {last_line}")
+    path = download_path_with_fallback(_run, env, label="snapshot_download", marker="⬇️")
+    hf_cache_vol.commit()
+    return {"repo_id": repo_id, "revision": revision, "path": path}
 
 
 try:
@@ -402,4 +306,3 @@ def main(preload: bool = False) -> None:
     result = predownload_model.remote(DEPLOY_MODEL_NAME, DEPLOY_MODEL_REVISION)
     action = "Preloaded" if preload else "Smoke-verified"
     print(f"{action} {result.get('repo_id', DEPLOY_MODEL_NAME)} at {result.get('path', '')}")
-

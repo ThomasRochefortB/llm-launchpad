@@ -1,9 +1,4 @@
-"""Runtime construction shared by providers that bootstrap their own hosts.
-
-Modal deploys an app whose entrypoint owns these decisions. Prime and Vast
-hand a container a command line, so both have to build the same one. Anything
-here has two real callers; provider-specific bootstrap stays with its provider.
-"""
+"""Shared runtime command construction and model staging."""
 
 from __future__ import annotations
 
@@ -12,7 +7,7 @@ import hashlib
 from pathlib import PurePosixPath
 import shlex
 
-from ..protocol.models import LLAMACPP_FIT_START_MARKER, DeploymentConfig, GgufArtifact
+from ..protocol.models import LLAMACPP_FIT_START_MARKER, DeploymentConfig, EngramTable, GgufArtifact, ProjectorArtifact
 from .coerce import positive_int
 from .hf_download import hf_download_env
 
@@ -209,6 +204,49 @@ llp_stage_gguf() (
     return setup, str(directory / artifact.entrypoint)
 
 
+def stage_llamacpp_model(
+    config: DeploymentConfig, *, repo: str, quant: str, pinned_root: str, staging_dir: str,
+) -> tuple[str, list[str], str | None]:
+    """Stage pinned or quant-selected weights and return the server's model arguments."""
+    excluded_shard = config.engram_table.replaced_shard if config.engram_table else None
+    if config.gguf_artifact is not None:
+        setup, model_path = stage_pinned_gguf(
+            repo, config.gguf_artifact, root=pinned_root, excluded_shard=excluded_shard,
+        )
+        return setup, ["--model", model_path], None
+    setup, (_, weights_args_path) = gguf_stage_command(
+        repo_id=repo,
+        revision=None,
+        quant=quant,
+        dest_dir=staging_dir,
+        cache_dir=f"{staging_dir}/hf-hub",
+        exclude_files=[excluded_shard] if excluded_shard else None,
+    )
+    return setup, ["--hf-repo", f"{repo}:{quant}", "--hf-file", GGUF_FILE_PLACEHOLDER], weights_args_path
+
+
+def llamacpp_fit_relevant_args(arguments: Sequence[str]) -> list[str]:
+    """Keep memory-affecting server flags that llama-fit-params understands."""
+    supported = {
+        "-c", "--ctx-size", "-b", "--batch-size", "-ub", "--ubatch-size",
+        "-ctk", "--cache-type-k", "-ctv", "--cache-type-v",
+        "-ngl", "--n-gpu-layers", "--gpu-layers", "-fa", "--flash-attn",
+        "-fitt", "--fit-target",
+    }
+    result: list[str] = []
+    index = 0
+    while index < len(arguments):
+        token = arguments[index]
+        flag, equals, _value = token.partition("=")
+        index += 1
+        if flag in supported:
+            result.append(token)
+            if not equals and index < len(arguments):
+                result.append(arguments[index])
+                index += 1
+    return result
+
+
 def llamacpp_fit_marker(config: DeploymentConfig) -> str:
     """Bind the native server's projection to the selected placement."""
     assessment = config.placement_assessment
@@ -296,7 +334,7 @@ PRIME_API_KEY_PLACEHOLDER = "@@llm-launchpad-prime-api-key@@"
 def gguf_exec_command(
     arguments: Sequence[str],
     *,
-    weights_args_path: str,
+    weights_args_path: str | None,
     file_flag: str = "--hf-file",
 ) -> str:
     """Build the llama-server exec line, pinned to the staged shard if there is one.
@@ -316,6 +354,8 @@ def gguf_exec_command(
     path, and the path this provider was certified on before staging existed.
     """
 
+    if weights_args_path is None:
+        return "exec " + shlex.join(arguments)
     quoted_path = shlex.quote(weights_args_path)
     arg_list = list(arguments)
     joined = shlex.join(arg_list)
@@ -377,56 +417,30 @@ def gguf_stage_args(
 
 
 def projector_setup(config: DeploymentConfig, *, root: str) -> tuple[str, str]:
-    """Stage the exact projector atomically under ``root``.
-
-    Returns the shell prelude and the resulting path. Both llama.cpp runtimes
-    ship curl, and ``$HF_TOKEN`` survives shlex.join literally so the container
-    shell expands it; the header is omitted entirely when no token is set,
-    because an empty Bearer makes Hugging Face reject public files that an
-    unauthenticated request would have served.
-    """
-
-    from huggingface_hub import hf_hub_url
-
+    """Return the setup prelude and local path for the exact vision projector."""
     artifact = config.vision.projector if config.vision else None
     if artifact is None:
         raise ValueError("Vision enabled without a resolved projector.")
-    identity = hashlib.sha256(
-        f"{artifact.repo_id}@{artifact.revision}/{artifact.filename}".encode()
-    ).hexdigest()
-    path = f"{root}/projectors/{identity}.gguf"
-    quoted = shlex.quote(path)
-    url = hf_hub_url(artifact.repo_id, artifact.filename, revision=artifact.revision)
-    size_check = (
-        f'[ "$(stat -c %s {quoted})" = {artifact.size_bytes} ]'
-        if artifact.size_bytes
-        else f"[ -s {quoted} ]"
-    )
-    setup = (
-        f"mkdir -p {shlex.quote(root + '/projectors')} || exit $?; "
-        f"if ! {size_check}; then "
-        f"curl --fail --location --retry 3 --connect-timeout 20 "
-        '${HF_TOKEN:+--header "Authorization: Bearer $HF_TOKEN"} '
-        f'{shlex.quote(url)} -o {quoted}.tmp '
-        f"&& mv {quoted}.tmp {quoted} || exit $?; fi; "
-        f"{size_check} || exit 1; "
-        f'[ "$(head -c 4 {quoted})" = GGUF ] || exit 1; '
-    )
-    return setup, path
+    return _gguf_sidecar_setup(artifact, directory=f"{root}/projectors", extension=".gguf")
 
 
 def engram_setup(config: DeploymentConfig, *, root: str) -> tuple[str, str]:
     """Stage a revision-pinned external Engram (--ple) GGUF atomically under ``root``."""
-
-    from huggingface_hub import hf_hub_url
-
     artifact = config.engram_table
     if artifact is None:
         raise ValueError("External Engram table requested without a resolved artifact.")
+    return _gguf_sidecar_setup(artifact, directory=f"{root}/engrams", extension=".gguf_file")
+
+
+def _gguf_sidecar_setup(
+    artifact: ProjectorArtifact | EngramTable, *, directory: str, extension: str,
+) -> tuple[str, str]:
+    from huggingface_hub import hf_hub_url
+
     identity = hashlib.sha256(
         f"{artifact.repo_id}@{artifact.revision}/{artifact.filename}".encode()
     ).hexdigest()
-    path = f"{root}/engrams/{identity}.gguf_file"
+    path = f"{directory}/{identity}{extension}"
     quoted = shlex.quote(path)
     url = hf_hub_url(artifact.repo_id, artifact.filename, revision=artifact.revision)
     size_check = (
@@ -434,8 +448,10 @@ def engram_setup(config: DeploymentConfig, *, root: str) -> tuple[str, str]:
         if artifact.size_bytes
         else f"[ -s {quoted} ]"
     )
+    # Expand the token inside the container. Omit the header for public
+    # downloads; Hugging Face rejects an empty Bearer.
     setup = (
-        f"mkdir -p {shlex.quote(root + '/engrams')} || exit $?; "
+        f"mkdir -p {shlex.quote(directory)} || exit $?; "
         f"if ! {size_check}; then "
         f"curl --fail --location --retry 3 --connect-timeout 20 "
         '${HF_TOKEN:+--header "Authorization: Bearer $HF_TOKEN"} '
