@@ -331,39 +331,16 @@ def plan_from_request(
         RuntimeTuning,
         VisionCapabilities,
     )
+    from .quick_deploy import _shared_inputs
 
     resolved_request = resolve_request_identity(request)
     return ResolvedDeploymentPlan(
+        **_shared_inputs(resolved_request, ResolvedDeploymentPlan),
         request=resolved_request,
-        backend=resolved_request.backend,
-        provider=resolved_request.provider,
-        intent=resolved_request.intent,
-        do_warmup=resolved_request.do_warmup,
-        show_debug_logs=resolved_request.show_debug_logs,
         vision=cast("VisionCapabilities | None", vision),
-        projector_repo=resolved_request.projector_repo,
-        projector_revision=resolved_request.projector_revision,
-        projector_file=resolved_request.projector_file,
-        image_limit=resolved_request.image_limit,
-        mm_processor_kwargs=resolved_request.mm_processor_kwargs,
-        llamacpp=resolved_request.llamacpp,
-        vllm=resolved_request.vllm,
-        gpu_type=resolved_request.gpu_type,
-        gpu_count=resolved_request.gpu_count,
-        required_vram_gb=resolved_request.required_vram_gb,
-        serving_requirements=resolved_request.serving_requirements,
         runtime_tuning=cast("RuntimeTuning | None", runtime_tuning),
         placement_assessment=cast("PlacementAssessment | None", placement_assessment),
         reasoning=cast("ReasoningCapabilities | None", reasoning),
-        max_context_tokens=resolved_request.max_context_tokens,
-        max_output_tokens=resolved_request.max_output_tokens,
-        instance_name=resolved_request.instance_name,
-        app_name=resolved_request.app_name,
-        function_slug=resolved_request.function_slug,
-        provider_options=resolved_request.provider_options,
-        cost_scenario_id=resolved_request.cost_scenario_id,
-        output_tokens_per_month=resolved_request.output_tokens_per_month,
-        price_per_hour_usd=resolved_request.price_per_hour_usd,
     )
 
 

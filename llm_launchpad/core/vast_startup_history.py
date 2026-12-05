@@ -13,11 +13,11 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 from typing import Any
 
 from .config import SETTINGS_DIR
+from .json_store import write_json_atomic
 
 VAST_STARTUP_HISTORY_PATH = SETTINGS_DIR / "vast" / "startup_history.json"
 
@@ -128,15 +128,7 @@ def record_vast_startup(
     try:
         target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(target.parent, 0o700)
-        fd, name = tempfile.mkstemp(prefix="startup-history-", dir=target.parent)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(history, stream, indent=2, sort_keys=True)
-                stream.flush()
-                os.fsync(stream.fileno())
-            Path(name).replace(target)
-        finally:
-            Path(name).unlink(missing_ok=True)
+        write_json_atomic(target, history, indent=2, sort_keys=True, sync_file=True)
     except OSError:
         return
 

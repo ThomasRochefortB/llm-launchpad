@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -398,66 +399,51 @@ class PrimeBackend:
             params["gpu_count"] = gpu_count
         if disk_id:
             params["disks"] = [disk_id]
-        rows: list[ComputeOffer] = []
+        rows = (
+            parse_prime_offer(item)
+            for item in self._iter_availability("/availability/gpus", params)
+        )
+        return [row for row in rows if is_prime_gpu_offer(row) and prime_offer_matches_location(row, region)]
+
+    def _iter_availability(
+        self, path: str, params: dict[str, Any] | None = None,
+    ) -> Iterator[dict[str, Any]]:
+        query = params or {}
+        page_size = 100
         page = 1
         while True:
             payload = self._request(
-                "GET", "/availability/gpus", params={**params, "page": page, "page_size": 100}
+                "GET", path, params={**query, "page": page, "page_size": page_size},
             )
-            page_rows = payload.get("items", []) if isinstance(payload, dict) else []
-            rows.extend(parse_prime_offer(item) for item in page_rows if isinstance(item, dict))
-            if len(page_rows) < 100:
-                break
-            if isinstance(payload, dict) and payload.get("totalCount") is not None:
-                try:
-                    total = int(payload.get("totalCount", 0))
-                except (TypeError, ValueError):
-                    total = 0
-                if total and page * 100 >= total:
-                    break
+            payload = _dict(payload)
+            page_rows = payload.get("items", [])
+            yield from (item for item in page_rows if isinstance(item, dict))
+            if len(page_rows) < page_size:
+                return
+            total = _optional_int(payload.get("totalCount"))
+            if total and page * page_size >= total:
+                return
             page += 1
-        rows = [row for row in rows if is_prime_gpu_offer(row)]
-        return [row for row in rows if prime_offer_matches_location(row, region)]
 
     def list_disk_offers(self) -> list[PrimeDiskOffer]:
         """Return live persistent-disk availability without leaking provider shapes."""
         rows: list[PrimeDiskOffer] = []
-        page = 1
-        while True:
-            payload = self._request(
-                "GET",
-                "/availability/disks",
-                params={"page": page, "page_size": 100},
-            )
-            page_rows = payload.get("items", []) if isinstance(payload, dict) else []
-            for item in page_rows:
-                if not isinstance(item, dict):
-                    continue
-                spec = _dict(item.get("spec"))
-                rows.append(
-                    PrimeDiskOffer(
-                        cloud_id=str(item.get("cloudId") or ""),
-                        provider_name=str(item.get("provider") or ""),
-                        data_center=str(item.get("dataCenter") or ""),
-                        country=str(item.get("country") or ""),
-                        region=str(item.get("region") or ""),
-                        stock_status=str(item.get("stockStatus") or ""),
-                        price_per_gb_hour=optional_float(spec.get("pricePerUnit")),
-                        minimum_size_gb=_optional_int(spec.get("minCount")),
-                        maximum_size_gb=_optional_int(spec.get("maxCount")),
-                        raw=item,
-                    )
+        for item in self._iter_availability("/availability/disks"):
+            spec = _dict(item.get("spec"))
+            rows.append(
+                PrimeDiskOffer(
+                    cloud_id=str(item.get("cloudId") or ""),
+                    provider_name=str(item.get("provider") or ""),
+                    data_center=str(item.get("dataCenter") or ""),
+                    country=str(item.get("country") or ""),
+                    region=str(item.get("region") or ""),
+                    stock_status=str(item.get("stockStatus") or ""),
+                    price_per_gb_hour=optional_float(spec.get("pricePerUnit")),
+                    minimum_size_gb=_optional_int(spec.get("minCount")),
+                    maximum_size_gb=_optional_int(spec.get("maxCount")),
+                    raw=item,
                 )
-            if len(page_rows) < 100:
-                break
-            if isinstance(payload, dict) and payload.get("totalCount") is not None:
-                try:
-                    total = int(payload.get("totalCount", 0))
-                except (TypeError, ValueError):
-                    total = 0
-                if total and page * 100 >= total:
-                    break
-            page += 1
+            )
         return rows
 
     def create_disk(

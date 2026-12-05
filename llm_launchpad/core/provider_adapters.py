@@ -98,6 +98,20 @@ class ProviderAdapter(Protocol):
         """Stop one resource and report the confirmed outcome."""
 
 
+def _provider_listing(
+    provider: ComputeProvider, lister: Callable[[], Sequence[EndpointInfo] | None] | None = None,
+) -> ProviderListing:
+    from .providers import deployment_lister
+
+    try:
+        rows = (lister if lister is not None else deployment_lister(provider))()
+    except Exception as exc:
+        return ProviderListing(provider=provider, error=str(exc))
+    if rows is None:
+        return ProviderListing(provider=provider, error="Provider listing unavailable.")
+    return ProviderListing(provider=provider, rows=tuple(rows))
+
+
 @dataclass
 class _ModalAdapter:
     """Modal execution behind the adapter contract."""
@@ -105,18 +119,7 @@ class _ModalAdapter:
     provider: ComputeProvider = ComputeProvider.MODAL
 
     def list(self) -> ProviderListing:
-        from . import providers as _providers
-
-        lister = _providers.deployment_lister(self.provider)
-        try:
-            rows = lister()
-        except Exception as exc:
-            return ProviderListing(provider=self.provider, error=str(exc))
-        if rows is None:
-            return ProviderListing(
-                provider=self.provider, error="Provider listing unavailable."
-            )
-        return ProviderListing(provider=self.provider, rows=tuple(rows))
+        return _provider_listing(self.provider)
 
     def deploy(self, config: DeploymentConfig) -> EventStream:
         from .modal_deployment import deploy_modal
@@ -155,13 +158,7 @@ class _ModalAdapter:
                 detail=detail or "Stop did not confirm.",
             )
         if success:
-            storage, billable = _stop_consequence(resource.provider)
-            return ProviderCleanup(
-                disposition=CleanupDisposition.CONFIRMED,
-                detail=detail,
-                storage_consequence=storage,
-                remains_billable=billable,
-            )
+            return _confirmed_stop(resource.provider, detail)
         return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail)
 
 
@@ -172,17 +169,7 @@ class _PrimeAdapter:
     provider: ComputeProvider = ComputeProvider.PRIME
 
     def list(self) -> ProviderListing:
-        from .prime_backend import PrimeBackend
-
-        try:
-            rows = PrimeBackend().list_deployments()
-        except Exception as exc:
-            return ProviderListing(provider=self.provider, error=str(exc))
-        if rows is None:
-            return ProviderListing(
-                provider=self.provider, error="Provider listing unavailable."
-            )
-        return ProviderListing(provider=self.provider, rows=tuple(rows))
+        return _provider_listing(self.provider)
 
     def deploy(self, config: DeploymentConfig) -> EventStream:
         from .prime_deployment import PrimeDeploymentRunner
@@ -204,13 +191,7 @@ class _PrimeAdapter:
             return ProviderCleanup(
                 disposition=CleanupDisposition.FAILED, detail=str(exc)
             )
-        storage, billable = _stop_consequence(self.provider)
-        return ProviderCleanup(
-            disposition=CleanupDisposition.CONFIRMED,
-            detail=f"Terminated Prime pod: {pod_id}",
-            storage_consequence=storage,
-            remains_billable=billable,
-        )
+        return _confirmed_stop(self.provider, f"Terminated Prime pod: {pod_id}")
 
 
 @dataclass
@@ -220,17 +201,7 @@ class _VastAdapter:
     provider: ComputeProvider = ComputeProvider.VAST
 
     def list(self) -> ProviderListing:
-        from .vast_deployment import VastDeploymentBackend
-
-        try:
-            rows = VastDeploymentBackend().list_deployments()
-        except Exception as exc:
-            return ProviderListing(provider=self.provider, error=str(exc))
-        if rows is None:
-            return ProviderListing(
-                provider=self.provider, error="Provider listing unavailable."
-            )
-        return ProviderListing(provider=self.provider, rows=tuple(rows))
+        return _provider_listing(self.provider)
 
     def deploy(self, config: DeploymentConfig) -> EventStream:
         from .vast_deployment import VastDeploymentBackend
@@ -249,13 +220,7 @@ class _VastAdapter:
             return ProviderCleanup(
                 disposition=CleanupDisposition.FAILED, detail=str(exc)
             )
-        storage, billable = _stop_consequence(self.provider)
-        return ProviderCleanup(
-            disposition=CleanupDisposition.CONFIRMED,
-            detail="Vast rental and disk destroyed.",
-            storage_consequence=storage,
-            remains_billable=billable,
-        )
+        return _confirmed_stop(self.provider, "Vast rental and disk destroyed.")
 
 
 _ADAPTERS: dict[ComputeProvider, ProviderAdapter] = {
@@ -281,16 +246,7 @@ class _ListingAdapter:
     lister: Callable[[], Sequence[EndpointInfo] | None]
 
     def list(self) -> ProviderListing:
-
-        try:
-            rows = self.lister()
-        except Exception as exc:
-            return ProviderListing(provider=self.provider, error=str(exc))
-        if rows is None:
-            return ProviderListing(
-                provider=self.provider, error="Provider listing unavailable."
-            )
-        return ProviderListing(provider=self.provider, rows=tuple(rows))
+        return _provider_listing(self.provider, self.lister)
 
     def deploy(self, config: DeploymentConfig) -> EventStream:
         yield from provider_adapter(self.provider).deploy(config)
@@ -344,22 +300,23 @@ def stop_with_orchestrator(
             detail=detail or "Stop did not confirm.",
         )
     if success:
-        storage, billable = _stop_consequence(resource.provider)
-        return ProviderCleanup(
-            disposition=CleanupDisposition.CONFIRMED,
-            detail=detail,
-            storage_consequence=storage,
-            remains_billable=billable,
-        )
+        return _confirmed_stop(resource.provider, detail)
     return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail)
 
 
-def _stop_consequence(provider: ComputeProvider) -> tuple[str, bool]:
+def _confirmed_stop(provider: ComputeProvider, detail: str) -> ProviderCleanup:
     if provider == ComputeProvider.PRIME:
-        return "Prime cache disk is kept and remains billable.", True
-    if provider == ComputeProvider.VAST:
-        return "Vast rental disk is destroyed with the rental.", False
-    return "Shared Modal cache is kept for faster redeploys.", False
+        storage = "Prime cache disk is kept and remains billable."
+    elif provider == ComputeProvider.VAST:
+        storage = "Vast rental disk is destroyed with the rental."
+    else:
+        storage = "Shared Modal cache is kept for faster redeploys."
+    return ProviderCleanup(
+        disposition=CleanupDisposition.CONFIRMED,
+        detail=detail,
+        storage_consequence=storage,
+        remains_billable=provider == ComputeProvider.PRIME,
+    )
 
 
 def is_live_row(row: EndpointInfo) -> bool:

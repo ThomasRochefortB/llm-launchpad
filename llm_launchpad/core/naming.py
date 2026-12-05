@@ -6,8 +6,6 @@ import hashlib
 import re
 import unicodedata
 
-from coolname import generate_slug
-
 from ..protocol.enums import BackendType, ComputeProvider
 
 
@@ -56,9 +54,6 @@ def slugify_instance_name(raw: str, default: str = "default") -> str:
 
 def auto_instance_name_for_backend(backend: BackendType, model_hint: str | None) -> str:
     """Build a default instance name based on backend model context."""
-    if backend == BackendType.VLLM:
-        return slugify_instance_name(model_hint or "default")
-    # llama.cpp can use preset name or repo id as a hint; fallback still valid.
     return slugify_instance_name(model_hint or "default")
 
 
@@ -162,6 +157,8 @@ def infer_instance_from_app_name(app_name: str, backend: BackendType | None) -> 
 
 def random_function_slug() -> str:
     """Generate a random, URL-safe two-word slug for Modal function names."""
+    from coolname import generate_slug
+
     return slugify_instance_name(generate_slug(2))
 
 

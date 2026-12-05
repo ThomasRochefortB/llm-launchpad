@@ -12,7 +12,6 @@ import json
 from pathlib import Path
 import re
 from statistics import median
-from tempfile import NamedTemporaryFile
 from threading import Lock
 import time
 from typing import Any, TypeVar
@@ -60,6 +59,7 @@ from .hf_budget import (
     UnlimitedBudget,
 )
 from .hf_repo_matches import RepoMatchStore
+from .json_store import write_json_atomic
 from .naming import slugify_instance_name
 from .quant_quality import quant_bits
 from .quick_deploy import QuickDeployCatalogInfo, QuickDeployProfile
@@ -80,7 +80,7 @@ from .runtime_support import (
     evaluate_llamacpp_architecture,
     evaluate_llamacpp_mtp,
 )
-from ..protocol.enums import ServingObjective, SpeculativeDecodingMethod
+from ..protocol.enums import BackendType, ServingObjective, SpeculativeDecodingMethod
 from ..protocol.models import (
     CatalogExclusion,
     GgufArtifact,
@@ -745,107 +745,24 @@ def is_fresh_cached_quick_deploy_catalog(
 
 
 def _quick_deploy_profile_to_dict(profile: QuickDeployProfile) -> dict[str, Any]:
-    speculative = profile.speculative_decoding
-    requirements = profile.serving_requirements
-    tuning = profile.runtime_tuning
-    memory = profile.memory_estimate
-    return {
-        "id": profile.id,
-        "display_name": profile.display_name,
-        "repo_id": profile.repo_id,
-        "quant": profile.quant,
-        "gpu_type": profile.gpu_type,
-        "gpu_count": profile.gpu_count,
-        "profile_label": profile.profile_label,
-        "approx_cost_per_hour_usd": profile.approx_cost_per_hour_usd,
-        "max_context_tokens": profile.max_context_tokens,
-        "instance_slug_hint": profile.instance_slug_hint,
-        "summary": profile.summary,
-        "server_args": list(profile.server_args),
-        "required_vram_gb": profile.required_vram_gb,
-        "gpu_memory_gb": profile.gpu_memory_gb,
-        "resource_tier": profile.resource_tier,
-        "resource_tier_label": profile.resource_tier_label,
-        "source_label": profile.source_label,
-        "aa_model_id": profile.aa_model_id,
-        "aa_model_name": profile.aa_model_name,
-        "aa_model_slug": profile.aa_model_slug,
-        "aa_coding_score": profile.aa_coding_score,
-        "aa_intelligence_score": profile.aa_intelligence_score,
-        "aa_rank": profile.aa_rank,
-        "model_size_label": profile.model_size_label,
-        "context_known": profile.context_known,
-        "parameter_count_b": profile.parameter_count_b,
-        "active_parameter_count_b": profile.active_parameter_count_b,
-        "serving_metadata": asdict(profile.serving_metadata) if profile.serving_metadata else None,
-        "gguf_artifact": asdict(profile.gguf_artifact) if profile.gguf_artifact else None,
-        "backend": profile.backend.value,
-        "model_name": profile.model_name,
-        "gguf_architecture": profile.gguf_architecture,
-        "llamacpp_runtime_id": profile.llamacpp_runtime_id,
-        "speculative_decoding": (
-            {
-                "method": speculative.method.value,
-                "num_speculative_tokens": speculative.num_speculative_tokens,
-                "nextn_predict_layers": speculative.nextn_predict_layers,
-            }
-            if speculative is not None
-            else None
-        ),
-        "serving_requirements": (
-            {
-                "context_tokens": requirements.context_tokens,
-                "objective": requirements.objective.value,
-                "full_context_per_request": requirements.full_context_per_request,
-                "gpu_only": requirements.gpu_only,
-                "max_hourly_cost_usd": requirements.max_hourly_cost_usd,
-            }
-            if requirements is not None
-            else None
-        ),
-        "runtime_tuning": (
-            {
-                "parallel_slots": tuning.parallel_slots,
-                "batch_size": tuning.batch_size,
-                "ubatch_size": tuning.ubatch_size,
-                "cache_type_k": tuning.cache_type_k,
-                "cache_type_v": tuning.cache_type_v,
-                "flash_attention": tuning.flash_attention,
-                "gpu_layers": tuning.gpu_layers,
-                "fit_target_mib": tuning.fit_target_mib,
-            }
-            if tuning is not None
-            else None
-        ),
-        "memory_estimate": (
-            {
-                "weights_gb": memory.weights_gb,
-                "kv_cache_gb": memory.kv_cache_gb,
-                "compute_gb": memory.compute_gb,
-                "attention_scratch_gb": memory.attention_scratch_gb,
-                "speculative_gb": memory.speculative_gb,
-                "reserve_gb": memory.reserve_gb,
-                "total_gb": memory.total_gb,
-                "per_device_required_gb": list(memory.per_device_required_gb),
-                "confidence": memory.confidence,
-                "source": memory.source,
-                "total_layer_count": memory.total_layer_count,
-                "recurrent_gb": memory.recurrent_gb,
-                "recurrent_state_copies": memory.recurrent_state_copies,
-                "layer_cache_bytes": list(memory.layer_cache_bytes),
-            }
-            if memory is not None
-            else None
-        ),
-    }
+    payload = asdict(profile)
+    payload["backend"] = profile.backend.value
+    payload["server_args"] = list(profile.server_args)
+    if profile.speculative_decoding is not None:
+        payload["speculative_decoding"]["method"] = profile.speculative_decoding.method.value
+    if profile.serving_requirements is not None:
+        payload["serving_requirements"]["objective"] = profile.serving_requirements.objective.value
+    if payload["runtime_tuning"] is not None:
+        # The cache stores speculation once, on the profile.
+        del payload["runtime_tuning"]["speculative_decoding"]
+    if profile.memory_estimate is not None:
+        payload["memory_estimate"]["per_device_required_gb"] = list(profile.memory_estimate.per_device_required_gb)
+        payload["memory_estimate"]["layer_cache_bytes"] = list(profile.memory_estimate.layer_cache_bytes)
+    return payload
 
 
 def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
     if not isinstance(payload, dict):
-        return None
-    try:
-        from ..protocol.enums import BackendType
-    except Exception:
         return None
     try:
         backend = BackendType(str(payload.get("backend") or "llamacpp"))
@@ -876,24 +793,14 @@ def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
         speculative_decoding=speculative,
     )
     memory = _memory_estimate_from_dict(payload.get("memory_estimate"))
-    layout = payload.get("serving_metadata")
     try:
-        if isinstance(layout, dict):
-            fields: dict[str, Any] = dict(layout)
-            for name in (
-                "attention_head_count_kv_by_layer", "recurrent_layers",
-                "sliding_window_pattern", "feed_forward_length_by_layer",
-            ):
-                fields[name] = tuple(fields.get(name) or ())
-            layout = GgufServingMetadata(**fields)
-        else:
-            layout = None
+        layout = payload.get("serving_metadata")
         artifact = payload.get("gguf_artifact")
         return QuickDeployProfile(
             gguf_artifact=GgufArtifact(
                 artifact["revision"], tuple((name, size) for name, size in artifact["files"])
             ) if isinstance(artifact, dict) else None,
-            serving_metadata=layout,
+            serving_metadata=GgufServingMetadata.from_dict(layout) if isinstance(layout, dict) else None,
             context_known=payload.get("context_known") is not False,
             parameter_count_b=float(payload["parameter_count_b"]) if payload.get("parameter_count_b") else None,
             active_parameter_count_b=float(payload["active_parameter_count_b"]) if payload.get("active_parameter_count_b") else None,
@@ -1027,16 +934,10 @@ def _memory_estimate_from_dict(payload: Any) -> MemoryEstimate | None:
 
 
 def _quick_deploy_catalog_info_to_dict(info: QuickDeployCatalogInfo) -> dict[str, Any]:
-    return {
-        "source_label": info.source_label,
-        "generated_at": info.generated_at,
-        "attribution": info.attribution,
-        "is_fallback": info.is_fallback,
-        "is_live": info.is_live,
-        "ready": info.ready,
-        "error": info.error,
-        "exclusions": [asdict(row) for row in info.exclusions],
-    }
+    payload = asdict(info)
+    del payload["refreshing"]
+    payload["exclusions"] = list(payload["exclusions"])
+    return payload
 
 
 def _quick_deploy_catalog_info_from_dict(payload: Any) -> QuickDeployCatalogInfo | None:
@@ -1080,22 +981,10 @@ def _write_quick_deploy_catalog_cache(
         "profiles": [_quick_deploy_profile_to_dict(profile) for profile in profiles],
     }
     path = cache_path or _quick_deploy_catalog_cache_path()
-    temporary_path = None
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as output:
-            temporary_path = Path(output.name)
-            json.dump(envelope, output, indent=2)
-            output.write("\n")
-        temporary_path.replace(path)
+        write_json_atomic(path, envelope, indent=2, newline=True)
     except Exception:
         return
-    finally:
-        if temporary_path is not None:
-            try:
-                temporary_path.unlink(missing_ok=True)
-            except OSError:
-                pass
 
 
 def _read_quick_deploy_catalog_cache(
@@ -2503,47 +2392,61 @@ def _profiles_for_quant(
             rejected.append("Hybrid attention memory layout is incomplete; GPU fit cannot be verified. Refresh model metadata to retry.")
         return []
     required_vram_gb = memory_estimate.total_gb
-    # An unplaced recipe must reflect genuinely missing capacity, not a
-    # fallback GPU list invented for display: without this, an empty catalog
-    # could never produce one because the static fallback always fits.
-    allow_fallback_gpus = not include_unplaced
-    selections = (
-        (
-            "cheap",
-            _select_gpu_shape(
-                quant,
-                required_vram_gb,
-                modal_gpu_catalog,
-                memory_estimate=memory_estimate,
-                allow_fallback_gpus=allow_fallback_gpus,
-            ),
-        ),
-        (
-            "rtx-pro",
-            _select_gpu_shape(
-                quant,
-                required_vram_gb,
-                modal_gpu_catalog,
-                gpu_type="RTX-PRO-6000",
-                memory_estimate=memory_estimate,
-                allow_fallback_gpus=allow_fallback_gpus,
-            ),
-        ),
-        (
-            "b200",
-            _select_gpu_shape(
-                quant,
-                required_vram_gb,
-                modal_gpu_catalog,
-                gpu_type="B200",
-                memory_estimate=memory_estimate,
-                allow_fallback_gpus=allow_fallback_gpus,
-            ),
-        ),
+    quant_slug = _quant_slug(quant)
+    model_size = _MODEL_SIZE_LABELS[size_bucket] if size_bucket is not None else None
+    summary = (
+        f"Artificial Analysis-ranked {model_size} "
+        "open-weight model matched to verified Hugging Face GGUF weights."
+        if aa_candidate is not None and model_size is not None
+        else "Live Hugging Face trending GGUF model matched to current Modal GPU pricing."
     )
+
+    def build_profile(resource_tier: str, selection: _GpuSelection | None) -> QuickDeployProfile:
+        return QuickDeployProfile(
+            id=_stable_profile_id(repo_id, quant_slug, resource_tier),
+            display_name=display_name,
+            repo_id=repo_id,
+            quant=selection.quant if selection else quant,
+            gpu_type=selection.gpu_type if selection else "",
+            gpu_count=selection.gpu_count if selection else 0,
+            profile_label=_RESOURCE_TIER_DESCRIPTIONS.get(resource_tier, "No priced Modal placement"),
+            resource_tier=resource_tier,
+            resource_tier_label=_RESOURCE_TIER_LABELS.get(resource_tier),
+            approx_cost_per_hour_usd=round(selection.cost_per_hour_usd, 2) if selection else 0.0,
+            max_context_tokens=context_tokens,
+            instance_slug_hint=f"{slug_hint}-{quant_slug}-{resource_tier}",
+            summary=summary,
+            server_args=compile_server_args(requirements, runtime_tuning),
+            required_vram_gb=round(selection.required_vram_gb if selection else required_vram_gb, 1),
+            gpu_memory_gb=modal_gpu_capacity_gib(selection.gpu_type) if selection else None,
+            source_label="Artificial Analysis" if aa_candidate else "Hugging Face trending",
+            aa_model_id=(aa_candidate.aa_model_id or None) if aa_candidate else None,
+            aa_model_name=aa_candidate.name if aa_candidate else None,
+            aa_model_slug=(aa_candidate.slug or None) if aa_candidate else None,
+            aa_coding_score=aa_candidate.coding_score if aa_candidate else None,
+            aa_intelligence_score=aa_candidate.intelligence_score if aa_candidate else None,
+            aa_rank=aa_candidate.rank if aa_candidate else None,
+            model_size_label=model_size,
+            gguf_architecture=metadata.architecture,
+            llamacpp_runtime_id=llamacpp_runtime_id,
+            speculative_decoding=speculative_decoding,
+            serving_requirements=requirements,
+            runtime_tuning=runtime_tuning,
+            memory_estimate=memory_estimate,
+        )
+
     profiles: list[QuickDeployProfile] = []
     profile_index_by_shape: dict[tuple[str, int], int] = {}
-    for resource_tier, selection in selections:
+    for resource_tier, gpu_type in (("cheap", None), ("rtx-pro", "RTX-PRO-6000"), ("b200", "B200")):
+        # Only real catalog capacity counts when a recipe can be left unplaced.
+        selection = _select_gpu_shape(
+            quant,
+            required_vram_gb,
+            modal_gpu_catalog,
+            gpu_type=gpu_type,
+            memory_estimate=memory_estimate,
+            allow_fallback_gpus=not include_unplaced,
+        )
         if selection is None:
             continue
         shape = (selection.gpu_type, selection.gpu_count)
@@ -2564,80 +2467,14 @@ def _profiles_for_quant(
             )
             continue
         profile_index_by_shape[shape] = len(profiles)
-        quant_slug = _quant_slug(quant)
-        profiles.append(
-            QuickDeployProfile(
-                id=_stable_profile_id(repo_id, quant_slug, resource_tier),
-                display_name=display_name,
-                repo_id=repo_id,
-                quant=selection.quant,
-                gpu_type=selection.gpu_type,
-                gpu_count=selection.gpu_count,
-                profile_label=_RESOURCE_TIER_DESCRIPTIONS[resource_tier],
-                resource_tier=resource_tier,
-                resource_tier_label=_RESOURCE_TIER_LABELS[resource_tier],
-                approx_cost_per_hour_usd=round(selection.cost_per_hour_usd, 2),
-                max_context_tokens=context_tokens,
-                instance_slug_hint=f"{slug_hint}-{quant_slug}-{resource_tier}",
-                summary=(
-                    f"Artificial Analysis-ranked {_MODEL_SIZE_LABELS[size_bucket]} "
-                    "open-weight model matched to verified Hugging Face GGUF weights."
-                    if aa_candidate is not None and size_bucket is not None
-                    else "Live Hugging Face trending GGUF model matched to current "
-                    "Modal GPU pricing."
-                ),
-                server_args=compile_server_args(requirements, runtime_tuning),
-                required_vram_gb=round(selection.required_vram_gb, 1),
-                gpu_memory_gb=modal_gpu_capacity_gib(selection.gpu_type),
-                source_label=(
-                    "Artificial Analysis"
-                    if aa_candidate is not None
-                    else "Hugging Face trending"
-                ),
-                aa_model_id=(aa_candidate.aa_model_id or None) if aa_candidate else None,
-                aa_model_name=aa_candidate.name if aa_candidate else None,
-                aa_model_slug=aa_candidate.slug or None if aa_candidate else None,
-                aa_coding_score=aa_candidate.coding_score if aa_candidate else None,
-                aa_intelligence_score=(
-                    aa_candidate.intelligence_score if aa_candidate else None
-                ),
-                aa_rank=aa_candidate.rank if aa_candidate else None,
-                model_size_label=(
-                    _MODEL_SIZE_LABELS[size_bucket] if size_bucket is not None else None
-                ),
-                gguf_architecture=metadata.architecture,
-                llamacpp_runtime_id=llamacpp_runtime_id,
-                speculative_decoding=speculative_decoding,
-                serving_requirements=requirements,
-                runtime_tuning=runtime_tuning,
-                memory_estimate=memory_estimate,
-            )
-        )
+        profiles.append(build_profile(resource_tier, selection))
     if not profiles:
         if include_unplaced:
             # Keep the recipe discoverable even when the current Modal catalog
             # has no priced topology for it: other providers may still serve
             # it, and dropping it here would hide that. The zeroed shape marks
             # it as unplaced rather than deployable.
-            quant_slug = _quant_slug(quant)
-            profiles.append(
-                _unplaced_profile(
-                    repo_id=repo_id,
-                    display_name=display_name,
-                    slug_hint=slug_hint,
-                    context_tokens=context_tokens,
-                    quant=quant,
-                    quant_slug=quant_slug,
-                    metadata=metadata,
-                    requirements=requirements,
-                    runtime_tuning=runtime_tuning,
-                    memory_estimate=memory_estimate,
-                    aa_candidate=aa_candidate,
-                    size_bucket=size_bucket,
-                    llamacpp_runtime_id=llamacpp_runtime_id,
-                    speculative_decoding=speculative_decoding,
-                )
-            )
+            profiles.append(build_profile("unplaced", None))
         elif rejected is not None:
             reason = (
                 f"{quant}: estimated {required_vram_gb:,.0f} GiB at {context_tokens:,} tokens "
@@ -2654,79 +2491,6 @@ def _profiles_for_quant(
                 )
             rejected.append(reason)
     return profiles
-
-
-def _unplaced_profile(
-    *,
-    repo_id: str,
-    display_name: str,
-    slug_hint: str,
-    context_tokens: int,
-    quant: str,
-    quant_slug: str,
-    metadata: GgufQuantMetadata,
-    requirements: ServingRequirements,
-    runtime_tuning: RuntimeTuning,
-    memory_estimate: MemoryEstimate,
-    aa_candidate: AAModelCandidate | None,
-    size_bucket: ModelSizeBucket | None,
-    llamacpp_runtime_id: str,
-    speculative_decoding: SpeculativeDecodingConfig | None,
-) -> QuickDeployProfile:
-    """Build a provider-independent recipe with no current Modal placement.
-
-    The catalog used to drop a quantization entirely when the Modal price list
-    had no topology for it, so Prime and Vast never saw the recipe even when
-    they could serve it. An unplaced profile carries the same serving evidence
-    with a zeroed shape; matching treats it as a recipe to evaluate, never as
-    a deployable placement.
-    """
-    return QuickDeployProfile(
-        id=_stable_profile_id(repo_id, quant_slug, "unplaced"),
-        display_name=display_name,
-        repo_id=repo_id,
-        quant=quant,
-        gpu_type="",
-        gpu_count=0,
-        profile_label="No priced Modal placement",
-        approx_cost_per_hour_usd=0.0,
-        max_context_tokens=context_tokens,
-        instance_slug_hint=f"{slug_hint}-{quant_slug}-unplaced",
-        summary=(
-            f"Artificial Analysis-ranked {_MODEL_SIZE_LABELS[size_bucket]} "
-            "open-weight model matched to verified Hugging Face GGUF weights."
-            if aa_candidate is not None and size_bucket is not None
-            else "Live Hugging Face trending GGUF model matched to current "
-            "Modal GPU pricing."
-        ),
-        server_args=compile_server_args(requirements, runtime_tuning),
-        required_vram_gb=round(memory_estimate.total_gb, 1),
-        gpu_memory_gb=None,
-        resource_tier="unplaced",
-        resource_tier_label=None,
-        source_label=(
-            "Artificial Analysis"
-            if aa_candidate is not None
-            else "Hugging Face trending"
-        ),
-        aa_model_id=(aa_candidate.aa_model_id or None) if aa_candidate else None,
-        aa_model_name=aa_candidate.name if aa_candidate else None,
-        aa_model_slug=aa_candidate.slug or None if aa_candidate else None,
-        aa_coding_score=aa_candidate.coding_score if aa_candidate else None,
-        aa_intelligence_score=(
-            aa_candidate.intelligence_score if aa_candidate else None
-        ),
-        aa_rank=aa_candidate.rank if aa_candidate else None,
-        model_size_label=(
-            _MODEL_SIZE_LABELS[size_bucket] if size_bucket is not None else None
-        ),
-        gguf_architecture=metadata.architecture,
-        llamacpp_runtime_id=llamacpp_runtime_id,
-        speculative_decoding=speculative_decoding,
-        serving_requirements=requirements,
-        runtime_tuning=runtime_tuning,
-        memory_estimate=memory_estimate,
-    )
 
 
 def _mtp_recommendation(

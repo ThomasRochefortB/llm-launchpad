@@ -5,18 +5,16 @@ which now transfers through ``hf-xet``. The knobs are environment variables
 read at import time, so they must be set before the interpreter imports the
 library -- usually via the container/image env or a fresh subprocess env.
 
-This module is the single place that decides the defaults. Modal entrypoints
-stay self-contained for remote execution, so they duplicate the two-line
-truth table rather than importing this file; the tests pin both to the same
-behavior.
+Modal images include this module so their transfer policy uses the same defaults.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
 import re
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Literal, Mapping
 
 HF_HUB_ETAG_TIMEOUT_DEFAULT = "30"
 HF_HUB_DOWNLOAD_TIMEOUT_DEFAULT = "120"
@@ -250,3 +248,55 @@ def classify_download_failure(output: str) -> str | None:
     ):
         return "no_space"
     return None
+
+
+def download_worker_code(
+    downloader: Literal["hf_hub_download", "snapshot_download"],
+    config_var: str,
+    *,
+    print_path: bool = True,
+) -> str:
+    """Build the child program so Hub sees transport flags before import."""
+    program = f"""\
+import json, os, sys
+from huggingface_hub import {downloader}
+config = json.loads(os.environ[{config_var!r}])
+try:
+    path = {downloader}(**config)
+except Exception as exc:
+    print(f'LLM_LAUNCHPAD_DOWNLOAD_ERROR: {{exc}}', file=sys.stderr)
+    raise
+"""
+    return program + ("print(path)\n" if print_path else "")
+
+
+def download_path_with_fallback(
+    run: Callable[[dict[str, str]], tuple[int, str, str]],
+    env: dict[str, str],
+    *,
+    label: str,
+    marker: str,
+) -> str:
+    """Return the Hub path from stdout, retrying transport failures once."""
+    code, stdout, stderr = run(env)
+    lines = stdout.splitlines()
+    if code == 0 and lines:
+        return lines[-1].strip()
+    last_line = stderr.strip().splitlines()[-1] if stderr.strip() else "unknown"
+    if kind := classify_download_failure(stderr):
+        raise RuntimeError(f"{label} failed ({kind}): {last_line}")
+    if env_value_is_true(env.get("HF_HUB_DISABLE_XET")):
+        raise RuntimeError(f"{label} failed with exit code {code}. Last error: {last_line}")
+
+    print(f"{marker} {label} failed over Xet; retrying once with HF_HUB_DISABLE_XET=1")
+    fallback_env = {**env, "HF_HUB_DISABLE_XET": "1"}
+    fallback_env.pop("HF_XET_HIGH_PERFORMANCE", None)
+    code, stdout, stderr = run(fallback_env)
+    lines = stdout.splitlines()
+    if code == 0 and lines:
+        return lines[-1].strip()
+    last_line = stderr.strip().splitlines()[-1] if stderr.strip() else "unknown"
+    raise RuntimeError(
+        f"{label} failed with exit code {code} "
+        f"after retrying with HF_HUB_DISABLE_XET=1. Last error: {last_line}"
+    )

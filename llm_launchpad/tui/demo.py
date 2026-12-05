@@ -187,26 +187,19 @@ def build_demo_endpoints(*, now: float | None = None) -> list[EndpointInfo]:
 
 def build_demo_storage_snapshot() -> StorageSnapshot:
     """Fake cached-model inventory so Storage and Home billing stay offline."""
+    glm = StoredModelInfo(
+        backend=BackendType.LLAMACPP,
+        model_id="unsloth/GLM-4.7-Flash-GGUF",
+        revision="a8f31c9e442b81f090e7a2b5d1c3e8f60a1b2c3d",
+        quant="Q4_K_M",
+        size_bytes=18_420_000_000,
+        file_count=1,
+        source_volume="llamacpp-models",
+    )
     return StorageSnapshot(
         llamacpp_models=[
-            StoredModelInfo(
-                backend=BackendType.LLAMACPP,
-                model_id="unsloth/GLM-4.7-Flash-GGUF",
-                revision="a8f31c9e442b81f090e7a2b5d1c3e8f60a1b2c3d",
-                quant="Q4_K_M",
-                size_bytes=18_420_000_000,
-                file_count=1,
-                source_volume="llamacpp-models",
-            ),
-            StoredModelInfo(
-                backend=BackendType.LLAMACPP,
-                model_id="unsloth/GLM-4.7-Flash-GGUF",
-                revision="a8f31c9e442b81f090e7a2b5d1c3e8f60a1b2c3d",
-                quant="Q8_0",
-                size_bytes=32_150_000_000,
-                file_count=1,
-                source_volume="llamacpp-models",
-            ),
+            glm,
+            replace(glm, quant="Q8_0", size_bytes=32_150_000_000),
             StoredModelInfo(
                 backend=BackendType.LLAMACPP,
                 model_id="bartowski/DeepSeek-R1-Distill-Qwen-32B-GGUF",
@@ -260,19 +253,6 @@ def build_demo_billing() -> tuple[ProviderBilling, ...]:
     )
 
 
-def _stored_events(job_id: str, events: list[BaseEvent], start_epoch: float) -> list[StoredEvent]:
-    _ = job_id
-    return [
-        StoredEvent(
-            seq=index + 1,
-            timestamp=start_epoch + index * 2.0,
-            type=type(event).__name__,
-            event=event,
-        )
-        for index, event in enumerate(events)
-    ]
-
-
 class _DemoJobStore:
     """In-memory JobStore substitute for the Manage -> Jobs tab."""
 
@@ -316,145 +296,98 @@ class _DemoJobStore:
             gpu_count=2,
             max_context_tokens=32768,
         )
-        self._jobs: dict[str, JobRecord] = {
-            "job-demo-prime-1": JobRecord(
-                id="job-demo-prime-1",
-                status=JobStatus.SUCCEEDED,
-                config=prime_config,
-                outcome="Ready (demo)",
-                app_name=prime_config.app_name or "",
-                provider=ComputeProvider.PRIME.value,
-                backend=BackendType.VLLM.value,
-                resource_app_id="pod-demo-prime-1",
-                event_count=5,
-                updated_at=moment - 5600.0,
-            ),
-            "job-demo-modal-1": JobRecord(
-                id="job-demo-modal-1",
-                status=JobStatus.SUCCEEDED,
-                config=modal_config,
-                outcome="Ready (demo)",
-                app_name=modal_config.app_name or "",
-                provider=ComputeProvider.MODAL.value,
-                backend=BackendType.LLAMACPP.value,
-                resource_app_id="ap-demo-modal-1",
-                event_count=4,
-                updated_at=moment - 14_350.0,
-            ),
-            "job-demo-vast-1": JobRecord(
-                id="job-demo-vast-1",
-                status=JobStatus.FAILED,
-                config=vast_failed_config,
-                outcome="Failed — resource stopped. Demo host timed out during image pull.",
-                app_name=vast_failed_config.app_name or "",
-                provider=ComputeProvider.VAST.value,
-                backend=BackendType.LLAMACPP.value,
-                event_count=4,
-                updated_at=moment - 22_000.0,
-            ),
-        }
-        self._events: dict[str, list[StoredEvent]] = {
-            "job-demo-prime-1": _stored_events(
-                "job-demo-prime-1",
-                [
-                    StateChangeEvent(
-                        current=DeploymentState.DEPLOYING,
-                        operation=OperationType.DEPLOY,
-                        detail="Provisioning Prime Intellect pod (1x H100 80GB) [demo]",
-                        timestamp=base_dt - timedelta(seconds=5660),
-                    ),
-                    LogEvent(
-                        line="[demo] Allocated pod pod-demo-prime-1 in us-east-1.",
-                        operation=OperationType.DEPLOY,
-                        is_milestone=True,
-                        timestamp=base_dt - timedelta(seconds=5645),
-                    ),
-                    StateChangeEvent(
-                        current=DeploymentState.WARMING_UP,
-                        operation=OperationType.WARMUP,
-                        detail="Waiting for vLLM OpenAI endpoint to pass /health",
-                        timestamp=base_dt - timedelta(seconds=5625),
-                    ),
-                    LogEvent(
-                        line="[demo] Warmup certified: qwen3-32b answered /v1/chat/completions (TTFT 0.18s).",
-                        operation=OperationType.WARMUP,
-                        is_milestone=True,
-                        timestamp=base_dt - timedelta(seconds=5605),
-                    ),
-                    OperationCompleteEvent(
-                        operation=OperationType.DEPLOY,
-                        success=True,
-                        detail="Ready (demo)",
-                        timestamp=base_dt - timedelta(seconds=5600),
-                    ),
-                ],
-                moment - 5660.0,
-            ),
-            "job-demo-modal-1": _stored_events(
-                "job-demo-modal-1",
-                [
-                    StateChangeEvent(
-                        current=DeploymentState.DEPLOYING,
-                        operation=OperationType.DEPLOY,
-                        detail="Deploying Modal llama.cpp app (1x L40S) [demo]",
-                        timestamp=base_dt - timedelta(seconds=14_400),
-                    ),
-                    LogEvent(
-                        line="[demo] Reused cached GGUF unsloth/GLM-4.7-Flash-GGUF (Q4_K_M).",
-                        operation=OperationType.DEPLOY,
-                        is_milestone=True,
-                        timestamp=base_dt - timedelta(seconds=14_380),
-                    ),
-                    LogEvent(
-                        line="[demo] Endpoint live at https://demo--llamacpp-glm-4-7-flash.modal.run",
-                        operation=OperationType.WARMUP,
-                        is_milestone=True,
-                        timestamp=base_dt - timedelta(seconds=14_355),
-                    ),
-                    OperationCompleteEvent(
-                        operation=OperationType.DEPLOY,
-                        success=True,
-                        detail="Ready (demo)",
-                        timestamp=base_dt - timedelta(seconds=14_350),
-                    ),
-                ],
-                moment - 14_400.0,
-            ),
-            "job-demo-vast-1": _stored_events(
-                "job-demo-vast-1",
-                [
-                    StateChangeEvent(
-                        current=DeploymentState.DEPLOYING,
-                        operation=OperationType.DEPLOY,
-                        detail="Renting Vast.ai 2x RTX 4090 [demo]",
-                        timestamp=base_dt - timedelta(seconds=22_060),
-                    ),
-                    LogEvent(
-                        line="[demo] Pulling llama.cpp server image on host #88412...",
-                        operation=OperationType.DEPLOY,
-                        timestamp=base_dt - timedelta(seconds=22_040),
-                    ),
-                    LogEvent(
-                        line="[demo] Host timed out during container startup; destroyed rental.",
-                        operation=OperationType.DEPLOY,
-                        is_milestone=True,
-                        timestamp=base_dt - timedelta(seconds=22_005),
-                    ),
-                    OperationCompleteEvent(
-                        operation=OperationType.DEPLOY,
-                        success=False,
-                        exit_code=1,
-                        detail="Demo host timed out during image pull.",
-                        timestamp=base_dt - timedelta(seconds=22_000),
-                    ),
-                ],
-                moment - 22_060.0,
-            ),
-        }
-        self._results: dict[str, dict[str, str]] = {
-            "job-demo-prime-1": {"url": "https://demo-prime-qwen3-32b.example.invalid/v1"},
-            "job-demo-modal-1": {"url": "https://demo--llamacpp-glm-4-7-flash.modal.run"},
-        }
+        self._jobs: dict[str, JobRecord] = {}
+        self._events: dict[str, list[StoredEvent]] = {}
+        self._results: dict[str, dict[str, str]] = {}
+
+        def add_job(
+            job_id: str,
+            config: DeploymentConfig,
+            timeline: list[tuple[int, BaseEvent]],
+            *,
+            resource_id: str | None = None,
+            url: str | None = None,
+            failure: str | None = None,
+        ) -> None:
+            self._jobs[job_id] = JobRecord(
+                id=job_id,
+                status=JobStatus.FAILED if failure else JobStatus.SUCCEEDED,
+                config=config,
+                outcome=f"Failed — resource stopped. {failure}" if failure else "Ready (demo)",
+                app_name=config.app_name or "",
+                provider=config.provider.value,
+                backend=config.backend.value,
+                resource_app_id=resource_id,
+                event_count=len(timeline),
+                updated_at=moment - timeline[-1][0],
+            )
+            self._events[job_id] = [
+                StoredEvent(
+                    seq=index + 1,
+                    timestamp=moment - timeline[0][0] + index * 2.0,
+                    type=type(event).__name__,
+                    event=replace(event, timestamp=base_dt - timedelta(seconds=age)),
+                )
+                for index, (age, event) in enumerate(timeline)
+            ]
+            if url:
+                self._results[job_id] = {"url": url}
+
+        def deploying(detail: str) -> StateChangeEvent:
+            return StateChangeEvent(current=DeploymentState.DEPLOYING, operation=OperationType.DEPLOY, detail=detail)
+
+        deploy = OperationType.DEPLOY
+        warmup = OperationType.WARMUP
+        ready = OperationCompleteEvent(detail="Ready (demo)")
+        modal_url = "https://demo--llamacpp-glm-4-7-flash.modal.run"
+        failure = "Demo host timed out during image pull."
+        add_job(
+            "job-demo-prime-1", prime_config,
+            [
+                (5660, deploying("Provisioning Prime Intellect pod (1x H100 80GB) [demo]")),
+                (5645, LogEvent(
+                    line="[demo] Allocated pod pod-demo-prime-1 in us-east-1.", operation=deploy, is_milestone=True,
+                )),
+                (5625, StateChangeEvent(
+                    current=DeploymentState.WARMING_UP, operation=warmup,
+                    detail="Waiting for vLLM OpenAI endpoint to pass /health",
+                )),
+                (5605, LogEvent(
+                    line="[demo] Warmup certified: qwen3-32b answered /v1/chat/completions (TTFT 0.18s).",
+                    operation=warmup, is_milestone=True,
+                )),
+                (5600, ready),
+            ],
+            resource_id="pod-demo-prime-1", url="https://demo-prime-qwen3-32b.example.invalid/v1",
+        )
+        add_job(
+            "job-demo-modal-1", modal_config,
+            [
+                (14_400, deploying("Deploying Modal llama.cpp app (1x L40S) [demo]")),
+                (14_380, LogEvent(
+                    line="[demo] Reused cached GGUF unsloth/GLM-4.7-Flash-GGUF (Q4_K_M).",
+                    operation=deploy, is_milestone=True,
+                )),
+                (14_355, LogEvent(
+                    line=f"[demo] Endpoint live at {modal_url}", operation=warmup, is_milestone=True,
+                )),
+                (14_350, ready),
+            ],
+            resource_id="ap-demo-modal-1", url=modal_url,
+        )
+        add_job(
+            "job-demo-vast-1", vast_failed_config,
+            [
+                (22_060, deploying("Renting Vast.ai 2x RTX 4090 [demo]")),
+                (22_040, LogEvent(line="[demo] Pulling llama.cpp server image on host #88412...", operation=deploy)),
+                (22_005, LogEvent(
+                    line="[demo] Host timed out during container startup; destroyed rental.",
+                    operation=deploy, is_milestone=True,
+                )),
+                (22_000, OperationCompleteEvent(success=False, exit_code=1, detail=failure)),
+            ],
+            failure=failure,
+        )
 
     def list_jobs(self, *, include_terminal: bool = True, limit: int = 200) -> list[JobRecord]:
         records = list(self._jobs.values())

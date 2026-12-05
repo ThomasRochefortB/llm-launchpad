@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
-from ..core.deploy_events import EndpointUrlResolver
 from ..core.naming import legacy_app_name
 from ..protocol.enums import (
     AttemptDisposition,
@@ -47,7 +46,6 @@ def run_tui_deploy_lifecycle(
     from ..core.deployment_preflight import lifecycle_attempts_for_configs
 
     deployed_endpoint: EndpointInfo | None = None
-    url_resolver = EndpointUrlResolver()
     will_run_warmup = bool(config.do_warmup and config.do_deploy)
 
     def _emit_connection_summary(target_config: DeploymentConfig, url: str) -> None:
@@ -73,12 +71,9 @@ def run_tui_deploy_lifecycle(
 
     def _on_event(event: BaseEvent) -> None:
         nonlocal deployed_endpoint
-        if isinstance(event, LogEvent):
-            url_resolver.observe(event)
-        elif isinstance(event, EndpointAvailableEvent):
+        if isinstance(event, EndpointAvailableEvent):
             deployed_endpoint = event.endpoint
             app._invalidate_endpoint_snapshot()
-            url_resolver.observe(event)
         elif isinstance(event, OperationCompleteEvent):
             if event.operation == OperationType.DEPLOY:
                 app._invalidate_endpoint_snapshot()
@@ -255,14 +250,8 @@ def tail_persistent_job(
             return
         try:
             record = store.get_job(job.persistent_id)
-        except Exception:
-            break
-        if record is None:
-            break
-        try:
-            record = store.get_job(job.persistent_id)
             if record is None:
-                return
+                break
             events = store.get_events(job.persistent_id, after_seq=job.last_seen_seq)
         except Exception:
             break

@@ -12,9 +12,7 @@ a lifetime total is this module's job.
 
 from __future__ import annotations
 
-import json
 import math
-import os
 from pathlib import Path
 import threading
 import time
@@ -25,6 +23,7 @@ from ..protocol.models import EndpointInfo, ServingSnapshot, ServingStats
 from .coerce import optional_float
 from .config import SETTINGS_DIR
 from .diagnostics import log_exception
+from .json_store import load_json_entries, write_json_atomic
 
 
 USAGE_PATH = SETTINGS_DIR / "serving_usage.json"
@@ -274,38 +273,16 @@ class ServingMetricsTracker:
         return USAGE_PATH if self._path is None else self._path
 
     def _load(self) -> dict[str, dict[str, Any]]:
-        if self._entries is not None:
-            return self._entries
-        entries: dict[str, dict[str, Any]] = {}
-        try:
-            payload = json.loads(self._usage_path().read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            payload = None
-        except Exception:
-            log_exception(f"Could not read serving usage from {self._usage_path()}")
-            payload = None
-        stored = payload.get("entries") if isinstance(payload, dict) else None
-        if isinstance(stored, dict):
-            entries = {
-                str(key): value
-                for key, value in stored.items()
-                if str(key).strip() and isinstance(value, dict)
-            }
-        self._entries = entries
-        return entries
+        if self._entries is None:
+            self._entries = load_json_entries(self._usage_path(), label="serving usage")
+        return self._entries
 
     def _save(self, entries: dict[str, dict[str, Any]]) -> None:
         path = self._usage_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"entries": entries}, indent=2), encoding="utf-8")
+            write_json_atomic(path, {"entries": entries}, indent=2)
         except Exception:
             log_exception(f"Could not write serving usage to {path}")
-            return
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
 
     # -- probing state ---------------------------------------------------
 

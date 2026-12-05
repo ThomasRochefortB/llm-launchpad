@@ -6,9 +6,9 @@ from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
-import tempfile
 
 from .config import SETTINGS_DIR
+from .json_store import write_json_atomic
 
 VAST_AUTH_PATH = SETTINGS_DIR / "vast_auth.json"
 
@@ -61,16 +61,7 @@ def save_vast_api_key(api_key: str, path: Path | None = None) -> Path:
     """Atomically store a key with owner-only permissions from file creation."""
     key = normalize_vast_api_key(api_key)
     target = path or VAST_AUTH_PATH
-    target.parent.mkdir(parents=True, exist_ok=True)
-    fd, name = tempfile.mkstemp(prefix=".vast-auth-", dir=target.parent)
-    temporary = Path(name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump({"api_key": key}, stream)
-            stream.write("\n")
-        temporary.replace(target)
-    finally:
-        temporary.unlink(missing_ok=True)
+    write_json_atomic(target, {"api_key": key}, newline=True, prefix=".vast-auth-")
     return target
 
 
