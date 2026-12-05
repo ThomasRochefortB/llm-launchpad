@@ -124,11 +124,7 @@ def _notify_followed_job(job: object) -> None:
         if config is None:
             return
         success = status == "succeeded"
-        title, body = format_deployment_notification(
-            config,
-            success=success,
-            detail="" if success else outcome,
-        )
+        title, body = format_deployment_notification(config, success=success, detail="" if success else outcome)
         emit_terminal_notification(title, body)
     except Exception:
         pass

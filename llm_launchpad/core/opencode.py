@@ -345,10 +345,7 @@ def build_connection_from_endpoint(
         else:
             display_name = _format_opencode_display_name(display_name)
 
-    context_limit, output_limit = _model_limits(
-        row.max_context_tokens,
-        row.max_output_tokens,
-    )
+    context_limit, output_limit = _model_limits(row.max_context_tokens, row.max_output_tokens)
     return OpenCodeConnection(
         app_name=app_name,
         instance_name=instance_name,
@@ -420,17 +417,10 @@ def resolve_connection_for_app(
         ):
             fallback_url = (row.web_url or fallback_server_url or "").strip()
             if fallback_url:
-                selected = build_connection_from_config(
-                    fallback_config,
-                    fallback_url,
-                )
+                selected = build_connection_from_config(fallback_config, fallback_url)
                 if selected is not None:
                     return selected
-        resolved = build_connection_from_endpoint(
-            row,
-            username=username,
-            server_url=fallback_server_url,
-        )
+        resolved = build_connection_from_endpoint(row, username=username, server_url=fallback_server_url)
         if resolved is not None:
             return resolved
 
@@ -717,10 +707,7 @@ def _provider_payload(connection: OpenCodeConnection) -> dict[str, Any]:
         "input": ["text", "image"] if image_input_verified(connection.vision) else ["text"],
         "output": ["text"],
     }
-    context_limit, output_limit = _model_limits(
-        connection.context_limit,
-        connection.output_limit,
-    )
+    context_limit, output_limit = _model_limits(connection.context_limit, connection.output_limit)
     if context_limit is not None and output_limit is not None:
         model["limit"] = {
             "context": context_limit,
@@ -804,9 +791,7 @@ def _recover_from_backup(path: Path) -> dict[str, Any] | None:
         return None
     if not isinstance(payload, dict):
         return None
-    log_debug(
-        f"OpenCode config at {path} did not parse; recovered from {backup_path}"
-    )
+    log_debug(f"OpenCode config at {path} did not parse; recovered from {backup_path}")
     return payload
 
 

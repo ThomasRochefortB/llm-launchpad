@@ -22,54 +22,31 @@ from textual.widgets import Input, OptionList, Select, Static
 from textual.widgets.option_list import Option
 
 from ...core.compute_availability import (
-    assessed_plans_for_compute_profile,
-    display_gpu_type,
-    load_compute_availability,
-    plans_for_compute_profile,
+    assessed_plans_for_compute_profile, display_gpu_type,
+    load_compute_availability, plans_for_compute_profile,
 )
-from ...core.inference_options import (
-    COST_SCENARIO_WORKDAY,
-    evaluate_quote_cost,
-    first_hour_cost_usd,
-)
+from ...core.inference_options import COST_SCENARIO_WORKDAY, evaluate_quote_cost, first_hour_cost_usd
 from ...core.llamacpp_planner import assessment_score
 from ...core.quant_quality import is_reduced_quality, quant_quality_label
-from ...core.quick_deploy_refresh import (
-    DEFAULT_OVERALL_MODEL_LIMIT,
-)
+from ...core.quick_deploy_refresh import DEFAULT_OVERALL_MODEL_LIMIT
 from ...core.serving_tiers import (
-    ServingTier,
-    economy_plan,
-    economy_sort_key,
-    reduced_quality_note,
-    reduced_quality_plan_note,
-    serving_tiers,
+    ServingTier, economy_plan, economy_sort_key, reduced_quality_note,
+    reduced_quality_plan_note, serving_tiers,
 )
 from ...core.runtime_support import load_llamacpp_support_manifest
 from ...core.vast_comparison import (
     deployable_vast_offers, vast_gpu_label, vast_offer_is_rentable,
     vast_offers_for_model, vast_plan_for_offer,
 )
-from ...protocol.enums import ServingObjective
 from ...core.deploy_log_summary import SUMMARY_SPINNER_FRAMES
 from ...core.quick_deploy import (
-    QuickDeployCatalogInfo,
-    QuickDeployModel,
-    QuickDeployProfile,
-    format_context_length,
-    get_quick_deploy_catalog_info,
-    list_quick_deploy_models,
-    model_for_context,
-    quick_deploy_recipe,
+    QuickDeployCatalogInfo, QuickDeployModel, QuickDeployProfile, format_context_length,
+    get_quick_deploy_catalog_info, list_quick_deploy_models, model_for_context, quick_deploy_recipe,
 )
-from ...protocol.enums import ComputeProvider
+from ...protocol.enums import ComputeProvider, ServingObjective
 from ...protocol.models import (
-    CatalogExclusion,
-    ComputeAvailabilitySnapshot,
-    ComputeConfiguration,
-    ComputePlacement,
-    InferencePlan,
-    ProviderQuote,
+    CatalogExclusion, ComputeAvailabilitySnapshot, ComputeConfiguration, ComputePlacement,
+    InferencePlan, ProviderQuote,
 )
 from ..markers import provider_marker
 from ..responsive import ViewportProfile, WidthMode
@@ -84,12 +61,8 @@ class FastDeployAvailabilityLoaded(Message):
     """Live compute availability loaded for a fast deploy model."""
 
     def __init__(
-        self,
-        snapshot: ComputeAvailabilitySnapshot,
-        *,
-        request_id: int | None = None,
-        purpose: str = "infra",
-        pending_providers: tuple[ComputeProvider, ...] = (),
+        self, snapshot: ComputeAvailabilitySnapshot, *, request_id: int | None = None,
+        purpose: str = "infra", pending_providers: tuple[ComputeProvider, ...] = (),
     ) -> None:
         super().__init__()
         self.pending_providers = pending_providers
@@ -101,13 +74,7 @@ class FastDeployAvailabilityLoaded(Message):
 class FastDeployAvailabilityFailed(Message):
     """Live compute availability could not be loaded."""
 
-    def __init__(
-        self,
-        error: str,
-        *,
-        request_id: int | None = None,
-        purpose: str = "infra",
-    ) -> None:
+    def __init__(self, error: str, *, request_id: int | None = None, purpose: str = "infra") -> None:
         super().__init__()
         self.error = error
         self.request_id = request_id
@@ -177,14 +144,8 @@ def _compact_quant_label(quant: str) -> str:
     cleaned = quant.strip().strip("()")
     if not cleaned:
         return ""
-    return (
-        cleaned.replace("UD-", "")
-        .replace("_K_XL", "XL")
-        .replace("_K_M", "M")
-        .replace("_K_S", "S")
-        .replace("_", "")
-        .replace("-", "")
-    )
+    return (cleaned.replace("UD-", "").replace("_K_XL", "XL").replace("_K_M", "M")
+            .replace("_K_S", "S").replace("_", "").replace("-", ""))
 
 
 def _quant_markup(profile: QuickDeployProfile, *, width: int = 0) -> str:
@@ -291,12 +252,9 @@ def _cost_markup(cost: str) -> str:
 
 
 def _model_option(
-    model: QuickDeployModel,
-    width_mode: WidthMode = WidthMode.WIDE,
-    snapshot: ComputeAvailabilitySnapshot | None = None,
-    gpu_type: str = "any",
-    pricing_pending: bool = False,
-    cost_label: str | None = None,
+    model: QuickDeployModel, width_mode: WidthMode = WidthMode.WIDE,
+    snapshot: ComputeAvailabilitySnapshot | None = None, gpu_type: str = "any",
+    pricing_pending: bool = False, cost_label: str | None = None,
 ) -> str:
     cost = cost_label or _model_cost_label(model, snapshot, gpu_type, pricing_pending)
     # Without an Artificial Analysis key nothing is ranked, and the word
@@ -304,10 +262,7 @@ def _model_option(
     # absent score reads as absent; the detail panel names it for the one
     # model the reader has actually selected.
     gutter = _model_row_gutter(model)
-    name_width = {
-        WidthMode.MINIMAL: 20, WidthMode.COMPACT: 28,
-        WidthMode.STANDARD: 34, WidthMode.WIDE: 50,
-    }[width_mode]
+    name_width = {WidthMode.MINIMAL: 20, WidthMode.COMPACT: 28, WidthMode.STANDARD: 34, WidthMode.WIDE: 50}[width_mode]
     if "first hour" in cost and width_mode != WidthMode.WIDE:
         name_width = max(12, name_width - 15)
     name = escape(set_cell_size(clip(model.display_name, name_width), name_width))
@@ -361,11 +316,7 @@ def _model_detail(model: QuickDeployModel) -> str:
     )
     # Names the bolt in the list for the one model the reader has selected,
     # so the marker does not have to be guessed at from the rows alone.
-    mtp_note = (
-        f" · {MTP_GLYPH} native MTP"
-        if _model_supports_mtp(model)
-        else ""
-    )
+    mtp_note = f" · {MTP_GLYPH} native MTP" if _model_supports_mtp(model) else ""
     profile = model.profiles[0]
     sizes = [f"{n:g}B {label}" for n, label in ((profile.parameter_count_b, "total"),
              (profile.active_parameter_count_b, "active")) if n is not None]
@@ -405,11 +356,8 @@ NO_PRICE_EXCLUSION = "publishes no hourly price"
 
 
 def infra_rows_for_model(
-    model: QuickDeployModel,
-    snapshot: ComputeAvailabilitySnapshot,
-    *,
-    rejected: list[str] | None = None,
-    selected_quote_id: str | None = None,
+    model: QuickDeployModel, snapshot: ComputeAvailabilitySnapshot, *,
+    rejected: list[str] | None = None, selected_quote_id: str | None = None,
 ) -> tuple[_InfraRow, ...]:
     """Build unique live placements for a model, cheapest first.
 
@@ -420,23 +368,17 @@ def infra_rows_for_model(
 
     rows: list[_InfraRow] = []
     seen: set[tuple[str, str, str, int]] = set()
-    profiles_for_context = [
-        p for p in representative_profiles_for_model(model) if p.max_context_tokens == model.max_context_tokens
-    ]
+    profiles_for_context = [p for p in representative_profiles_for_model(model)
+                            if p.max_context_tokens == model.max_context_tokens]
     for configuration in snapshot.configurations:
         for profile in profiles_for_context:
             grouped: dict[tuple[str, int], list[InferencePlan]] = {}
-            plans, _ = assessed_plans_for_compute_profile(
-                configuration, profile, rejected=rejected
-            )
+            plans, _ = assessed_plans_for_compute_profile(configuration, profile, rejected=rejected)
             for plan in plans:
                 # An unpublished hourly rate cannot be approved or revalidated.
                 if plan.quote.price_per_hour_usd is None:
                     if rejected is not None:
-                        rejected.append(
-                            f"{configuration.gpu_type}: "
-                            f"{plan.quote.provider.display_name} {NO_PRICE_EXCLUSION}"
-                        )
+                        rejected.append(f"{configuration.gpu_type}: {plan.quote.provider.display_name} {NO_PRICE_EXCLUSION}")
                     continue
                 grouped.setdefault((plan.quote.provider.value, plan.quote.gpu_count), []).append(plan)
             for provider_plans in grouped.values():
@@ -445,14 +387,7 @@ def infra_rows_for_model(
                 if key in seen:
                     continue
                 seen.add(key)
-                rows.append(
-                    _InfraRow(
-                        profile=profile,
-                        plan=best,
-                        configuration=configuration,
-                        alternative_plans=tuple(provider_plans),
-                    )
-                )
+                rows.append(_InfraRow(profile, best, configuration, tuple(provider_plans)))
     profiles = {quick_deploy_recipe(profile).id: profile for profile in model.profiles}
     for comparison in vast_offers_for_model(model, snapshot.vast_offers):
         profile = profiles[comparison.recipe.id]
@@ -519,11 +454,8 @@ def _tier_quality_width(tiers: Sequence[ServingTier]) -> int:
     """
 
     return max(
-        (
-            len(quant_quality_label(tier.plan.recipe.quant))
-            for tier in tiers
-            if is_reduced_quality(tier.plan.recipe.quant)
-        ),
+        (len(quant_quality_label(tier.plan.recipe.quant)) for tier in tiers
+         if is_reduced_quality(tier.plan.recipe.quant)),
         default=0,
     )
 
@@ -541,11 +473,7 @@ def _provider_badge(provider: ComputeProvider, *, short: bool = False) -> str:
     return f"{provider_marker(provider)} {name}"
 
 
-def _tier_option(
-    tier: ServingTier,
-    width_mode: WidthMode = WidthMode.WIDE,
-    quality_width: int = 0,
-) -> str:
+def _tier_option(tier: ServingTier, width_mode: WidthMode = WidthMode.WIDE, quality_width: int = 0) -> str:
     """One tier line: cost, provider, speed, and what it trades away."""
 
     marker = "[$primary]*[/]" if tier.is_recommended else " "
@@ -557,9 +485,7 @@ def _tier_option(
     short_provider = escape(_provider_badge(quote.provider, short=True))
     # A merged role now occupies the tradeoff column on the recommended row,
     # where the bare word "recommended" used to sit alone. Both belong there.
-    note = " · ".join(
-        text for text in (_one_time_label(tier.plan.quote), tier.tradeoff or "") if text
-    )
+    note = " · ".join(text for text in (_one_time_label(tier.plan.quote), tier.tradeoff or "") if text)
     if tier.is_recommended:
         note = f"{note} · recommended" if note else "recommended"
     # The tradeoff clause is the first thing a narrow terminal drops, and it is
@@ -632,30 +558,12 @@ def _infra_detail(row: _InfraRow) -> str:
     basis = escape(_plan_cost_evaluation(row.plan).basis_label().rstrip("."))
     performance = ""
     if row.plan.assessment is not None:
-        single = max(
-            (
-                point.output_tokens_per_second or 0.0
-                for point in row.plan.assessment.performance
-                if point.concurrency == 1
-            ),
-            default=0.0,
-        )
-        aggregate = max(
-            (
-                point.aggregate_output_tokens_per_second or 0.0
-                for point in row.plan.assessment.performance
-            ),
-            default=0.0,
-        )
+        points = row.plan.assessment.performance
+        single = max((point.output_tokens_per_second or 0.0 for point in points if point.concurrency == 1), default=0.0)
+        aggregate = max((point.aggregate_output_tokens_per_second or 0.0 for point in points), default=0.0)
         if single > 0:
-            evidence = (
-                "measured"
-                if any(point.measured for point in row.plan.assessment.performance)
-                else "estimated"
-            )
-            performance = (
-                f"~{single:.0f} tok/s single · ~{aggregate:.0f} aggregate ({evidence}) · "
-            )
+            evidence = "measured" if any(point.measured for point in points) else "estimated"
+            performance = f"~{single:.0f} tok/s single · ~{aggregate:.0f} aggregate ({evidence}) · "
     once = _one_time_label(quote)
     return (
         f"[bold]{provider}[/bold]  [bold]{quote.gpu_count}x {gpu}[/bold]{quant_part}  "
@@ -666,21 +574,17 @@ def _infra_detail(row: _InfraRow) -> str:
 
 
 def _infra_sort_key(row: _InfraRow) -> tuple[int, float, str, int]:
-    price = first_hour_cost_usd(row.plan.quote)
+    quote = row.plan.quote
+    price = first_hour_cost_usd(quote)
     requirements = row.plan.recipe.serving_requirements
     if row.plan.assessment is not None and requirements is not None:
-        score = assessment_score(row.plan.assessment, requirements.objective)
-        return (
-            0,
-            -score,
-            row.plan.quote.gpu_type.casefold(),
-            row.plan.quote.gpu_count,
-        )
+        return (0, -assessment_score(row.plan.assessment, requirements.objective),
+                quote.gpu_type.casefold(), quote.gpu_count)
     return (
         2 if price is None else 1,
         price if price is not None else float("inf"),
-        row.plan.quote.gpu_type.casefold(),
-        row.plan.quote.gpu_count,
+        quote.gpu_type.casefold(),
+        quote.gpu_count,
     )
 
 
@@ -692,9 +596,7 @@ def _gpu_filter_options(snapshot: ComputeAvailabilitySnapshot) -> list[tuple[str
 
 
 def _model_fits_gpu_type(
-    model: QuickDeployModel,
-    snapshot: ComputeAvailabilitySnapshot,
-    gpu_type: str,
+    model: QuickDeployModel, snapshot: ComputeAvailabilitySnapshot, gpu_type: str,
 ) -> bool:
     """Return True when the model has at least one fulfillment on ``gpu_type``."""
     configurations = [row for row in snapshot.configurations if row.gpu_type == gpu_type]
@@ -723,11 +625,7 @@ def _names_match(names: Sequence[str] | set[str], terms: Sequence[str]) -> bool:
 def _filter_infra_rows(rows: tuple[_InfraRow, ...], gpu_type: str) -> tuple[_InfraRow, ...]:
     if not gpu_type or gpu_type == "any":
         return rows
-    return tuple(
-        row
-        for row in rows
-        if row.configuration.gpu_type == gpu_type or row.plan.quote.gpu_type == gpu_type
-    )
+    return tuple(row for row in rows if row.configuration.gpu_type == gpu_type or row.plan.quote.gpu_type == gpu_type)
 
 
 class CatalogExclusionsScreen(CopyEnabledScreen):
@@ -742,10 +640,7 @@ class CatalogExclusionsScreen(CopyEnabledScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="fast-deploy-container"):
             yield Static(screen_title("Excluded models"), id="fast-deploy-title")
-            yield Static(
-                "Model availability from the latest catalog check.",
-                id="fast-deploy-subtitle",
-            )
+            yield Static("Model availability from the latest catalog check.", id="fast-deploy-subtitle")
             yield FittedOptionList(
                 *(Option(escape(row.display_name), id=str(i)) for i, row in enumerate(self.exclusions)),
                 id="fast-deploy-list",
@@ -810,10 +705,7 @@ class FastDeployScreen(CopyEnabledScreen):
             self.set_class(value == "loading", "placement-loading")
             try:
                 results = self.query_one("#fast-deploy-list", OptionList)
-                results.border_title = {
-                    "models": "Models",
-                    "infra": "Placements",
-                }.get(value)
+                results.border_title = {"models": "Models", "infra": "Placements"}.get(value)
             except Exception:
                 pass
             self.refresh_bindings()
@@ -841,10 +733,8 @@ class FastDeployScreen(CopyEnabledScreen):
         return super().check_action(action, parameters)
 
     def __init__(
-        self,
-        initial_model_id: str | None = None,
-        preferred_placement: tuple[str, str, int] | None = None,
-        preferred_context: int | None = None,
+        self, initial_model_id: str | None = None,
+        preferred_placement: tuple[str, str, int] | None = None, preferred_context: int | None = None,
     ) -> None:
         """``initial_model_id`` opens straight on step two for that model.
 
@@ -897,16 +787,9 @@ class FastDeployScreen(CopyEnabledScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="fast-deploy-container"):
-            yield Static(
-                screen_title("Deploy", steps=DEPLOY_STEPS, current=0),
-                id="fast-deploy-title",
-            )
+            yield Static(screen_title("Deploy", steps=DEPLOY_STEPS, current=0), id="fast-deploy-title")
             subtitle = _subtitle(self._catalog_info)
-            yield Static(
-                subtitle,
-                id="fast-deploy-subtitle",
-                classes="" if subtitle else "hidden",
-            )
+            yield Static(subtitle, id="fast-deploy-subtitle", classes="" if subtitle else "hidden")
             # Search stays visible at every supported size: it is the primary
             # way to reach a model, while the GPU filter narrows what is
             # already listed. Both ride one row where they fit; the filter
@@ -914,10 +797,7 @@ class FastDeployScreen(CopyEnabledScreen):
             with Horizontal(id="fast-deploy-filter-row"):
                 with Vertical(id="fast-deploy-search-group"):
                     yield Static("[dim]Search  /[/dim]", id="fast-deploy-search-label")
-                    yield Input(
-                        placeholder="Model name or repository",
-                        id="fast-deploy-model-search",
-                    )
+                    yield Input(placeholder="Model name or repository", id="fast-deploy-model-search")
                     yield Select([("Full context", 0)], value=0, allow_blank=False, classes="hidden", id="fast-deploy-context")
                 with Vertical(id="fast-deploy-gpu-group"):
                     yield Static("[dim]GPU filter  g[/dim]", id="fast-deploy-gpu-label")
@@ -940,6 +820,14 @@ class FastDeployScreen(CopyEnabledScreen):
         # The class, not `display`: an inline display would override the
         # stylesheet rule that hides the subtitle on short terminals.
         subtitle.set_class(not text, "hidden")
+
+    def _set_status(self, status: str) -> None:
+        self.query_one("#fast-deploy-status", Static).update(status)
+
+    def _set_loading_status(self) -> None:
+        """Spinner status for the loading phase: waiting on offers, or pricing."""
+        status = self._offer_wait_label() if self._fetch_pending or self._snapshot is None else "Pricing placements…"
+        self._set_status(f"[bold $primary]{self._spinner_frame()}[/] [dim]{escape(status)}[/dim]")
 
     def on_mount(self) -> None:
         self._availability_inflight = False
@@ -1031,14 +919,9 @@ class FastDeployScreen(CopyEnabledScreen):
         self.query_one("#fast-deploy-detail", Static).update("")
         if info.error:
             self._catalog_building = False
-            replace_options(option_list, 
-                [
-                    Option(
-                        "  Open Advanced deploy to configure a model manually",
-                        id=_CUSTOM_DEPLOY_OPTION_ID,
-                    )
-                ]
-            )
+            replace_options(option_list, [
+                Option("  Open Advanced deploy to configure a model manually", id=_CUSTOM_DEPLOY_OPTION_ID)
+            ])
             option_list.highlighted = 0
             status = (
                 "[$warning]Live model catalog unavailable.[/$warning]\n"
@@ -1049,14 +932,12 @@ class FastDeployScreen(CopyEnabledScreen):
         else:
             self._catalog_building = True
             frame = SUMMARY_SPINNER_FRAMES[self._catalog_spinner_index]
-            replace_options(option_list, 
-                [Option(f"  {frame} Building the live model catalog…", disabled=True)]
-            )
+            replace_options(option_list, [Option(f"  {frame} Building the live model catalog…", disabled=True)])
             status = (
                 f"[bold $primary]{frame}[/][dim] Building the live model catalog "
                 "from Artificial Analysis and Hugging Face…[/dim]"
             )
-        self.query_one("#fast-deploy-status", Static).update(status)
+        self._set_status(status)
         self._sync_refresh_spinner()
         option_list.focus()
 
@@ -1074,25 +955,15 @@ class FastDeployScreen(CopyEnabledScreen):
         try:
             if self._catalog_building:
                 option_list = self.query_one("#fast-deploy-list", OptionList)
-                replace_options(
-                    option_list,
-                    [Option(f"  {frame} Building the live model catalog…", disabled=True)],
-                )
-                self.query_one("#fast-deploy-status", Static).update(
+                replace_options(option_list, [Option(f"  {frame} Building the live model catalog…", disabled=True)])
+                self._set_status(
                     f"[bold $primary]{frame}[/][dim] Building the live model catalog "
                     "from Artificial Analysis and Hugging Face…[/dim]"
                 )
             elif self._phase == "models":
                 self._update_models_status()
             elif self._phase == "loading":
-                status = (
-                    self._offer_wait_label()
-                    if self._fetch_pending or self._snapshot is None
-                    else "Pricing placements…"
-                )
-                self.query_one("#fast-deploy-status", Static).update(
-                    f"[bold $primary]{frame}[/] [dim]{escape(status)}[/dim]"
-                )
+                self._set_loading_status()
             elif self._phase == "infra":
                 self._update_infra_status()
         except Exception:
@@ -1135,11 +1006,7 @@ class FastDeployScreen(CopyEnabledScreen):
                         first_hour_cost_usd(plan.quote) or float("inf"),
                     )
                 )
-                self.app.push_quick_deploy(
-                    row.plan,
-                    alternative_plans=tuple(alternatives),
-                    catalog_profile=row.profile,
-                )
+                self.app.push_quick_deploy(row.plan, alternative_plans=tuple(alternatives), catalog_profile=row.profile)
             return
     def _open_model(self, option_id: str) -> None:
         model = self._model_by_id.get(option_id)
@@ -1174,11 +1041,7 @@ class FastDeployScreen(CopyEnabledScreen):
         self._infra_rows = {}
         replace_options(self.query_one("#fast-deploy-list", OptionList), [])
         self.query_one("#fast-deploy-detail", Static).update("")
-        status = self._offer_wait_label() if self._fetch_pending or self._snapshot is None else "Pricing placements…"
-        frame = self._spinner_frame()
-        self.query_one("#fast-deploy-status", Static).update(
-            f"[bold $primary]{frame}[/] [dim]{escape(status)}[/dim]"
-        )
+        self._set_loading_status()
         self._sync_refresh_spinner()
 
     def _load_availability(self, *, purpose: str, force_refresh: bool = False) -> None:
@@ -1196,33 +1059,19 @@ class FastDeployScreen(CopyEnabledScreen):
         def run_load() -> None:
             self._run_load_availability(request_id, purpose=purpose, force_refresh=force_refresh)
 
-        self.run_worker(
-            run_load, name="fast-deploy-availability-worker",
-            thread=True, group="fast-deploy-fetch", exclusive=True,
-        )
+        self.run_worker(run_load, name="fast-deploy-availability-worker", thread=True,
+                        group="fast-deploy-fetch", exclusive=True)
 
     def _run_load_availability(self, request_id: int, *, purpose: str = "infra", force_refresh: bool = False) -> None:
-        def publish(
-            snapshot: ComputeAvailabilitySnapshot,
-            pending: tuple[ComputeProvider, ...] = (),
-        ) -> None:
-            self.post_message(FastDeployAvailabilityLoaded(
-                snapshot,
-                request_id=request_id,
-                purpose=purpose,
-                pending_providers=pending,
-            ))
+        def publish(snapshot: ComputeAvailabilitySnapshot, pending: tuple[ComputeProvider, ...] = ()) -> None:
+            self.post_message(
+                FastDeployAvailabilityLoaded(snapshot, request_id=request_id, purpose=purpose, pending_providers=pending)
+            )
 
         try:
             snapshot = load_compute_availability(force_refresh=force_refresh, on_partial=publish)
         except Exception as exc:
-            self.post_message(
-                FastDeployAvailabilityFailed(
-                    str(exc),
-                    request_id=request_id,
-                    purpose=purpose,
-                )
-            )
+            self.post_message(FastDeployAvailabilityFailed(str(exc), request_id=request_id, purpose=purpose))
             return
         publish(snapshot)
 
@@ -1286,9 +1135,7 @@ class FastDeployScreen(CopyEnabledScreen):
                         self._render_model_list(preferred_id=self._highlighted_model_id())
                         last_paint = monotonic()
                 if selected and selected.id not in self._shorter_contexts:
-                    self._shorter_contexts[selected.id] = await asyncio.to_thread(
-                        _price_shorter_contexts, selected, snapshot
-                    )
+                    self._shorter_contexts[selected.id] = await asyncio.to_thread(_price_shorter_contexts, selected, snapshot)
             except Exception as exc:
                 if self.is_attached:
                     self._show_pricing_error(str(exc))
@@ -1308,18 +1155,10 @@ class FastDeployScreen(CopyEnabledScreen):
 
         plans = [row.plan for row in rows]
         requirements = next(
-            (
-                plan.recipe.serving_requirements
-                for plan in plans
-                if plan.recipe.serving_requirements is not None
-            ),
+            (plan.recipe.serving_requirements for plan in plans if plan.recipe.serving_requirements is not None),
             None,
         )
-        objective = (
-            requirements.objective
-            if requirements is not None
-            else ServingObjective.GENERAL_PURPOSE
-        )
+        objective = requirements.objective if requirements is not None else ServingObjective.GENERAL_PURPOSE
         tiers = serving_tiers(plans, objective)
         # A single tier is not a choice; fall back to the full list rather than
         # presenting one option as though it were a considered selection.
@@ -1351,21 +1190,11 @@ class FastDeployScreen(CopyEnabledScreen):
         if self._phase == "models" and self._models_status_base:
             self._update_models_status()
             return
-        label = (
-            "Refreshing catalog and live offers…"
-            if refreshed_catalog
-            else "Refreshing live offers…"
-        )
+        label = "Refreshing catalog and live offers…" if refreshed_catalog else "Refreshing live offers…"
         frame = self._spinner_frame()
-        self.query_one("#fast-deploy-status", Static).update(
-            f"[bold $primary]{frame} {label}[/]"
-        )
+        self._set_status(f"[bold $primary]{frame} {label}[/]")
 
-    def _render_infra_from_snapshot(
-        self,
-        model: QuickDeployModel,
-        snapshot: ComputeAvailabilitySnapshot,
-    ) -> None:
+    def _render_infra_from_snapshot(self, model: QuickDeployModel, snapshot: ComputeAvailabilitySnapshot) -> None:
         self._remember_highlighted_placement()
         full = model
         prices = self._prices.get(full.id)
@@ -1435,27 +1264,14 @@ class FastDeployScreen(CopyEnabledScreen):
                 selected = self._infra_rows[self._placement_id].plan
                 tiers = (*tiers, ServingTier("selected", "Selected", selected))
             quality_width = _tier_quality_width(tiers)
-            replace_options(option_list, 
-                [
-                    Option(
-                        _tier_option(tier, width_mode, quality_width),
-                        id=tier.plan.quote.id,
-                    )
-                    for tier in tiers
-                ]
-            )
-            recommended = next(
-                (index for index, tier in enumerate(tiers) if tier.is_recommended),
-                0,
-            )
+            replace_options(option_list, [
+                Option(_tier_option(tier, width_mode, quality_width), id=tier.plan.quote.id)
+                for tier in tiers
+            ])
+            recommended = next((index for index, tier in enumerate(tiers) if tier.is_recommended), 0)
             plans = [tier.plan for tier in tiers]
         else:
-            replace_options(option_list, 
-                [
-                    Option(_infra_option(row, width_mode), id=row.plan.quote.id)
-                    for row in rows
-                ]
-            )
+            replace_options(option_list, [Option(_infra_option(row, width_mode), id=row.plan.quote.id) for row in rows])
             plans = [row.plan for row in rows]
             best = economy_plan(plans)
             recommended = plans.index(best) if best else -1
@@ -1471,11 +1287,7 @@ class FastDeployScreen(CopyEnabledScreen):
         status = f"[dim]{count} · {context}{hidden}[/dim]"
         # Item four of the quality floor: a model that only fits below it is
         # still worth offering, but never without saying why.
-        quality_note = (
-            reduced_quality_note(tiers)
-            if tiers
-            else reduced_quality_plan_note([row.plan for row in rows])
-        )
+        quality_note = reduced_quality_note(tiers) if tiers else reduced_quality_plan_note([row.plan for row in rows])
         if len(self._contexts) > 1:
             status += " [dim]· c context[/dim]"
         if quality_note:
@@ -1502,10 +1314,8 @@ class FastDeployScreen(CopyEnabledScreen):
         ):
             status += "\n[dim]No Vast offer can serve this model.[/dim]"
         if snapshot is not None and snapshot.errors:
-            status += "\n[$warning]Partial results:[/$warning] " + escape(
-                "; ".join(snapshot.errors)
-            )
-        self.query_one("#fast-deploy-status", Static).update(status)
+            status += "\n[$warning]Partial results:[/$warning] " + escape("; ".join(snapshot.errors))
+        self._set_status(status)
 
     def _take_preferred_index(self, plans: Sequence[InferencePlan], *, default: int) -> int:
         """Index of the relaunch shape among ``plans``; applies only once."""
@@ -1516,11 +1326,8 @@ class FastDeployScreen(CopyEnabledScreen):
         provider, gpu_type, gpu_count = preferred
         for index, plan in enumerate(plans):
             quote = plan.quote
-            if (
-                quote.provider.value == provider
-                and quote.gpu_type.casefold() == gpu_type.casefold()
-                and quote.gpu_count == gpu_count
-            ):
+            if (quote.provider.value == provider and quote.gpu_type.casefold() == gpu_type.casefold()
+                    and quote.gpu_count == gpu_count):
                 return index
         return default
 
@@ -1557,12 +1364,10 @@ class FastDeployScreen(CopyEnabledScreen):
         self.refresh_bindings()
         gpu = escape(self._gpu_filter)
         option_list = self.query_one("#fast-deploy-list", OptionList)
-        replace_options(option_list, 
-            [Option(f"  No placements on {gpu}", disabled=True)]
-        )
+        replace_options(option_list, [Option(f"  No placements on {gpu}", disabled=True)])
         self.query_one("#fast-deploy-detail", Static).update("")
         self._set_subtitle(_subtitle(self._catalog_info))
-        self.query_one("#fast-deploy-status", Static).update(
+        self._set_status(
             f"[$warning]No live placements on {gpu}.[/$warning] "
             "[dim]Press g to change the GPU filter.[/dim]"
         )
@@ -1578,7 +1383,7 @@ class FastDeployScreen(CopyEnabledScreen):
         replace_options(options, [Option("  No current placement", disabled=True)])
         self.query_one("#fast-deploy-detail", Static).update(escape(reason or "Live pricing unavailable."))
         context_hint = " · c change context" if len(self._contexts) > 1 or self._context_tokens else ""
-        self.query_one("#fast-deploy-status", Static).update(f"[dim]r refresh offers{context_hint}[/dim]")
+        self._set_status(f"[dim]r refresh offers{context_hint}[/dim]")
 
     def action_cycle_context(self) -> None:
         if self._selected_model is None or self._snapshot is None or not self._contexts:
@@ -1642,17 +1447,11 @@ class FastDeployScreen(CopyEnabledScreen):
             self._models = models
             self._model_by_id = {model.id: model for model in models}
             if changed:
-                unchanged_ids = {
-                    model.id
-                    for model in models
-                    if previous_by_id.get(model.id) == model
-                }
-                for stale_id in list(self._prices):
-                    if stale_id not in unchanged_ids:
-                        del self._prices[stale_id]
-                for stale_id in list(self._shorter_contexts):
-                    if stale_id not in unchanged_ids:
-                        del self._shorter_contexts[stale_id]
+                unchanged_ids = {model.id for model in models if previous_by_id.get(model.id) == model}
+                for cache in (self._prices, self._shorter_contexts):
+                    for stale_id in list(cache):
+                        if stale_id not in unchanged_ids:
+                            del cache[stale_id]
                 self._pricing_pending = self._fetch_pending or (
                     self._snapshot is not None
                     and any(model.id not in self._prices for model in models)
@@ -1666,9 +1465,7 @@ class FastDeployScreen(CopyEnabledScreen):
                 self._initial_model_id = None
                 self._preferred_placement = None
             self._render_model_list(preferred_id=preferred_id or self._highlighted_model_id())
-            if self._snapshot is not None and any(
-                model.id not in self._prices for model in models
-            ):
+            if self._snapshot is not None and any(model.id not in self._prices for model in models):
                 self._prepare_prices(self._snapshot)
 
         self.run_worker(apply, group="fast-deploy-catalog", exclusive=True)
@@ -1697,22 +1494,14 @@ class FastDeployScreen(CopyEnabledScreen):
         self._show_top_models = not self._show_top_models
         self._render_model_list(preferred_id=self._highlighted_model_id())
 
-    def viewport_profile_changed(
-        self,
-        profile: ViewportProfile,
-        previous: ViewportProfile | None,
-    ) -> None:
+    def viewport_profile_changed(self, profile: ViewportProfile, previous: ViewportProfile | None) -> None:
         """Reformat list records when their available width class changes."""
         if previous is not None and previous.width_mode == profile.width_mode:
             return
         try:
             if self._phase == "models":
                 self._render_model_list(preferred_id=self._highlighted_model_id())
-            elif (
-                self._phase == "infra"
-                and self._selected_model is not None
-                and self._snapshot is not None
-            ):
+            elif self._phase == "infra" and self._selected_model is not None and self._snapshot is not None:
                 self._render_infra_from_snapshot(self._selected_model, self._snapshot)
         except Exception:
             return
@@ -1801,9 +1590,7 @@ class FastDeployScreen(CopyEnabledScreen):
             view_label = "Trending" if self._catalog_info.is_fallback else "Unranked"
         total = len(model_indices)
         count_label = f"{total} model{'s' if total != 1 else ''}"
-        filter_note = ""
-        if self._gpu_filter != "any":
-            filter_note = f" · GPU {escape(self._gpu_filter)}"
+        filter_note = f" · GPU {escape(self._gpu_filter)}" if self._gpu_filter != "any" else ""
         excluded_note = (
             f" · {len(self._catalog_info.exclusions)} excluded (x)"
             if self._catalog_info.exclusions else ""
@@ -1834,11 +1621,9 @@ class FastDeployScreen(CopyEnabledScreen):
             # counts here, not just the exhausted request budget: Hugging Face
             # throttling leaves the same gap and used to say nothing at all.
             + (f"\n[dim]{unchecked} more still to check · reopen Deploy to continue[/dim]"
-               if (unchecked := sum(
-                   1 for exclusion in self._catalog_info.exclusions
-                   if exclusion.unchecked)) else "")
+               if (unchecked := sum(1 for exclusion in self._catalog_info.exclusions if exclusion.unchecked)) else "")
         )
-        self.query_one("#fast-deploy-status", Static).update(status)
+        self._set_status(status)
 
     def _populate_gpu_filter(self, prices: _ModelPrices | None = None) -> None:
         selector = self.query_one("#fast-deploy-gpu-filter", Select)
@@ -1943,10 +1728,7 @@ class FastDeployScreen(CopyEnabledScreen):
     def action_focus_model_search(self) -> None:
         search = self.query_one("#fast-deploy-model-search", Input)
         if self._phase != "models":
-            self.notify(
-                "Model search belongs to step 1; press esc to pick another model.",
-                timeout=3,
-            )
+            self.notify("Model search belongs to step 1; press esc to pick another model.", timeout=3)
             return
         search.focus()
 

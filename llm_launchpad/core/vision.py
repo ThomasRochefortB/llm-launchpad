@@ -50,8 +50,7 @@ def vision_from_dict(raw: Any) -> VisionCapabilities | None:
 
 def image_input_verified(vision: VisionCapabilities | None) -> bool:
     """Only advertise image input after a request reached the deployed model."""
-    return bool(vision and vision.enabled and vision.fingerprint
-                and vision.verification == VisionVerification.PASSED)
+    return bool(vision and vision.enabled and vision.fingerprint and vision.verification == VisionVerification.PASSED)
 
 
 def _siblings(info: Any) -> dict[str, int | None]:
@@ -68,8 +67,7 @@ def select_projector(files: dict[str, int | None], filename: str | None = None) 
         if not filename.lower().endswith(".gguf"):
             raise ValueError("The projector must be a GGUF file.")
         return filename
-    candidates = sorted(name for name in files
-                        if "mmproj" in name.lower() and name.lower().endswith(".gguf"))
+    candidates = sorted(name for name in files if "mmproj" in name.lower() and name.lower().endswith(".gguf"))
     if len(candidates) != 1:
         detail = ", ".join(candidates) or "none found"
         raise ValueError(f"Select --projector-file (and --projector-repo if needed): {detail}.")

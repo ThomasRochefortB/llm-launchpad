@@ -159,9 +159,7 @@ _UNSLOTH_INDEX_CACHE: tuple[float, _UnslothGgufIndex] | None = None
 _ACTIVE_UNSLOTH_GGUF_INDEX: ContextVar[_UnslothGgufIndex | None] = ContextVar(
     "_ACTIVE_UNSLOTH_GGUF_INDEX", default=None
 )
-_ACTIVE_SHARED_HF_API: ContextVar[Any | None] = ContextVar(
-    "_ACTIVE_SHARED_HF_API", default=None
-)
+_ACTIVE_SHARED_HF_API: ContextVar[Any | None] = ContextVar("_ACTIVE_SHARED_HF_API", default=None)
 _ORIGINAL_FETCH_GGUF_QUANT_METADATA = fetch_gguf_quant_metadata
 
 
@@ -197,13 +195,6 @@ def _active_shared_hf_api(api: Any | None) -> Generator[None, None, None]:
         yield
     finally:
         _ACTIVE_SHARED_HF_API.reset(token)
-
-
-def _reset_unsloth_repo_index_cache() -> None:
-    """Clear the process-local Unsloth repository index cache."""
-    global _UNSLOTH_INDEX_CACHE
-    with _UNSLOTH_INDEX_LOCK:
-        _UNSLOTH_INDEX_CACHE = None
 
 
 def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
@@ -285,13 +276,7 @@ def _seed_header_cache_from_profiles(
             continue
         if layout.source_file and layout.source_file != artifact.entrypoint:
             continue
-        cache.record(
-            profile.repo_id,
-            artifact.revision,
-            artifact.entrypoint,
-            layout,
-            mark_dirty=False,
-        )
+        cache.record(profile.repo_id, artifact.revision, artifact.entrypoint, layout, mark_dirty=False)
 
 
 def _fetch_serving_metadata(repo_id: str) -> GgufQuantMetadata:
@@ -312,9 +297,7 @@ def _fetch_serving_metadata(repo_id: str) -> GgufQuantMetadata:
                     require_weight_sizes=True,
                     hf_api=shared_api,
                 )
-            return fetch_gguf_quant_metadata(
-                repo_id, inspect_serving=True, require_weight_sizes=True
-            )
+            return fetch_gguf_quant_metadata(repo_id, inspect_serving=True, require_weight_sizes=True)
         except Exception as exc:
             if attempt >= _HUB_FETCH_ATTEMPTS or not _is_transient_hub_error(exc):
                 raise
@@ -413,10 +396,7 @@ def _merge_partial_catalog_profiles(
         for profile in previous_profiles
         if profile.id not in fresh_ids and profile.repo_id.casefold() not in fresh_repos
     ]
-    combined = sorted(
-        [*fresh_profiles, *kept_previous],
-        key=lambda profile: profile.aa_rank or 10**9,
-    )
+    combined = sorted([*fresh_profiles, *kept_previous], key=lambda profile: profile.aa_rank or 10**9)
     return _with_unique_ids(combined)
 
 
@@ -430,10 +410,7 @@ def build_live_quick_deploy_catalog(
     """Rebuild the Deploy catalog from the top AAI open models and live pricing."""
 
     normalized_model_limit = max(1, int(model_limit))
-    normalized_candidate_limit = max(
-        normalized_model_limit,
-        int(candidate_limit),
-    )
+    normalized_candidate_limit = max(normalized_model_limit, int(candidate_limit))
     previous_cached = _read_quick_deploy_catalog_cache(_quick_deploy_catalog_cache_path())
     previous_profiles: tuple[QuickDeployProfile, ...] = (
         previous_cached[1] if previous_cached is not None else ()
@@ -476,23 +453,13 @@ def build_live_quick_deploy_catalog(
                     cache_path=AA_CACHE_PATH,
                     verify_key=False,
                 )
-                gpu_future = _submit_with_context(
-                    startup_executor,
-                    _fetch_modal_gpu_catalog_or_fallback,
-                )
+                gpu_future = _submit_with_context(startup_executor, _fetch_modal_gpu_catalog_or_fallback)
                 index_future = (
-                    _submit_with_context(
-                        startup_executor,
-                        _load_unsloth_gguf_index,
-                        shared_hf_api,
-                    )
+                    _submit_with_context(startup_executor, _load_unsloth_gguf_index, shared_hf_api)
                     if should_prefetch_index
                     else None
                 )
-                trending_future = _submit_with_context(
-                    startup_executor,
-                    _safe_list_trending,
-                )
+                trending_future = _submit_with_context(startup_executor, _safe_list_trending)
                 rankings = rankings_future.result()
                 modal_gpu_catalog, has_live_modal_pricing = gpu_future.result()
                 unsloth_index = index_future.result() if index_future is not None else None
@@ -640,9 +607,7 @@ def _retained_catalog_for(
     previous catalog had already resolved is treated as the degraded run it is.
     """
 
-    previous = _read_quick_deploy_catalog_cache(
-        cache_path or _quick_deploy_catalog_cache_path()
-    )
+    previous = _read_quick_deploy_catalog_cache(cache_path or _quick_deploy_catalog_cache_path())
     if previous is None:
         return None
     previous_info, previous_profiles = previous
@@ -773,12 +738,8 @@ def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
     if isinstance(speculative_payload, dict):
         try:
             speculative = SpeculativeDecodingConfig(
-                method=SpeculativeDecodingMethod(
-                    str(speculative_payload.get("method") or "mtp")
-                ),
-                num_speculative_tokens=int(
-                    speculative_payload.get("num_speculative_tokens") or 0
-                ),
+                method=SpeculativeDecodingMethod(str(speculative_payload.get("method") or "mtp")),
+                num_speculative_tokens=int(speculative_payload.get("num_speculative_tokens") or 0),
                 nextn_predict_layers=(
                     int(speculative_payload["nextn_predict_layers"])
                     if speculative_payload.get("nextn_predict_layers") is not None
@@ -788,10 +749,7 @@ def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
         except (ValueError, TypeError):
             speculative = None
     requirements = _serving_requirements_from_dict(payload.get("serving_requirements"))
-    tuning = _runtime_tuning_from_dict(
-        payload.get("runtime_tuning"),
-        speculative_decoding=speculative,
-    )
+    tuning = _runtime_tuning_from_dict(payload.get("runtime_tuning"), speculative_decoding=speculative)
     memory = _memory_estimate_from_dict(payload.get("memory_estimate"))
     try:
         layout = payload.get("serving_metadata")
@@ -865,9 +823,7 @@ def _serving_requirements_from_dict(payload: Any) -> ServingRequirements | None:
     try:
         return ServingRequirements(
             context_tokens=max(1, int(payload["context_tokens"])),
-            objective=ServingObjective(
-                str(payload.get("objective") or ServingObjective.GENERAL_PURPOSE.value)
-            ),
+            objective=ServingObjective(str(payload.get("objective") or ServingObjective.GENERAL_PURPOSE.value)),
             full_context_per_request=bool(payload.get("full_context_per_request", True)),
             gpu_only=bool(payload.get("gpu_only", True)),
             max_hourly_cost_usd=(
@@ -915,9 +871,7 @@ def _memory_estimate_from_dict(payload: Any) -> MemoryEstimate | None:
             speculative_gb=float(payload.get("speculative_gb", 0.0)),
             reserve_gb=float(payload.get("reserve_gb", 0.0)),
             total_gb=float(payload["total_gb"]),
-            per_device_required_gb=tuple(
-                float(value) for value in payload.get("per_device_required_gb", ())
-            ),
+            per_device_required_gb=tuple(float(value) for value in payload.get("per_device_required_gb", ())),
             confidence=float(payload.get("confidence", 0.0)),
             source=str(payload.get("source") or "estimated"),
             recurrent_gb=float(payload.get("recurrent_gb", 0.0)),
@@ -1109,10 +1063,7 @@ def _profiles_from_aa_rankings(
             pending[future] = (candidate, reasons)
 
     def current_profiles() -> list[QuickDeployProfile]:
-        ordered = sorted(
-            resolved_by_repo.values(),
-            key=lambda item: item.candidate.rank or 10**9,
-        )
+        ordered = sorted(resolved_by_repo.values(), key=lambda item: item.candidate.rank or 10**9)
         collected: list[QuickDeployProfile] = []
         for item in ordered:
             collected.extend(item.profiles)
@@ -1250,17 +1201,13 @@ def _resolve_aa_model(
         # stretches of the ranking at once, and a silently shorter shortlist
         # gives the reader nothing to notice: a build that lost two thirds of
         # a category to throttling published as though it were complete.
-        _record_exclusion(
-            exclusions, candidate, "", _hf_failure_reason(exc, "search for weights"), unchecked=True,
-        )
+        _record_exclusion(exclusions, candidate, "", _hf_failure_reason(exc, "search for weights"), unchecked=True)
         return None
     if match_store is not None:
         match_store.record(model_key, repo_id)
     if repo_id is None:
         return None
-    resolved = _build_resolved_aa_model(
-        candidate, modal_gpu_catalog, repo_id, exclusions=exclusions, budget=budget
-    )
+    resolved = _build_resolved_aa_model(candidate, modal_gpu_catalog, repo_id, exclusions=exclusions, budget=budget)
     if resolved is not None and repo_by_model_key is not None and model_key:
         repo_by_model_key[model_key] = repo_id
     return resolved
@@ -1385,10 +1332,7 @@ def _build_trending_fallback_catalog(
     if skip_repos:
         models = [m for m in models if m.repo_id.casefold() not in skip_repos]
     if not models:
-        raise RuntimeError(
-            "Neither Artificial Analysis rankings nor Hugging Face trending models "
-            "were available"
-        )
+        raise RuntimeError("Neither Artificial Analysis rankings nor Hugging Face trending models " "were available")
 
     trending_source_label = (
         "Hugging Face trending GGUF models + "
@@ -1582,11 +1526,7 @@ def _match_candidate_in_unsloth_index(
             (
                 _model_key(candidate.name),
                 _model_key(candidate.slug),
-                _model_key(
-                    _repo_model_name(
-                        _repo_id_from_huggingface_url(candidate.huggingface_url) or ""
-                    )
-                ),
+                _model_key(_repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or "")),
             )
         )
         if key
@@ -1675,11 +1615,7 @@ def _find_unsloth_gguf_match(
     search_executor = ThreadPoolExecutor(max_workers=_HF_SEARCH_WORKERS)
     try:
         search_futures = [
-            search_executor.submit(
-                _list_unsloth_gguf_search,
-                hf_api,
-                search,
-            )
+            search_executor.submit(_list_unsloth_gguf_search, hf_api, search)
             for search in search_terms
         ]
         for search_future in as_completed(search_futures):
@@ -1734,18 +1670,11 @@ def _aa_hf_match_rank_key(
         for key in (
             _model_key(candidate.name),
             _model_key(candidate.slug),
-            _model_key(
-                _repo_model_name(
-                    _repo_id_from_huggingface_url(candidate.huggingface_url) or ""
-                )
-            ),
+            _model_key(_repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or "")),
         )
         if key
     }
-    extra_tokens = min(
-        (abs(len(repo_key) - len(key)) for key in candidate_keys),
-        default=len(repo_key),
-    )
+    extra_tokens = min((abs(len(repo_key) - len(key)) for key in candidate_keys), default=len(repo_key))
     return (-_aa_hf_match_score(candidate, repo_id), extra_tokens, repo_id.casefold())
 
 
@@ -1753,9 +1682,7 @@ def _canonical_unsloth_gguf_repo_ids(
     candidate: AAModelCandidate,
 ) -> tuple[str, ...]:
     values = [
-        _repo_model_name(
-            _repo_id_from_huggingface_url(candidate.huggingface_url) or ""
-        ),
+        _repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or ""),
         _strip_creator_prefix(candidate.name, candidate.creator_name),
         candidate.name,
     ]
@@ -1854,11 +1781,7 @@ def _aa_hf_match_score(candidate: AAModelCandidate, repo_id: str) -> float:
     candidate_keys = {
         _model_key(candidate.name),
         _model_key(candidate.slug),
-        _model_key(
-            _repo_model_name(
-                _repo_id_from_huggingface_url(candidate.huggingface_url) or ""
-            )
-        ),
+        _model_key(_repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or "")),
     }
     repo_name = _repo_model_name(repo_id)
     # A fuzzy name match must never substitute an older release for the requested one.
@@ -1890,11 +1813,7 @@ def _strip_creator_prefix(name: str, creator_name: str) -> str:
     if not text or not creator:
         return text
     creator_pattern = re.escape(creator).replace(r"\.", r"\.?")
-    return re.sub(
-        rf"(?i)^{creator_pattern}\s*(?:[:/\-|]|\s)\s*",
-        "",
-        text,
-    ).strip()
+    return re.sub(rf"(?i)^{creator_pattern}\s*(?:[:/\-|]|\s)\s*", "", text).strip()
 
 
 def _repo_model_name(repo_id: str) -> str:
@@ -1958,12 +1877,7 @@ def attach_quick_deploy_mtp_recommendations(
     repos = list({profile.repo_id for profile in pending})
     with ThreadPoolExecutor(max_workers=min(max_workers, len(repos))) as executor:
         futures = {
-            executor.submit(
-                fetch_gguf_quant_metadata,
-                repo_id,
-                inspect_mtp=True,
-                inspect_serving=True,
-            ): repo_id
+            executor.submit(fetch_gguf_quant_metadata, repo_id, inspect_mtp=True, inspect_serving=True): repo_id
             for repo_id in repos
         }
         for future in as_completed(futures):
@@ -1981,13 +1895,8 @@ def attach_quick_deploy_mtp_recommendations(
         if recommendation is None or metadata is None:
             upgraded.append(profile)
             continue
-        requirements = profile.serving_requirements or serving_requirements(
-            profile.max_context_tokens
-        )
-        tuning = tuning_for_objective(
-            requirements.objective,
-            speculative_decoding=recommendation,
-        )
+        requirements = profile.serving_requirements or serving_requirements(profile.max_context_tokens)
+        tuning = tuning_for_objective(requirements.objective, speculative_decoding=recommendation)
         tuning = tuning_for_architecture(tuning, metadata.architecture)
         tuning = tuning_for_attention_scratch(
             tuning,
@@ -1996,12 +1905,7 @@ def attach_quick_deploy_mtp_recommendations(
         )
         weights_gb = _required_vram_for_quant(metadata, profile.quant)
         memory = (
-            estimate_memory(
-                metadata,
-                weights_gb=weights_gb,
-                requirements=requirements,
-                tuning=tuning,
-            )
+            estimate_memory(metadata, weights_gb=weights_gb, requirements=requirements, tuning=tuning)
             if weights_gb is not None
             else profile.memory_estimate
         )
@@ -2082,9 +1986,7 @@ def _verified_mtp_variant(
         for quant in quants:
             if not request_budget.spend(METADATA_REQUEST_COST):
                 return None
-            evidence = fetch_gguf_quant_metadata(
-                variant_repo, inspect_mtp=True, mtp_quant=quant,
-            )
+            evidence = fetch_gguf_quant_metadata(variant_repo, inspect_mtp=True, mtp_quant=quant)
             if (
                 evidence.architecture != variant.architecture
                 or _mtp_recommendation(evidence) is None
@@ -2193,17 +2095,9 @@ def _profiles_for_model(
             and (not layout.source_file or layout.source_file != artifact.entrypoint)
         ]
         if len(to_fetch) > 1:
-            with ThreadPoolExecutor(
-                max_workers=min(_QUANT_HEADER_WORKERS, len(to_fetch))
-            ) as header_executor:
+            with ThreadPoolExecutor(max_workers=min(_QUANT_HEADER_WORKERS, len(to_fetch))) as header_executor:
                 future_by_quant = {
-                    quant: _submit_with_context(
-                        header_executor,
-                        _fetch_quant_layout,
-                        model.repo_id,
-                        metadata,
-                        artifact,
-                    )
+                    quant: _submit_with_context(header_executor, _fetch_quant_layout, model.repo_id, metadata, artifact)
                     for quant, artifact in to_fetch
                 }
                 for quant, future in future_by_quant.items():
@@ -2367,26 +2261,15 @@ def _profiles_for_quant(
     weights_gb = bytes_to_gib(artifact.size_bytes) if artifact else _required_vram_for_quant(metadata, quant)
     if weights_gb is None:
         return []
-    requirements = serving_requirements(
-        context_tokens,
-        objective=ServingObjective.GENERAL_PURPOSE,
-    )
-    runtime_tuning = tuning_for_objective(
-        requirements.objective,
-        speculative_decoding=speculative_decoding,
-    )
+    requirements = serving_requirements(context_tokens, objective=ServingObjective.GENERAL_PURPOSE)
+    runtime_tuning = tuning_for_objective(requirements.objective, speculative_decoding=speculative_decoding)
     runtime_tuning = tuning_for_architecture(runtime_tuning, metadata.architecture)
     runtime_tuning = tuning_for_attention_scratch(
         runtime_tuning,
         context_tokens=requirements.context_tokens,
         attention_head_count=attention_head_count(metadata),
     )
-    memory_estimate = estimate_memory(
-        metadata,
-        weights_gb=weights_gb,
-        requirements=requirements,
-        tuning=runtime_tuning,
-    )
+    memory_estimate = estimate_memory(metadata, weights_gb=weights_gb, requirements=requirements, tuning=runtime_tuning)
     if metadata.architecture in {"kimi-k3", "kimi-linear", "glm5next", "glm5-next"} and memory_estimate.source == "conservative-fallback":
         if rejected is not None:
             rejected.append("Hybrid attention memory layout is incomplete; GPU fit cannot be verified. Refresh model metadata to retry.")
@@ -2522,9 +2405,7 @@ def _select_gpu_shape(
     memory_estimate: MemoryEstimate | None = None,
 ) -> _GpuSelection | None:
     prices = _price_by_gpu(modal_gpu_catalog)
-    available = _available_gpu_types(
-        modal_gpu_catalog, allow_fallback=allow_fallback_gpus
-    )
+    available = _available_gpu_types(modal_gpu_catalog, allow_fallback=allow_fallback_gpus)
     memory = memory_estimate or MemoryEstimate(
         weights_gb=max(0.0, required_vram_gb - per_device_overhead_gb),
         kv_cache_gb=0.0,
@@ -2544,10 +2425,7 @@ def _select_gpu_shape(
         for gpu_count in modal_gpu_count_options(candidate_gpu):
             if not memory_fits_device(memory_on_topology(memory, gpu_count, memory_gb), memory_gb):
                 continue
-            cost = prices.get(
-                candidate_gpu,
-                _FALLBACK_GPU_PRICE_PER_HOUR["RTX-PRO-6000"],
-            ) * gpu_count
+            cost = prices.get(candidate_gpu, _FALLBACK_GPU_PRICE_PER_HOUR["RTX-PRO-6000"]) * gpu_count
             candidates.append((cost, gpu_count, -memory_gb, candidate_gpu))
             break
     if not candidates:
@@ -2650,11 +2528,7 @@ def _quant_key(value: str) -> str:
 def _quant_slug(value: str) -> str:
     slug = _quant_key(value).casefold().removeprefix("ud-")
     return (
-        slug.replace("_k_xl", "xl")
-        .replace("_k_m", "m")
-        .replace("_k_s", "s")
-        .replace("_", "-")
-        .strip("-")
+        slug.replace("_k_xl", "xl") .replace("_k_m", "m") .replace("_k_s", "s") .replace("_", "-") .strip("-")
     )
 
 
@@ -2670,10 +2544,7 @@ def _join_unique(existing: str, addition: str, *, separator: str = "/") -> str:
 
 def _utc_now_iso() -> str:
     return (
-        datetime.now(UTC)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z")
+        datetime.now(UTC) .replace(microsecond=0) .isoformat() .replace("+00:00", "Z")
     )
 
 

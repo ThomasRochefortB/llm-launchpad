@@ -249,9 +249,7 @@ def select_target_gguf_file(siblings: Any, quant: str | None = None) -> str | No
 
     def _sort_key(filename: str) -> tuple[int, int, str]:
         normalized_filename = _normalized_token(filename)
-        quant_mismatch = int(
-            bool(normalized_quant) and normalized_quant not in normalized_filename
-        )
+        quant_mismatch = int(bool(normalized_quant) and normalized_quant not in normalized_filename)
         first_shard = int("00001-of-" not in filename.casefold())
         return (quant_mismatch, first_shard, filename.casefold())
 
@@ -421,9 +419,7 @@ def fetch_gguf_mtp_capability(
 
     filename = select_target_gguf_file(siblings, quant=quant)
     if filename is None:
-        return GgufMtpCapability.unknown(
-            "No non-auxiliary target GGUF was available for MTP inspection."
-        )
+        return GgufMtpCapability.unknown("No non-auxiliary target GGUF was available for MTP inspection.")
     if chunk_bytes <= 0 or max_bytes <= 0:
         return GgufMtpCapability.unknown("Invalid GGUF metadata byte limit.")
 
@@ -433,9 +429,7 @@ def fetch_gguf_mtp_capability(
         if capability is not None:
             return capability
     except Exception as exc:
-        return GgufMtpCapability.unknown(
-            f"Could not inspect {filename!r}: {exc}"
-        )
+        return GgufMtpCapability.unknown(f"Could not inspect {filename!r}: {exc}")
     return GgufMtpCapability.unknown(
         f"GGUF metadata did not fit within the {max_bytes // (1024 * 1024)} MiB inspection limit."
     )
@@ -672,12 +666,7 @@ def _read_value(
     capture: bool,
 ) -> tuple[Any, int]:
     if value_type == _GGUF_STRING:
-        value, next_offset = _read_string(
-            data,
-            offset,
-            max_length=GGUF_METADATA_MAX_BYTES,
-            decode=capture,
-        )
+        value, next_offset = _read_string(data, offset, max_length=GGUF_METADATA_MAX_BYTES, decode=capture)
         return (value if capture else None, next_offset)
     if value_type == _GGUF_ARRAY:
         element_type = _unpack(data, offset, "<I")[0]

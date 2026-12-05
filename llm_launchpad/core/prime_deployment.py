@@ -153,11 +153,7 @@ class PrimeDeploymentRunner:
         tunnel_id = ""
         tunnel_ready = False
         if options.allow_insecure_http:
-            endpoint = self.prime_backend.endpoint_url(
-                pod,
-                allow_insecure_http=True,
-                allow_direct_ip=True,
-            )
+            endpoint = self.prime_backend.endpoint_url(pod, allow_insecure_http=True, allow_direct_ip=True)
             yield LogEvent(
                 line="Prime networking: direct HTTP fallback enabled",
                 operation=OperationType.DEPLOY,
@@ -169,10 +165,7 @@ class PrimeDeploymentRunner:
                 operation=OperationType.DEPLOY,
                 is_milestone=True,
             )
-            yield EndpointAvailableEvent(
-                endpoint=announced,
-                operation=OperationType.DEPLOY,
-            )
+            yield EndpointAvailableEvent(endpoint=announced, operation=OperationType.DEPLOY)
             tunnel_ready = True
         else:
             yield StateChangeEvent(
@@ -180,10 +173,7 @@ class PrimeDeploymentRunner:
                 operation=OperationType.DEPLOY,
                 detail="Creating a secure Prime Tunnel endpoint",
             )
-            tunnel = self.prime_backend.create_tunnel(
-                pod_id,
-                name=config.app_name or f"llm-launchpad-{pod_id}",
-            )
+            tunnel = self.prime_backend.create_tunnel(pod_id, name=config.app_name or f"llm-launchpad-{pod_id}")
             self.prime_backend.start_tunnel(pod, tunnel)
             tunnel_id = tunnel.tunnel_id
             endpoint = tunnel.url
@@ -211,11 +201,7 @@ class PrimeDeploymentRunner:
                 except RuntimeError as exc:
                     ready, failed, detail = False, False, f"waiting for pod SSH ({exc})"
                 if detail and detail != last_runtime_detail:
-                    yield LogEvent(
-                        line=f"Prime runtime: {detail}",
-                        operation=OperationType.DEPLOY,
-                        is_milestone=True,
-                    )
+                    yield LogEvent(line=f"Prime runtime: {detail}", operation=OperationType.DEPLOY, is_milestone=True)
                     last_runtime_detail = detail
                     reported_at = self._monotonic()
                 if failed:
@@ -224,17 +210,11 @@ class PrimeDeploymentRunner:
                     runtime_ready = True
             if not tunnel_ready:
                 try:
-                    ready, failed, detail = self.prime_backend.tunnel_runtime_status(
-                        pod, tunnel_id
-                    )
+                    ready, failed, detail = self.prime_backend.tunnel_runtime_status(pod, tunnel_id)
                 except RuntimeError as exc:
                     ready, failed, detail = False, False, f"waiting for tunnel SSH ({exc})"
                 if detail and detail != last_tunnel_detail:
-                    yield LogEvent(
-                        line=f"Prime Tunnel: {detail}",
-                        operation=OperationType.DEPLOY,
-                        is_milestone=True,
-                    )
+                    yield LogEvent(line=f"Prime Tunnel: {detail}", operation=OperationType.DEPLOY, is_milestone=True)
                     last_tunnel_detail = detail
                 if failed:
                     raise PrimeApiError(f"Prime Tunnel failed: {detail}")
@@ -246,10 +226,7 @@ class PrimeDeploymentRunner:
                         operation=OperationType.DEPLOY,
                         is_milestone=True,
                     )
-                    yield EndpointAvailableEvent(
-                        endpoint=announced,
-                        operation=OperationType.DEPLOY,
-                    )
+                    yield EndpointAvailableEvent(endpoint=announced, operation=OperationType.DEPLOY)
             if runtime_ready and tunnel_ready:
                 break
             if (
@@ -278,9 +255,7 @@ class PrimeDeploymentRunner:
         public_deadline = self._monotonic() + 120
         public_error = "endpoint did not respond"
         while self._monotonic() < public_deadline:
-            public_ready, public_error = self.prime_backend.public_endpoint_ready(
-                endpoint, api_key
-            )
+            public_ready, public_error = self.prime_backend.public_endpoint_ready(endpoint, api_key)
             if public_ready:
                 break
             if self._shutdown_event().wait(timeout=5):
@@ -356,9 +331,7 @@ class PrimeDeploymentRunner:
         described = describe_idle_shutdown(idle)
         if settings.prime_self_terminate:
             try:
-                self.prime_backend.start_idle_watchdog(
-                    pod, pod_id, config.endpoint_api_key or "", idle
-                )
+                self.prime_backend.start_idle_watchdog(pod, pod_id, config.endpoint_api_key or "", idle)
             except Exception as exc:
                 log_exception("Failed to start the on-pod idle watchdog")
                 yield LogEvent(
@@ -416,9 +389,7 @@ class PrimeDeploymentRunner:
             if blocking:
                 requirement_error = blocking[0].message
         if requirement_error:
-            yield from fail_operation(
-                OperationType.DEPLOY, requirement_error, exit_code=2, recoverable=False
-            )
+            yield from fail_operation(OperationType.DEPLOY, requirement_error, exit_code=2, recoverable=False)
             return
 
         config.endpoint_api_key = config.endpoint_api_key or secrets.token_urlsafe(32)
@@ -457,11 +428,7 @@ class PrimeDeploymentRunner:
                 is_milestone=True,
             )
             for line in disk_messages:
-                yield LogEvent(
-                    line=line,
-                    operation=OperationType.DEPLOY,
-                    is_milestone=True,
-                )
+                yield LogEvent(line=line, operation=OperationType.DEPLOY, is_milestone=True)
             yield LogEvent(
                 line=f"Prime runtime: portable bootstrap on {launch.offer_image}",
                 operation=OperationType.DEPLOY,
@@ -477,11 +444,7 @@ class PrimeDeploymentRunner:
             if not pod_id:
                 raise PrimeApiError("Prime did not return a pod ID.")
             yield ResourceAllocatedEvent(app_id=pod_id)
-            yield LogEvent(
-                line=f"Prime pod created: {pod_id}",
-                operation=OperationType.DEPLOY,
-                is_milestone=True,
-            )
+            yield LogEvent(line=f"Prime pod created: {pod_id}", operation=OperationType.DEPLOY, is_milestone=True)
 
             pod = yield from self.await_pod_active(pod_id, created)
 
@@ -492,9 +455,7 @@ class PrimeDeploymentRunner:
             )
             self.prime_backend.start_bootstrap_runtime(config, pod)
 
-            endpoint, announced = yield from self.establish_endpoint(
-                config, pod, pod_id, options
-            )
+            endpoint, announced = yield from self.establish_endpoint(config, pod, pod_id, options)
 
             yield StateChangeEvent(
                 current=DeploymentState.DEPLOYING,
@@ -507,16 +468,8 @@ class PrimeDeploymentRunner:
             info.web_url = endpoint
             info.state = "running"
             completed = True
-            yield LogEvent(
-                line=f"Prime endpoint: {endpoint}",
-                operation=OperationType.DEPLOY,
-                is_milestone=True,
-            )
-            yield OperationCompleteEvent(
-                operation=OperationType.DEPLOY,
-                success=True,
-                data=info,
-            )
+            yield LogEvent(line=f"Prime endpoint: {endpoint}", operation=OperationType.DEPLOY, is_milestone=True)
+            yield OperationCompleteEvent(operation=OperationType.DEPLOY, success=True, data=info)
         except Exception as exc:
             cleaned_up = True
             message, rollback = yield from self.cleanup_failed_pod(

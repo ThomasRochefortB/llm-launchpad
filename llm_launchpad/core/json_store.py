@@ -25,9 +25,7 @@ def write_json_atomic(
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary_path: Path | None = None
     try:
-        with NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, prefix=prefix, delete=False,
-        ) as output:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, prefix=prefix, delete=False) as output:
             temporary_path = Path(output.name)
             try:
                 temporary_path.chmod(0o600)

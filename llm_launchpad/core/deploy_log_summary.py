@@ -7,14 +7,8 @@ import re
 from ..protocol.enums import BackendType, OperationType
 
 _ANSI_ESCAPE_RE = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
-_ERROR_WORD_RE = re.compile(
-    r"\b(error|exception|traceback|fatal|failed|runtimeerror|assertionerror)\b",
-    flags=re.IGNORECASE,
-)
-_OOM_RE = re.compile(
-    r"(cuda out of memory|outofmemory|segmentation fault|\boom\b)",
-    flags=re.IGNORECASE,
-)
+_ERROR_WORD_RE = re.compile(r"\b(error|exception|traceback|fatal|failed|runtimeerror|assertionerror)\b", flags=re.IGNORECASE)
+_OOM_RE = re.compile(r"(cuda out of memory|outofmemory|segmentation fault|\boom\b)", flags=re.IGNORECASE)
 _HTTP_ERROR_CONTEXT_RE = re.compile(
     r"(\bHTTP\s*5\d\d\b|\b->\s*5\d\d\b|\b5\d\d\s+(Service Unavailable|Bad Gateway|Internal Server Error)\b)",
     flags=re.IGNORECASE,
@@ -30,10 +24,7 @@ _PRIME_OFFER_RE = re.compile(
     r"Selected (?:Prime|provider) offer(?: \S+)?:\s*(\d+)\s*x\s+(\S+)(?: via \S+)?\s*\(([^)]+)\)",
     flags=re.IGNORECASE,
 )
-_COMMAND_RE = re.compile(
-    r"^(Running:\s*)?(modal|uv|python|docker)\s",
-    flags=re.IGNORECASE,
-)
+_COMMAND_RE = re.compile(r"^(Running:\s*)?(modal|uv|python|docker)\s", flags=re.IGNORECASE)
 # Modal builds the serving image inside `modal run` / `modal deploy`. The
 # output is BuildKit steps plus the inner Dockerfile RUN logs (apt/dpkg for
 # the runtime stage, cmake for a source build). None of it mentions the model,
@@ -53,40 +44,19 @@ _MODAL_APT_BUILD_RE = re.compile(
 _CMAKE_BUILD_PERCENT_RE = re.compile(r"\[\s*(\d{1,3})%\]")
 
 _DONE_MILESTONES = {
-    "Server is ready!",
-    "Endpoint published",
-    "Model cached",
-    "Cached weights read",
-    "Model loaded",
-    "Machine ready",
-    "Server listening",
-    "Runtime ready",
-    "Secure endpoint connected",
-    "GPU allocated",
+    "Server is ready!", "Endpoint published", "Model cached", "Cached weights read",
+    "Model loaded", "Machine ready", "Server listening", "Runtime ready",
+    "Secure endpoint connected", "GPU allocated",
 }
-
-_DONE_PREFIXES = (
-    "GPU ready:",
-    "Done (",
-    "Operation complete",
-)
-_STICKY_MILESTONES = {
-    "Waiting for readiness",
-    "Server is ready!",
-}
-_VLLM_SHARD_PCT_RE = re.compile(
-    r"Loading safetensors checkpoint shards:\s+(\d+)%"
-)
+_DONE_PREFIXES = ("GPU ready:", "Done (", "Operation complete")
+_STICKY_MILESTONES = {"Waiting for readiness", "Server is ready!"}
+_VLLM_SHARD_PCT_RE = re.compile(r"Loading safetensors checkpoint shards:\s+(\d+)%")
 _PERCENT_IN_PARENS_RE = re.compile(r"\((\d+)%\)")
 # A trailing "(42%)" or "(5m20s)" is progress on the same step, not a new one.
 # Both forms are stripped so the monitor can replace the row in place rather
 # than appending one line per update.
-_PROGRESS_SUFFIX_RE = re.compile(
-    r"^(?P<label>.*?)(?: \((?P<pct>\d+)%\))$"
-)
-_ELAPSED_SUFFIX_RE = re.compile(
-    r"^(?P<label>.*?)(?: \((?:\d+h)?(?:\d+m)?\d+s\))$"
-)
+_PROGRESS_SUFFIX_RE = re.compile(r"^(?P<label>.*?)(?: \((?P<pct>\d+)%\))$")
+_ELAPSED_SUFFIX_RE = re.compile(r"^(?P<label>.*?)(?: \((?:\d+h)?(?:\d+m)?\d+s\))$")
 # How a provider tags a heartbeat so the mapper can lift the duration onto
 # whatever milestone the line describes.
 WAITING_SUFFIX_RE = re.compile(r"\s*\(waiting (?P<elapsed>[0-9hms]+)\)\s*$")
@@ -110,18 +80,18 @@ def format_elapsed(seconds: float) -> str:
     return f"{secs}s"
 _SUMMARY_MARKERS = ("✓ ", "· ", "✗ ")
 _INFO_PREFIXES = (
-    "Warning:",
-    "Prime cache disk",
-    "Kept Prime cache disk",
-    "Tip:",
-    "Press ",
-    "Detail:",
-    "Keeping failed",
-    "Terminated failed",
+    "Warning:", "Prime cache disk", "Kept Prime cache disk", "Tip:", "Press ",
+    "Detail:", "Keeping failed", "Terminated failed",
     # Styled as information; transform() keeps these lines (see there).
     "Idle shutdown",
 )
 SUMMARY_SPINNER_FRAMES = ("⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏")
+
+
+def _has_status_marker(text: str) -> bool:
+    return text.startswith(_SUMMARY_MARKERS) or (
+        len(text) >= 2 and text[0] in SUMMARY_SPINNER_FRAMES and text[1] == " "
+    )
 
 
 def strip_ansi(text: str) -> str:
@@ -144,13 +114,7 @@ def is_error_like(text: str) -> bool:
 def strip_summary_marker(text: str) -> str:
     """Remove a compact status marker so progress lines can be compared."""
     stripped = (text or "").rstrip()
-    if stripped.startswith(_SUMMARY_MARKERS):
-        return stripped[2:]
-    if (
-        len(stripped) >= 2
-        and stripped[0] in SUMMARY_SPINNER_FRAMES
-        and stripped[1] == " "
-    ):
+    if _has_status_marker(stripped):
         return stripped[2:]
     return stripped
 
@@ -187,9 +151,7 @@ def classify_summary_kind(text: str) -> str:
     return "step"
 
 
-def percent_in_text(text: str) -> int | None:
-    """Return a ``(N%)`` value when the line carries explicit progress."""
-    match = _PERCENT_IN_PARENS_RE.search(text or "")
+def _clamped_percent(match: re.Match[str] | None) -> int | None:
     if match is None:
         return None
     try:
@@ -198,24 +160,24 @@ def percent_in_text(text: str) -> int | None:
         return None
 
 
+def percent_in_text(text: str) -> int | None:
+    """Return a ``(N%)`` value when the line carries explicit progress."""
+    return _clamped_percent(_PERCENT_IN_PARENS_RE.search(text or ""))
+
+
 def beautify_summary_line(text: str, *, spinner_frame: str | None = None) -> str:
     """Prefix a canonical milestone with a compact status marker."""
     stripped = (text or "").rstrip()
     if not stripped:
         return stripped
-    if stripped.startswith(_SUMMARY_MARKERS) or (
-        len(stripped) >= 2
-        and stripped[0] in SUMMARY_SPINNER_FRAMES
-        and stripped[1] == " "
-    ):
+    if _has_status_marker(stripped):
         return stripped
     if is_error_like(stripped):
         return f"✗ {stripped}"
     if stripped in _DONE_MILESTONES or stripped.startswith(_DONE_PREFIXES):
         return f"✓ {stripped}"
     if spinner_frame:
-        frame = spinner_frame[0]
-        return f"{frame} {stripped}"
+        return f"{spinner_frame[0]} {stripped}"
     return f"· {stripped}"
 
 
@@ -223,10 +185,7 @@ def beautify_summary_line(text: str, *, spinner_frame: str | None = None) -> str
 # lines are noise on a deploy that works, but the projected-versus-free
 # arithmetic is the only place a rejected plan states what it was short of.
 _FIT_ARITHMETIC_MARKERS = (
-    "projected to use",
-    "need to reduce device memory by",
-    "MiB less in total",
-    "free vs. target of",
+    "projected to use", "need to reduce device memory by", "MiB less in total", "free vs. target of",
 )
 
 
@@ -236,10 +195,7 @@ _FIT_ARITHMETIC_MARKERS = (
 # speculative decoding is actually on, whether the architecture was verified,
 # and what context and concurrency the endpoint was launched with.
 _PREFLIGHT_DECISION_PREFIXES = (
-    "MTP preflight",
-    "Compatibility preflight",
-    "Serving plan:",
-    "Speculative decoding disabled",
+    "MTP preflight", "Compatibility preflight", "Serving plan:", "Speculative decoding disabled",
 )
 
 
@@ -265,12 +221,7 @@ def is_fit_arithmetic_line(text: str) -> bool:
 # output; keep that literal format.
 STARTUP_PHASE_PREFIX = "startup-phase"
 
-STARTUP_PHASE_NAMES = (
-    "deploy",
-    "warmup-wait",
-    "calibration",
-    "total",
-)
+STARTUP_PHASE_NAMES = ("deploy", "warmup-wait", "calibration", "total")
 
 
 def startup_phase_summary_line(name: str, seconds: float) -> str:
@@ -425,16 +376,8 @@ class DeployLogSummarizer:
         if text.startswith(("Test command:", "=== OpenAI-compatible", "OpenCode ", "View Deployment: ")):
             return []
         if stripped.startswith(
-            (
-                "Base URL: ",
-                "Model ID: ",
-                "Provider ID: ",
-                "Display name: ",
-                "API key: ",
-                "Name: ",
-                "Headers: ",
-                "- ID: ",
-            )
+            ("Base URL: ", "Model ID: ", "Provider ID: ", "Display name: ",
+             "API key: ", "Name: ", "Headers: ", "- ID: ")
         ) or stripped == "Models:" or text == "=========================":
             return []
         if "Created web function serve" in text and "http" in text:
@@ -452,9 +395,7 @@ class DeployLogSummarizer:
         mapped = self._map_modal_cli_line(text)
         if mapped:
             return mapped
-        if _HF_FETCH_PCT_RE.search(text) or (
-            "Fetching " in text and " files:" in text
-        ):
+        if _HF_FETCH_PCT_RE.search(text) or ("Fetching " in text and " files:" in text):
             return self._download_milestone(self._hf_fetch_percent(text))
         if self.backend == BackendType.LLAMACPP:
             return self._map_llamacpp_line(text)
@@ -493,9 +434,7 @@ class DeployLogSummarizer:
     @staticmethod
     def _looks_like_command(text: str) -> bool:
         stripped = text.strip()
-        if _COMMAND_RE.match(stripped):
-            return True
-        return "llm_launchpad.backends" in stripped
+        return _COMMAND_RE.match(stripped) is not None or "llm_launchpad.backends" in stripped
 
     def _map_prime_line(self, text: str) -> str | None:
         """Return a friendly Prime or Vast milestone, or "" to hide the line."""
@@ -532,9 +471,7 @@ class DeployLogSummarizer:
             return "Provisioning machine"
         if text.startswith("Prime pod state:"):
             state = text.split(":", 1)[-1].strip().split("/", 1)[0].strip().upper()
-            if state in {"ACTIVE", "RUNNING"}:
-                return "Machine ready"
-            return "Provisioning machine"
+            return "Machine ready" if state in {"ACTIVE", "RUNNING"} else "Provisioning machine"
         if text.startswith("Prime networking:"):
             return "Opening secure endpoint"
         if text.startswith("Prime Tunnel:"):
@@ -558,10 +495,8 @@ class DeployLogSummarizer:
                 if separator and transfer.strip():
                     return f"Downloading model — {transfer.strip()}"
                 return "Downloading model"
-            for marker, label in (
-                ("loading the model", "Loading model"),
-                ("building the runtime image", "Building container image"),
-            ):
+            for marker, label in (("loading the model", "Loading model"),
+                                  ("building the runtime image", "Building container image")):
                 if marker in detail:
                     pct = percent_in_text(text)
                     return f"{label} ({pct}%)" if pct is not None else label
@@ -610,9 +545,7 @@ class DeployLogSummarizer:
                 status, separator, transfer = progress.partition(", ")
                 return "Downloading model" + status + (f" — {transfer}" if separator else "")
             mapped = self._map_llamacpp_line(detail) if self.backend == BackendType.LLAMACPP else self._map_vllm_line(detail)
-            if mapped:
-                return mapped
-            return "Starting server"
+            return mapped or "Starting server"
         if text.startswith("Rented GPUs: "):
             return f"GPU ready: {text.split(': ', 1)[1]}"
         if text.startswith("Vast instance state: "):
@@ -696,11 +629,8 @@ class DeployLogSummarizer:
             return True
         if "[backends.py:" not in text:
             return False
-        return (
-            "torch.compile" in text
-            or "Dynamo bytecode transform time" in text
-            or "compiled graph" in text
-        )
+        return ("torch.compile" in text or "Dynamo bytecode transform time" in text
+                or "compiled graph" in text)
 
     def _is_noise(self, text: str) -> bool:
         stripped = text.strip()
@@ -745,13 +675,11 @@ class DeployLogSummarizer:
 
     @staticmethod
     def _is_vllm_noise(text: str) -> bool:
-        if _VLLM_INFO_LINE_RE.match(text):
-            return True
-        if text.lstrip().startswith("vllm serve "):
-            return True
-        if text.startswith("Loading safetensors checkpoint shards:"):
-            return True
-        return "Capturing CUDA graphs (" in text
+        return bool(
+            _VLLM_INFO_LINE_RE.match(text) or text.lstrip().startswith("vllm serve ")
+            or text.startswith("Loading safetensors checkpoint shards:")
+            or "Capturing CUDA graphs (" in text
+        )
 
     @staticmethod
     def _is_llamacpp_readiness_503_noise(text: str) -> bool:
@@ -764,17 +692,12 @@ class DeployLogSummarizer:
         inflight_match = _LLAMACPP_DOWNLOAD_INFLIGHT_RE.search(text)
         if inflight_match and int(inflight_match.group(1)) > 0:
             return True
-        rate_match = _LLAMACPP_DOWNLOAD_RATE_RE.search(text)
-        if rate_match:
+        for pattern in (_LLAMACPP_DOWNLOAD_RATE_RE, _LLAMACPP_DOWNLOAD_TOTAL_RE):
+            match = pattern.search(text)
+            if match is None:
+                continue
             try:
-                if float(rate_match.group(1)) > 0.0:
-                    return True
-            except ValueError:
-                pass
-        total_match = _LLAMACPP_DOWNLOAD_TOTAL_RE.search(text)
-        if total_match:
-            try:
-                if float(total_match.group(1)) > 0.0:
+                if float(match.group(1)) > 0.0:
                     return True
             except ValueError:
                 pass
@@ -783,21 +706,8 @@ class DeployLogSummarizer:
 
     @staticmethod
     def _llamacpp_progress_percent(text: str) -> int | None:
-        pct_match = _LLAMACPP_DOWNLOAD_PCT_RE.search(text)
-        if pct_match is None:
-            return None
-        try:
-            pct = int(pct_match.group(1))
-        except ValueError:
-            return None
-        return max(0, min(100, pct))
+        return _clamped_percent(_LLAMACPP_DOWNLOAD_PCT_RE.search(text))
 
     @staticmethod
     def _hf_fetch_percent(text: str) -> int | None:
-        match = _HF_FETCH_PCT_RE.search(text)
-        if match is None:
-            return None
-        try:
-            return max(0, min(100, int(match.group(1))))
-        except ValueError:
-            return None
+        return _clamped_percent(_HF_FETCH_PCT_RE.search(text))

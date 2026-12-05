@@ -55,9 +55,7 @@ class PreflightResult:
 
     @property
     def ok(self) -> bool:
-        return self.plan is not None and not any(
-            finding.blocking for finding in self.findings
-        )
+        return self.plan is not None and not any(finding.blocking for finding in self.findings)
 
 
 def _legacy_config_for_request(request: DeploymentRequest) -> DeploymentConfig:
@@ -193,21 +191,13 @@ def validate_request(request: DeploymentRequest) -> tuple[PreflightFinding, ...]
                 "supports only the default HF revision."
             )
         findings.append(
-            PreflightFinding(
-                code="revision-unsupported",
-                message=message,
-                fields=("revision", "model_revision"),
-            )
+            PreflightFinding(code="revision-unsupported", message=message, fields=("revision", "model_revision"))
         )
 
     gpu_count = 1 if request.gpu_count is None else request.gpu_count
     if gpu_count < 1:
         findings.append(
-            PreflightFinding(
-                code="gpu-count-invalid",
-                message="GPU count must be at least 1.",
-                fields=("gpu_count",),
-            )
+            PreflightFinding(code="gpu-count-invalid", message="GPU count must be at least 1.", fields=("gpu_count",))
         )
     elif gpu_count > caps.max_gpu_count:
         if caps.max_gpu_count == 1:
@@ -217,20 +207,12 @@ def validate_request(request: DeploymentRequest) -> tuple[PreflightFinding, ...]
                 f"{provider_name} deployments support at most "
                 f"{caps.max_gpu_count} GPUs."
             )
-        findings.append(
-            PreflightFinding(
-                code="gpu-count-exceeds-maximum",
-                message=message,
-                fields=("gpu_count",),
-            )
-        )
+        findings.append(PreflightFinding(code="gpu-count-exceeds-maximum", message=message, fields=("gpu_count",)))
 
     if request.provider == ComputeProvider.PRIME:
         from ..protocol.models import PrimeProviderOptions
 
-        if request.provider_options is not None and not isinstance(
-            request.provider_options, PrimeProviderOptions
-        ):
+        if request.provider_options is not None and not isinstance(request.provider_options, PrimeProviderOptions):
             findings.append(
                 PreflightFinding(
                     code="provider-options-mismatch",
@@ -270,12 +252,7 @@ def validate_request(request: DeploymentRequest) -> tuple[PreflightFinding, ...]
     if caps.extra_refusal is not None:
         legacy_refusal = caps.extra_refusal(_legacy_config_for_request(request))
     if legacy_refusal and not any(finding.blocking for finding in findings):
-        findings.append(
-            PreflightFinding(
-                code="capability-refused",
-                message=legacy_refusal,
-            )
-        )
+        findings.append(PreflightFinding(code="capability-refused", message=legacy_refusal))
     return tuple(findings)
 
 
@@ -293,18 +270,14 @@ def resolve_request_identity(request: DeploymentRequest) -> DeploymentRequest:
     instance_override = (request.instance_name or "").strip()
     if app_override:
         inferred = infer_instance_from_app_name(app_override, request.backend)
-        instance_name = slugify_instance_name(
-            instance_override or inferred or app_override
-        )
+        instance_name = slugify_instance_name(instance_override or inferred or app_override)
         return replace(request, app_name=app_override, instance_name=instance_name)
     if instance_override:
         instance_name = slugify_instance_name(instance_override)
         return replace(
             request,
             instance_name=instance_name,
-            app_name=build_deployment_name(
-                request.provider, request.backend, instance_name
-            ),
+            app_name=build_deployment_name(request.provider, request.backend, instance_name),
         )
     return request
 
@@ -484,11 +457,7 @@ def resolve_engram_table(
     # The Engram table shard is by far the largest shard (~110-203 GB); check
     # largest shards first (plus the last shard) so detection takes one tiny
     # bounded range request in the common case.
-    by_size = sorted(
-        matched_shards,
-        key=lambda item: (item[1] or 0, item[0].casefold()),
-        reverse=True,
-    )
+    by_size = sorted(matched_shards, key=lambda item: (item[1] or 0, item[0].casefold()), reverse=True)
     by_name = sorted(matched_shards, key=lambda item: item[0].casefold())
     shards_to_probe: list[tuple[str, int | None]] = []
     for candidate in (*by_size[:2], by_name[-1]):
@@ -497,11 +466,7 @@ def resolve_engram_table(
 
     broken_shard: str | None = None
     for shard_name, shard_size in shards_to_probe:
-        ple_info = fetch_gguf_ple_tensor_info(
-            target_repo,
-            shard_name,
-            revision=target_revision,
-        )
+        ple_info = fetch_gguf_ple_tensor_info(target_repo, shard_name, revision=target_revision)
         if ple_info is None:
             continue
         if ple_info.is_mxfp8_type43_collision(shard_size):
@@ -528,11 +493,7 @@ def resolve_engram_table(
 
     external_candidates.sort(key=lambda item: _engram_candidate_rank(item[0], item[1]))
     for candidate_name, candidate_size in external_candidates:
-        ple_info = fetch_gguf_ple_tensor_info(
-            target_repo,
-            candidate_name,
-            revision=target_revision,
-        )
+        ple_info = fetch_gguf_ple_tensor_info(target_repo, candidate_name, revision=target_revision)
         if ple_info is None or ple_info.is_mxfp8_type43_collision(candidate_size):
             continue
         artifact = EngramTable(
@@ -618,9 +579,7 @@ def preflight_request(
         reasoning=reasoning,
         vision=vision,
     )
-    return PreflightResult(
-        request=plan.request, plan=plan, findings=tuple(findings)
-    )
+    return PreflightResult(request=plan.request, plan=plan, findings=tuple(findings))
 
 
 def preflight_config(config: DeploymentConfig) -> PreflightResult:
@@ -642,9 +601,7 @@ def preflight_config(config: DeploymentConfig) -> PreflightResult:
         return PreflightResult(
             request=DeploymentRequest(),
             findings=(
-                PreflightFinding(
-                    code="intent-unknown", message=str(exc), fields=("intent",)
-                ),
+                PreflightFinding(code="intent-unknown", message=str(exc), fields=("intent",)),
             ),
         )
     return preflight_request(
@@ -678,13 +635,7 @@ def lifecycle_attempts_for_configs(
     attempts: list[LifecycleAttemptSpec] = []
     for config in configs:
         result = preflight_config(config)
-        attempts.append(
-            LifecycleAttemptSpec(
-                config=config,
-                plan=result.plan,
-                retry_allowed=config.retry_allowed,
-            )
-        )
+        attempts.append(LifecycleAttemptSpec(config=config, plan=result.plan, retry_allowed=config.retry_allowed))
     return attempts
 
 

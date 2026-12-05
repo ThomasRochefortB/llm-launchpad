@@ -119,11 +119,7 @@ class ProviderBilling:
 
     @classmethod
     def failed(cls, provider: ComputeProvider, error: str) -> ProviderBilling:
-        return cls(
-            provider=provider,
-            status=BillingStatus.FAILED,
-            error=(error or "").strip() or "Unknown error.",
-        )
+        return cls(provider=provider, status=BillingStatus.FAILED, error=(error or "").strip() or "Unknown error.")
 
     @classmethod
     def ready(
@@ -218,13 +214,9 @@ def parse_modal_billing(payload: Any) -> ProviderBilling:
                 has_total = True
         # An empty report has zero metered usage for its reporting interval.
         if not rows:
-            return ProviderBilling.ready(
-                ComputeProvider.MODAL, BalanceKind.USAGE_MTD, 0.0
-            )
+            return ProviderBilling.ready(ComputeProvider.MODAL, BalanceKind.USAGE_MTD, 0.0)
         if has_total:
-            return ProviderBilling.ready(
-                ComputeProvider.MODAL, BalanceKind.USAGE_MTD, total
-            )
+            return ProviderBilling.ready(ComputeProvider.MODAL, BalanceKind.USAGE_MTD, total)
         return ProviderBilling.ready(
             ComputeProvider.MODAL,
             BalanceKind.USAGE_MTD,
@@ -244,13 +236,7 @@ def parse_modal_billing(payload: Any) -> ProviderBilling:
     gpu_cost = _first_money(normalized, _MODAL_GPU_KEYS)
     charges = (BillingCharge("gpu", gpu_cost),) if gpu_cost is not None else ()
     notes = () if total is not None else ("no total in billing report",)
-    return ProviderBilling.ready(
-        ComputeProvider.MODAL,
-        BalanceKind.USAGE_MTD,
-        total,
-        charges=charges,
-        notes=notes,
-    )
+    return ProviderBilling.ready(ComputeProvider.MODAL, BalanceKind.USAGE_MTD, total, charges=charges, notes=notes)
 
 
 def _parse_modal_billing_summary(payload: Any) -> ProviderBilling | None:
@@ -306,17 +292,9 @@ def parse_prime_billing(payload: Any) -> ProviderBilling:
             resource = resource or "other"
             totals[resource] = totals.get(resource, 0.0) + amount
 
-    charges = tuple(
-        BillingCharge(label, amount) for label, amount in sorted(totals.items())
-    )
+    charges = tuple(BillingCharge(label, amount) for label, amount in sorted(totals.items()))
     notes = () if balance is not None else ("no balance in wallet payload",)
-    return ProviderBilling.ready(
-        ComputeProvider.PRIME,
-        BalanceKind.BALANCE,
-        balance,
-        charges=charges,
-        notes=notes,
-    )
+    return ProviderBilling.ready(ComputeProvider.PRIME, BalanceKind.BALANCE, balance, charges=charges, notes=notes)
 
 
 # Vast rents by the second against credit and bills egress on top of it, so a
@@ -361,9 +339,7 @@ def load_modal_billing(*, authenticated: bool | None = None) -> ProviderBilling:
     except Exception as exc:  # pragma: no cover - defensive around the CLI
         return ProviderBilling.failed(ComputeProvider.MODAL, str(exc))
     if payload is None:
-        return ProviderBilling.failed(
-            ComputeProvider.MODAL, error or "Could not read billing report."
-        )
+        return ProviderBilling.failed(ComputeProvider.MODAL, error or "Could not read billing report.")
     return parse_modal_billing(payload)
 
 
@@ -385,9 +361,7 @@ def load_prime_billing(*, authenticated: bool | None = None) -> ProviderBilling:
     except Exception as exc:
         return ProviderBilling.failed(ComputeProvider.PRIME, str(exc))
     if payload is None:
-        return ProviderBilling.failed(
-            ComputeProvider.PRIME, error or "Could not read Prime billing wallet."
-        )
+        return ProviderBilling.failed(ComputeProvider.PRIME, error or "Could not read Prime billing wallet.")
     return parse_prime_billing(payload)
 
 
@@ -408,7 +382,5 @@ def load_vast_billing() -> ProviderBilling:
     except Exception as exc:
         return ProviderBilling.failed(ComputeProvider.VAST, str(exc))
     if payload is None:
-        return ProviderBilling.failed(
-            ComputeProvider.VAST, error or "Could not read Vast credit."
-        )
+        return ProviderBilling.failed(ComputeProvider.VAST, error or "Could not read Vast credit.")
     return parse_vast_billing(payload)

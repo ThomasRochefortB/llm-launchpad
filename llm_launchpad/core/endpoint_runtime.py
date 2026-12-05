@@ -53,11 +53,6 @@ def _normalized_state(state: str) -> str:
     return (state or "").strip().lower()
 
 
-def is_billable_provider_state(state: str) -> bool:
-    """Whether the provider considers this deployment allocated/billing."""
-    return _normalized_state(state) not in _TERMINAL_STATES
-
-
 def runtime_key(row: EndpointInfo) -> str:
     """Endpoint identity for run/cost tracking (stable across restarts)."""
     return usage_key(row)

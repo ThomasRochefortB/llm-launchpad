@@ -72,11 +72,7 @@ def _iter_screen_bindings(
 
 def _priority_keys(app: object) -> frozenset[str]:
     """Keys the app claims at priority, which outrank any screen binding."""
-    return frozenset(
-        entry.key.split(",", 1)[0].strip()
-        for entry in _class_bindings(app)
-        if entry.priority
-    )
+    return frozenset(entry.key.split(",", 1)[0].strip() for entry in _class_bindings(app) if entry.priority)
 
 
 def _iter_effective_bindings(
@@ -251,9 +247,7 @@ class HelpOverlayScreen(ModalScreen):
         if effective is not None:
             # Separate screen-specific actions from universal app plumbing so
             # screen shortcuts are immediately scannable at the top.
-            _global_labels = frozenset(
-                {"help", "copy", "paste", "palette", "quit", "copy selection, or quit"}
-            )
+            _global_labels = frozenset({"help", "copy", "paste", "palette", "quit", "copy selection, or quit"})
             screen_rows = [row for row in effective if row[1].casefold() not in _global_labels]
             global_rows = [row for row in effective if row[1].casefold() in _global_labels]
             if screen_rows:
@@ -314,9 +308,7 @@ class HelpOverlayScreen(ModalScreen):
                             key_cell = Static(escape(key), classes="help-key")
                             key_cell.styles.width = key_width
                             yield key_cell
-                            yield Static(
-                                escape(label[:1].upper() + label[1:]), classes="help-label"
-                            )
+                            yield Static(escape(label[:1].upper() + label[1:]), classes="help-label")
                 yield Static(
                     "Tab moves between controls · select and copy text with "
                     "your terminal (in tmux, usually Shift+drag)",

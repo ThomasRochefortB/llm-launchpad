@@ -130,9 +130,7 @@ def build_scorecard(records: tuple[EvaluationRecord, ...]) -> EstimateScorecard:
         for row, record in zip(scored, records, strict=True)
         if row.fit_correct is False and not record.prediction.predicted_fits
     )
-    memory_errors = sorted(
-        abs(error) for row in informative for error in row.per_device_errors_gb
-    )
+    memory_errors = sorted(abs(error) for row in informative for error in row.per_device_errors_gb)
     reserve_judged = [row for row in informative if row.reserve_covered is not None]
     throughput_errors = sorted(
         error
@@ -289,15 +287,11 @@ def _recommendation_regret(
     ]
     if len(priced) < 2:
         return None
-    best_price = min(
-        record.price_per_hour_usd for record in priced if record.price_per_hour_usd is not None
-    )
+    best_price = min(record.price_per_hour_usd for record in priced if record.price_per_hour_usd is not None)
     recommended = [record for record in priced if record.prediction.recommended]
     if not recommended or best_price is None:
         return None
-    paid = min(
-        record.price_per_hour_usd for record in recommended if record.price_per_hour_usd is not None
-    )
+    paid = min(record.price_per_hour_usd for record in recommended if record.price_per_hour_usd is not None)
     if paid is None:
         return None
     return max(0.0, paid - best_price)

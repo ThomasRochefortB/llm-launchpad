@@ -82,11 +82,7 @@ def run(
             return "pod is gone"
         text: str | None = None
         try:
-            response = requests.get(
-                metrics_url,
-                headers={"Authorization": f"Bearer {endpoint_api_key}"},
-                timeout=15,
-            )
+            response = requests.get(metrics_url, headers={"Authorization": f"Bearer {endpoint_api_key}"}, timeout=15)
             if response.ok:
                 text = response.text
         except requests.RequestException:

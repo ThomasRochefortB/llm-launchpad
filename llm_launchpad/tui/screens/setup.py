@@ -43,11 +43,7 @@ class SetupRequiredScreen(CopyEnabledScreen):
                                 id=f"setup-status-{provider.value}",
                                 classes="setup-provider-status",
                             )
-                            yield Button(
-                                "Copy",
-                                id=f"setup-copy-{provider.value}-btn",
-                                classes="setup-copy-command",
-                            )
+                            yield Button("Copy", id=f"setup-copy-{provider.value}-btn", classes="setup-copy-command")
                     with Horizontal(id="setup-required-actions"):
                         yield Button("Re-check", id="setup-recheck-btn", variant="primary")
                         yield Button("Vast.ai key", id="setup-vast-preview-btn")

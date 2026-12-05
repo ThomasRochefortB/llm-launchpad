@@ -123,9 +123,7 @@ class RepoMatchStore:
                 return
             snapshot = dict(self._entries)
         current = now or datetime.now(UTC)
-        ordered = sorted(
-            snapshot.items(), key=lambda item: item[1].checked_at, reverse=True
-        )[:MAX_ENTRIES]
+        ordered = sorted(snapshot.items(), key=lambda item: item[1].checked_at, reverse=True)[:MAX_ENTRIES]
         envelope = {
             "schema_version": SCHEMA_VERSION,
             "saved_at": current.isoformat().replace("+00:00", "Z"),

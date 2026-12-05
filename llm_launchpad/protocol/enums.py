@@ -16,10 +16,7 @@ class BackendType(str, Enum):
 
     @property
     def display_name(self) -> str:
-        return {
-            BackendType.LLAMACPP: "llama.cpp (GGUF)",
-            BackendType.VLLM: "vLLM (OpenAI-compatible)",
-        }[self]
+        return {BackendType.LLAMACPP: "llama.cpp (GGUF)", BackendType.VLLM: "vLLM (OpenAI-compatible)",}[self]
 
     @property
     def script(self) -> str:
@@ -29,10 +26,7 @@ class BackendType(str, Enum):
         adapter instead; this stays as the compatibility accessor while the
         migration completes.
         """
-        return {
-            BackendType.LLAMACPP: MODAL_LLAMACPP_SCRIPT,
-            BackendType.VLLM: MODAL_VLLM_SCRIPT,
-        }[self]
+        return {BackendType.LLAMACPP: MODAL_LLAMACPP_SCRIPT, BackendType.VLLM: MODAL_VLLM_SCRIPT,}[self]
 
 
 class SpeculativeDecodingMethod(str, Enum):

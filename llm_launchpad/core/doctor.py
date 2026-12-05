@@ -154,14 +154,7 @@ def run_doctor_checks(
             aai_status_detail = aai_status.error or ""
             aai_authenticated = aai_status.authenticated
         if aai_authenticated:
-            checks.append(
-                DoctorCheck(
-                    name="Artificial Analysis key",
-                    ok=True,
-                    required=False,
-                    detail="validated",
-                )
-            )
+            checks.append(DoctorCheck(name="Artificial Analysis key", ok=True, required=False, detail="validated"))
         else:
             checks.append(
                 DoctorCheck(
@@ -174,9 +167,7 @@ def run_doctor_checks(
             )
 
     active_log = log_file_path() or LOG_FILE
-    checks.append(
-        DoctorCheck(name="Debug log", ok=True, detail=str(active_log))
-    )
+    checks.append(DoctorCheck(name="Debug log", ok=True, detail=str(active_log)))
 
     return tuple(checks)
 

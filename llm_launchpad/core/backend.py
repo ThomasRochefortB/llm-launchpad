@@ -81,9 +81,6 @@ class ModalVolumeListResult:
 class ModalBackend:
     """Wrapper around Modal CLI subprocess calls."""
 
-    # ------------------------------------------------------------------
-    # Subprocess lifecycle tracking
-    # ------------------------------------------------------------------
 
     _active_procs: set[subprocess.Popen] = set()
     _active_procs_lock = threading.Lock()
@@ -140,9 +137,6 @@ class ModalBackend:
             except Exception:
                 log_exception("Failed to terminate a tracked Modal subprocess")
 
-    # ------------------------------------------------------------------
-    # Pre-flight checks
-    # ------------------------------------------------------------------
 
     @staticmethod
     def is_cli_available() -> bool:
@@ -153,9 +147,6 @@ class ModalBackend:
         """Return the current Modal profile/workspace slug, or None."""
         return get_modal_profile()
 
-    # ------------------------------------------------------------------
-    # URL helpers
-    # ------------------------------------------------------------------
 
     @staticmethod
     def default_server_url(
@@ -223,18 +214,8 @@ class ModalBackend:
                 },
             )
         model = (served_model_name or "").strip() or "default"
-        return _curl_json(
-            "/v1/completions",
-            {
-                "model": model,
-                "prompt": content,
-                "max_tokens": 32,
-            },
-        )
+        return _curl_json("/v1/completions", {"model": model, "prompt": content, "max_tokens": 32,})
 
-    # ------------------------------------------------------------------
-    # Environment builders
-    # ------------------------------------------------------------------
 
     @staticmethod
     def env_for_backend(config: DeploymentConfig) -> dict[str, str]:
@@ -312,9 +293,6 @@ class ModalBackend:
         env.update(ModalBackend.env_for_backend(config))
         return env
 
-    # ------------------------------------------------------------------
-    # Command builders
-    # ------------------------------------------------------------------
 
     @staticmethod
     def build_deploy_command(backend: BackendType, app_name: str | None = None) -> list[str]:
@@ -375,9 +353,6 @@ class ModalBackend:
             cmd.extend(args)
         return cmd
 
-    # ------------------------------------------------------------------
-    # Log follow helper
-    # ------------------------------------------------------------------
 
     @staticmethod
     def logs_follow_args() -> list[str]:
@@ -409,9 +384,7 @@ class ModalBackend:
             # `modal app logs --source system` commonly takes 10-14s to
             # authenticate and respond; a 5s cap silently dropped every check.
             result = subprocess.run(
-                cls._resolve_command(
-                    ["modal", "app", "logs", app_name, "--source", "system", "--since", since]
-                ),
+                cls._resolve_command(["modal", "app", "logs", app_name, "--source", "system", "--since", since]),
                 capture_output=True,
                 text=True,
                 timeout=20,
@@ -420,9 +393,6 @@ class ModalBackend:
             return []
         return result.stdout.splitlines() if result.returncode == 0 else []
 
-    # ------------------------------------------------------------------
-    # App listing
-    # ------------------------------------------------------------------
 
     @staticmethod
     def list_apps() -> list[EndpointInfo] | None:
@@ -480,15 +450,11 @@ class ModalBackend:
         try:
             result = ModalBackend._capture_command(command, timeout=ModalBackend._CLI_TIMEOUT_SECONDS)
         except subprocess.TimeoutExpired:
-            return None, ModalCliError(
-                message=timeout_message, command=tuple(command), timed_out=True,
-            )
+            return None, ModalCliError(message=timeout_message, command=tuple(command), timed_out=True)
         except Exception as exc:
             return None, ModalCliError(message=f"{start_message}: {exc}", command=tuple(command))
         if result.returncode != 0:
-            return None, _modal_cli_diagnostic(
-                command, result, f"{failure_message} {_process_failure_detail(result)}",
-            )
+            return None, _modal_cli_diagnostic(command, result, f"{failure_message} {_process_failure_detail(result)}")
         return result, None
 
     @staticmethod
@@ -581,9 +547,7 @@ class ModalBackend:
         if isinstance(payload, dict):
             payload = payload.get("entries") or payload.get("items") or []
         if isinstance(payload, list):
-            return ModalVolumeListResult(
-                entries=[entry for entry in payload if isinstance(entry, dict)],
-            )
+            return ModalVolumeListResult(entries=[entry for entry in payload if isinstance(entry, dict)])
         error = _modal_cli_diagnostic(
             command, result, f"Modal volume list returned an unsupported JSON shape for {target}.",
         )
@@ -605,10 +569,7 @@ class ModalBackend:
             raw_entries = volume.listdir(path, recursive=True)
         except Exception as exc:
             message = str(exc).strip() or f"Failed to list Modal volume '{volume_name}' at {path}."
-            return ModalVolumeListResult(
-                entries=None,
-                error=ModalCliError(message=message, command=command),
-            )
+            return ModalVolumeListResult(entries=None, error=ModalCliError(message=message, command=command))
 
         entries: list[dict[str, Any]] = []
         for entry in raw_entries:
@@ -624,18 +585,9 @@ class ModalBackend:
                 kind = "symlink"
             else:
                 kind = "file"
-            entries.append(
-                {
-                    "path": normalized_path,
-                    "type": kind,
-                    "size": int(getattr(entry, "size", 0) or 0),
-                }
-            )
+            entries.append({"path": normalized_path, "type": kind, "size": int(getattr(entry, "size", 0) or 0),})
         return ModalVolumeListResult(entries=entries, error=None)
 
-    # ------------------------------------------------------------------
-    # Streaming subprocess execution
-    # ------------------------------------------------------------------
 
     @staticmethod
     def run_streaming(
@@ -740,10 +692,6 @@ class ModalBackend:
         result = subprocess.run(ModalBackend._resolve_command(command), text=True, env=merged)
         return result.returncode
 
-
-# ------------------------------------------------------------------
-# Internal helpers
-# ------------------------------------------------------------------
 
 def _process_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
     stderr = (result.stderr or "").strip()
@@ -858,13 +806,7 @@ def _extract_modal_app_rows(payload: Any) -> list[EndpointInfo]:
             or item.get("Description")
             or ""
         ).strip()
-        app_id = str(
-            item.get("app_id")
-            or item.get("id")
-            or item.get("appId")
-            or item.get("App ID")
-            or ""
-        ).strip()
+        app_id = str(item.get("app_id") or item.get("id") or item.get("appId") or item.get("App ID") or "").strip()
         state = str(
             item.get("state")
             or item.get("status")

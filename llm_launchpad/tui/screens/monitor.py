@@ -134,6 +134,12 @@ def _is_pinned_marketplace_offer(config: DeploymentConfig) -> bool:
     return False
 
 
+# Log-pane keys the footer only offers while the log pane is open.
+_LOG_NAVIGATION_ACTIONS = frozenset(
+    {"page_up_log", "page_down_log", "resume_follow", "clear_log", "search_logs", "toggle_log_view"}
+)
+
+
 class MonitorScreen(CopyEnabledScreen):
     """Full-screen operation monitor with streaming logs."""
 
@@ -142,19 +148,8 @@ class MonitorScreen(CopyEnabledScreen):
     BINDINGS = [
         Binding("escape", "go_back", "Back", show=True),
         Binding("q", "go_back", "Back", show=False),
-        Binding(
-            "y",
-            "copy_text",
-            "Copy",
-            key_display="y",
-            show=True,
-        ),
-        Binding(
-            "ctrl+shift+c,super+c,meta+c,cmd+c,command+c",
-            "copy_text",
-            "Copy",
-            show=False,
-        ),
+        Binding("y", "copy_text", "Copy", key_display="y", show=True),
+        Binding("ctrl+shift+c,super+c,meta+c,cmd+c,command+c", "copy_text", "Copy", show=False),
         Binding("pageup", "page_up_log", "Page up", show=True, priority=True),
         Binding("pagedown", "page_down_log", "Page down", show=True, priority=True),
         Binding("end", "resume_follow", "Follow", show=True, priority=True),
@@ -225,18 +220,7 @@ class MonitorScreen(CopyEnabledScreen):
             return self._done and (self._connection_payload is not None or not self._success)
         if action == "toggle_result_logs":
             return self.has_class("connection-ready")
-        if (
-            self._done
-            and action in {
-                "page_up_log",
-                "page_down_log",
-                "resume_follow",
-                "clear_log",
-                "search_logs",
-                "toggle_log_view",
-            }
-            and self.has_class("logs-collapsed")
-        ):
+        if self._done and action in _LOG_NAVIGATION_ACTIONS and self.has_class("logs-collapsed"):
             return False
         # Paging a log that fits on screen, or following one already followed,
         # does nothing; the footer drops those keys until they would.
@@ -319,11 +303,7 @@ class MonitorScreen(CopyEnabledScreen):
             with Horizontal(id="monitor-toolbar"):
                 yield Static(self._title_markup(), id="monitor-title")
                 yield Static(self._view_status_markup(), id="monitor-view-status")
-            yield Input(
-                placeholder="Search logs; Enter closes, n/N navigates",
-                id="monitor-search",
-                classes="hidden",
-            )
+            yield Input(placeholder="Search logs; Enter closes, n/N navigates", id="monitor-search", classes="hidden")
             yield LogViewer(id="monitor-log-viewer")
         yield FittedFooter()
 
@@ -357,59 +337,47 @@ class MonitorScreen(CopyEnabledScreen):
             layout = self.query_one("#monitor-layout", Vertical)
         except Exception:
             return
-        card: VerticalScroll | None = None
-        if card_id == "connection-card":
-            card = VerticalScroll(id="connection-card")
-        elif card_id == "result-card":
-            card = VerticalScroll(id="result-card")
-        elif card_id == "failure-card":
-            card = VerticalScroll(id="failure-card")
-        else:
+        if card_id not in ("connection-card", "result-card", "failure-card"):
             return
+        card = VerticalScroll(id=card_id)
         layout.mount(card, before=toolbar)
         if card_id == "connection-card":
-            card.mount(
-                Static("[bold]Connection[/]", id="connection-card-title"),
-                Static("", id="connection-card-body"),
-            )
-            actions = Horizontal(id="connection-card-actions")
-            card.mount(actions)
-            actions.mount(
+            buttons = [
                 Button("Copy URL", id="copy-url-btn"),
                 Button("Copy API key", id="copy-key-btn"),
                 Button("Manage endpoint", id="connection-manage-btn"),
                 Button("Done", id="connection-done-btn", variant="primary"),
-            )
+            ]
+            self._mount_card_sections(card, card_id, "Connection", buttons)
             self._fill_connection_card()
             self.query_one("#connection-done-btn", Button).focus()
         elif card_id == "result-card":
-            card.mount(
-                Static("[bold]Result[/]", id="result-card-title"),
-                Static("", id="result-card-body"),
-            )
-            actions = Horizontal(id="result-card-actions")
-            card.mount(actions)
-            actions.mount(
+            buttons = [
                 Button("Copy result", id="result-copy-btn"),
                 Button("Done", id="result-done-btn", variant="primary"),
-            )
+            ]
+            self._mount_card_sections(card, card_id, "Result", buttons)
             self._fill_result_card()
         elif card_id == "failure-card":
-            card.mount(
-                Static("[bold]Outcome[/]", id="failure-card-title"),
-                Static("", id="failure-card-body"),
-            )
-            actions = Horizontal(id="failure-card-actions")
-            card.mount(actions)
-            actions.mount(
+            buttons = [
                 Button("Retry", id="failure-retry-btn"),
                 Button("Other placement", id="failure-placement-btn"),
                 Button("Raw logs", id="failure-raw-logs-btn"),
                 Button("Copy error", id="failure-copy-btn"),
                 Button("Manage", id="failure-manage-btn"),
                 Button("Done", id="failure-done-btn", variant="primary"),
-            )
+            ]
+            self._mount_card_sections(card, card_id, "Outcome", buttons)
             self._fill_failure_card()
+
+    def _mount_card_sections(
+        self, card: VerticalScroll, card_id: str, heading: str, buttons: list[Button]
+    ) -> None:
+        """Mount the heading, body and actions row every outcome card shares."""
+        card.mount(Static(f"[bold]{heading}[/]", id=f"{card_id}-title"), Static("", id=f"{card_id}-body"))
+        actions = Horizontal(id=f"{card_id}-actions")
+        card.mount(actions)
+        actions.mount(*buttons)
 
     @property
     def title_text(self) -> str:
@@ -443,6 +411,10 @@ class MonitorScreen(CopyEnabledScreen):
             f"{self._view_mode}[/dim]{search}"
         )
 
+    def _refresh_view_status(self) -> None:
+        """Repaint the log-pane line count, follow state and search position."""
+        self.query_one("#monitor-view-status", Static).update(self._view_status_markup())
+
     @property
     def log_viewer(self) -> LogViewer:
         return self.query_one("#monitor-log-viewer", LogViewer)
@@ -454,8 +426,6 @@ class MonitorScreen(CopyEnabledScreen):
     @property
     def _summary_mode_enabled(self) -> bool:
         return self._deploy_summarizer is not None
-
-    # -- Message handlers --
 
     def on_mount(self) -> None:
         # Every caller knows the backend it is operating on, so name it even
@@ -537,11 +507,7 @@ class MonitorScreen(CopyEnabledScreen):
             if self._show_debug_logs and self._summarize_backend_logs
             else cleaned
         )
-        self._append_log_line(
-            f"{prefix}{raw_line}" if prefix else raw_line,
-            raw=True,
-            summary=False,
-        )
+        self._append_log_line(f"{prefix}{raw_line}" if prefix else raw_line, raw=True, summary=False)
         if self._summary_mode_enabled:
             assert self._deploy_summarizer is not None
             for line in self._deploy_summarizer.transform(cleaned, self._current_operation):
@@ -551,11 +517,7 @@ class MonitorScreen(CopyEnabledScreen):
                     self._refresh_progress()
                 if _hide_summary_line(stripped):
                     continue
-                self._append_log_line(
-                    f"{prefix}{line}",
-                    summary=True,
-                    raw=False,
-                )
+                self._append_log_line(f"{prefix}{line}", summary=True, raw=False)
             return
 
     def on_deployment_attempt_started(self, message: DeploymentAttemptStarted) -> None:
@@ -571,11 +533,7 @@ class MonitorScreen(CopyEnabledScreen):
         if message.operation is not None:
             self._current_operation = message.operation
             self._ensure_progress_operation(message.operation)
-        self.status_header.update_from_event(
-            state=message.state,
-            operation=message.operation,
-            detail=message.detail,
-        )
+        self.status_header.update_from_event(state=message.state, operation=message.operation, detail=message.detail)
         detail = _strip_ansi(message.detail).strip()
         self._progress.on_state(
             message.state,
@@ -592,9 +550,7 @@ class MonitorScreen(CopyEnabledScreen):
         ):
             self._last_summary_state_detail = detail
             assert self._deploy_summarizer is not None
-            for line in self._deploy_summarizer.transform_state(
-                detail, self._current_operation
-            ):
+            for line in self._deploy_summarizer.transform_state(detail, self._current_operation):
                 if not _hide_summary_line(line):
                     self._append_log_line(line, summary=True, raw=False)
 
@@ -634,9 +590,7 @@ class MonitorScreen(CopyEnabledScreen):
     def on_operation_done(self, message: OperationDone) -> None:
         detail = _strip_ansi(message.detail or "").strip()
         if message.phase_only:
-            self._progress.on_phase_done(
-                message.operation, message.success, detail, message.timestamp
-            )
+            self._progress.on_phase_done(message.operation, message.success, detail, message.timestamp)
             if not message.success and detail and detail != self._last_error_message:
                 self._last_error_message = detail
                 self._append_log_line(f"Error: {detail}")
@@ -648,20 +602,14 @@ class MonitorScreen(CopyEnabledScreen):
         self._ensure_progress_operation(message.operation)
         self._current_operation = message.operation
         resource_status = self._progress.resource_status
-        if message.success and resource_status == "none":
-            resource_status = "allocated"
-        if not message.success and resource_status == "none":
-            resource_status = "unknown"
-        self._progress.on_done(
-            message.success, detail, resource_status=resource_status, timestamp=message.timestamp
-        )
+        if resource_status == "none":
+            resource_status = "allocated" if message.success else "unknown"
+        self._progress.on_done(message.success, detail, resource_status=resource_status, timestamp=message.timestamp)
         self._refresh_progress()
         self.refresh_bindings()
         if message.success:
             self.status_header.update_from_event(
-                state=self._TERMINAL_STATES.get(
-                    message.operation, DeploymentState.IDLE
-                )
+                state=self._TERMINAL_STATES.get(message.operation, DeploymentState.IDLE)
             )
             # update_from_event keeps the old detail when given an empty one,
             # so clear it directly rather than loosening that for every caller.
@@ -681,9 +629,7 @@ class MonitorScreen(CopyEnabledScreen):
             if detail and detail != self._last_error_message:
                 self._append_log_line(f"Detail: {detail}")
             if self._summary_mode_enabled and self._view_mode == "summary":
-                self._append_log_line(
-                    "Tip: press v (or Raw logs) to inspect the full backend log."
-                )
+                self._append_log_line("Tip: press v (or Raw logs) to inspect the full backend log.")
             # Not "enter to retry": enter pops this screen like esc and q do;
             # safe recovery actions live on explicit keys (r / p).
             self._append_log_line(_RETURN_HINT)
@@ -702,9 +648,7 @@ class MonitorScreen(CopyEnabledScreen):
         if cleaned_line.startswith("Status: healthy"):
             self._status_result["status"] = cleaned_line.strip()
         elif cleaned_line.startswith("Test command:"):
-            self._status_result["test_command"] = (
-                cleaned_line.removeprefix("Test command:").strip()
-            )
+            self._status_result["test_command"] = cleaned_line.removeprefix("Test command:").strip()
 
     def _show_result_card(self, message: OperationDone) -> None:
         """Render a structured result card for status checks and benchmarks."""
@@ -721,12 +665,7 @@ class MonitorScreen(CopyEnabledScreen):
             best_concurrency = getattr(summary, "best_concurrency", None)
             best_throughput = getattr(summary, "best_output_token_throughput", None)
             if best_throughput is not None:
-                rows.append(
-                    (
-                        "Best throughput",
-                        f"{best_throughput:.2f} tok/s at concurrency {best_concurrency}",
-                    )
-                )
+                rows.append(("Best throughput", f"{best_throughput:.2f} tok/s at concurrency {best_concurrency}"))
             run_dir = getattr(summary, "run_dir", "")
             if run_dir:
                 rows.append(("Artifacts", run_dir))
@@ -743,12 +682,8 @@ class MonitorScreen(CopyEnabledScreen):
         if not self._result_rows:
             return
         try:
-            self.query_one("#result-card-title", Static).update(
-                f"[bold]{self._result_title}[/]"
-            )
-            self.query_one("#result-card-body", Static).update(
-                _result_card_markup(self._result_rows)
-            )
+            self.query_one("#result-card-title", Static).update(f"[bold]{self._result_title}[/]")
+            self.query_one("#result-card-body", Static).update(_result_card_markup(self._result_rows))
             self.query_one("#result-done-btn", Button).focus()
         except Exception:
             pass
@@ -769,18 +704,15 @@ class MonitorScreen(CopyEnabledScreen):
 
     def _failure_resource_line(self) -> str:
         """Describe the resource outcome without inventing cleanup results."""
-        status = self._progress.resource_status
-        if status == "allocated":
-            return "Allocated; may still be running — check Manage before redeploying."
-        if status in ("unknown", "none"):
-            return "State unknown — check Manage for retained resources."
-        if status == "retained":
-            return "Retained — stop it in Manage if no longer needed."
-        if status == "failed":
-            return "Cleanup unconfirmed — check Manage for unresolved resources."
-        if status == "stopped":
-            return "Stopped."
-        return "Check Manage for current state."
+        lines = {
+            "allocated": "Allocated; may still be running — check Manage before redeploying.",
+            "unknown": "State unknown — check Manage for retained resources.",
+            "none": "State unknown — check Manage for retained resources.",
+            "retained": "Retained — stop it in Manage if no longer needed.",
+            "failed": "Cleanup unconfirmed — check Manage for unresolved resources.",
+            "stopped": "Stopped.",
+        }
+        return lines.get(self._progress.resource_status, "Check Manage for current state.")
 
     def _failure_next_steps(self, operation: OperationType) -> str:
         if operation == OperationType.DEPLOY:
@@ -831,16 +763,10 @@ class MonitorScreen(CopyEnabledScreen):
         if not self._failure_rows:
             return
         try:
-            self.query_one("#failure-card-title", Static).update(
-                f"[bold]{escape(self._failure_title)}[/]"
-            )
-            self.query_one("#failure-card-body", Static).update(
-                _result_card_markup(self._failure_rows)
-            )
+            self.query_one("#failure-card-title", Static).update(f"[bold]{escape(self._failure_title)}[/]")
+            self.query_one("#failure-card-body", Static).update(_result_card_markup(self._failure_rows))
             self.query_one("#failure-retry-btn", Button).display = self._can_retry_deploy()
-            self.query_one("#failure-placement-btn", Button).display = (
-                self._can_choose_other_placement()
-            )
+            self.query_one("#failure-placement-btn", Button).display = self._can_choose_other_placement()
             self._sync_failure_raw_logs_button()
             self.query_one("#failure-done-btn", Button).focus()
         except Exception:
@@ -867,18 +793,14 @@ class MonitorScreen(CopyEnabledScreen):
             self._log_overflows = True
         if (overflows, following) != (self._log_overflows, self._following):
             self.refresh_bindings()
-        self.query_one("#monitor-view-status", Static).update(
-            self._view_status_markup()
-        )
+        self._refresh_view_status()
 
     def on_log_viewer_search_changed(self, message: LogViewer.SearchChanged) -> None:
         """Show search position in compact monitor chrome."""
         self._search_query = message.query
         self._search_current = message.current
         self._search_total = message.total
-        self.query_one("#monitor-view-status", Static).update(
-            self._view_status_markup()
-        )
+        self._refresh_view_status()
 
     def on_input_changed(self, event: Input.Changed) -> None:
         if event.input.id == "monitor-search":
@@ -923,9 +845,7 @@ class MonitorScreen(CopyEnabledScreen):
         if payload is None:
             return
         try:
-            self.query_one("#connection-card-body", Static).update(
-                _connection_card_markup(payload)
-            )
+            self.query_one("#connection-card-body", Static).update(_connection_card_markup(payload))
             has_key = bool((payload.get("api_key") or "").strip())
             self.query_one("#copy-key-btn", Button).display = has_key
         except Exception:
@@ -1107,9 +1027,7 @@ class MonitorScreen(CopyEnabledScreen):
         else:
             self.log_viewer.replace_lines(self._raw_log_lines)
         self.query_one("#monitor-title", Static).update(self._title_markup())
-        self.query_one("#monitor-view-status", Static).update(
-            self._view_status_markup()
-        )
+        self._refresh_view_status()
         self._sync_failure_raw_logs_button()
 
     def action_clear_log(self) -> None:
@@ -1126,9 +1044,7 @@ class MonitorScreen(CopyEnabledScreen):
             self.query_one("#result-card", VerticalScroll).remove()
         except Exception:
             pass
-        self.query_one("#monitor-view-status", Static).update(
-            self._view_status_markup()
-        )
+        self._refresh_view_status()
 
     def _ingest_summary_line(self, line: str) -> None:
         """Store a summary milestone, replacing percent updates in place."""
@@ -1142,9 +1058,7 @@ class MonitorScreen(CopyEnabledScreen):
         if kind == "step":
             last_step = self._last_summary_step_index()
             if last_step is not None:
-                existing_label, _existing_percent = summary_progress_parts(
-                    self._summary_items[last_step].text
-                )
+                existing_label, _ = summary_progress_parts(self._summary_items[last_step].text)
                 if existing_label == label:
                     self._summary_items[last_step] = _SummaryRow(stripped, kind)
                     return
@@ -1173,13 +1087,7 @@ class MonitorScreen(CopyEnabledScreen):
             return
         self.log_viewer.set_lines(self._summary_log_lines, keep_follow=True)
 
-    def _append_log_line(
-        self,
-        line: str,
-        *,
-        raw: bool = True,
-        summary: bool = True,
-    ) -> None:
+    def _append_log_line(self, line: str, *, raw: bool = True, summary: bool = True) -> None:
         """Append to retained presentations and the currently visible one."""
         if raw:
             self._raw_log_lines.append(line)

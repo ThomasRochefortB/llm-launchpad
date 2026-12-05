@@ -241,7 +241,4 @@ def labelled_rows_markup(rows: list[tuple[str, str]]) -> str:
     if not rows:
         return ""
     width = max(len(label) for label, _ in rows) + 2
-    return "\n".join(
-        f"[dim]{escape(label)}[/dim]{' ' * (width - len(label))}{value}"
-        for label, value in rows
-    )
+    return "\n".join(f"[dim]{escape(label)}[/dim]{' ' * (width - len(label))}{value}" for label, value in rows)

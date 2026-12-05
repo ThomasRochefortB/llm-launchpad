@@ -118,11 +118,7 @@ def run_tui_deploy_lifecycle(
 
     def _attempt_with_plan(target: DeploymentConfig) -> LifecycleAttempt:
         spec = lifecycle_attempts_for_configs([target])[0]
-        return LifecycleAttempt(
-            config=target,
-            retry_allowed=target.retry_allowed,
-            plan=spec.plan,
-        )
+        return LifecycleAttempt(config=target, retry_allowed=target.retry_allowed, plan=spec.plan)
 
     attempts = [_attempt_with_plan(config)]
     for fallback in config.fallback_configs:
@@ -162,9 +158,7 @@ def run_tui_deploy_lifecycle(
         callbacks=LifecycleCallbacks(
             on_event=_observe_and_forward,
             is_cancelled=lambda: app._is_deploy_cancelled(monitor),
-            on_resource=lambda resource_id: app._record_lifecycle_resource(
-                config, monitor, resource_id
-            ),
+            on_resource=lambda resource_id: app._record_lifecycle_resource(config, monitor, resource_id),
             on_connection=_on_connection,
             on_credentials=_on_credentials,
         ),
@@ -208,10 +202,7 @@ def run_tui_deploy_lifecycle(
             if result.succeeded
             else "Failed — check resource in Manage"
         )
-        was_cancelled = any(
-            attempt.disposition == AttemptDisposition.CANCELLED
-            for attempt in result.attempts
-        )
+        was_cancelled = any(attempt.disposition == AttemptDisposition.CANCELLED for attempt in result.attempts)
         if not was_cancelled:
             app.notify_deployment_finished(
                 config,

@@ -226,11 +226,6 @@ class EndpointAvailable(Message):
     endpoint: EndpointInfo | None = None
 
 
-# -----------------------------------------------------------------------
-# Event dispatcher: protocol event -> Textual message
-# -----------------------------------------------------------------------
-
-
 def _dispatch_event(app_or_widget: object, event: BaseEvent, *, phase_only: bool = False) -> None:
     """Convert a protocol event into a Textual message and post it."""
     poster = getattr(app_or_widget, "post_message", None)
@@ -239,12 +234,7 @@ def _dispatch_event(app_or_widget: object, event: BaseEvent, *, phase_only: bool
 
     if isinstance(event, LogEvent):
         poster(
-            LogMessage(
-                line=event.line,
-                stream=event.stream,
-                is_milestone=event.is_milestone,
-                timestamp=event.timestamp,
-            )
+            LogMessage(line=event.line, stream=event.stream, is_milestone=event.is_milestone, timestamp=event.timestamp)
         )
     elif isinstance(event, StateChangeEvent):
         poster(StateChanged(

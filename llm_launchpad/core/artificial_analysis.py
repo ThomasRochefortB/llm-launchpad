@@ -129,12 +129,8 @@ def normalize_aa_model_candidates(payload: Any) -> tuple[AAModelCandidate, ...]:
             continue
         evaluations = row.get("evaluations")
         evaluations = evaluations if isinstance(evaluations, dict) else {}
-        coding_score = optional_float(
-            evaluations.get("artificial_analysis_coding_index")
-        )
-        intelligence_score = optional_float(
-            evaluations.get("artificial_analysis_intelligence_index")
-        )
+        coding_score = optional_float(evaluations.get("artificial_analysis_coding_index"))
+        intelligence_score = optional_float(evaluations.get("artificial_analysis_intelligence_index"))
         if intelligence_score is None:
             continue
         creator = row.get("model_creator")
@@ -175,12 +171,7 @@ def _load_aa_rankings(
     verify_key: bool = True,
 ) -> _AARankings | None:
     with _AA_CACHE_LOCK:
-        return _load_aa_rankings_locked(
-            api_key=api_key,
-            cache_path=cache_path,
-            now=now,
-            verify_key=verify_key,
-        )
+        return _load_aa_rankings_locked(api_key=api_key, cache_path=cache_path, now=now, verify_key=verify_key)
 
 def _load_aa_rankings_locked(
     *,
@@ -193,10 +184,7 @@ def _load_aa_rankings_locked(
     cached = _read_aa_cache(cache_path)
     if cached is not None:
         cache_is_fresh = current_time - cached.fetched_at <= AA_CACHE_TTL
-        cache_matches_key = bool(
-            api_key
-            and _AA_CACHE_OWNER_BY_PATH.get(cache_path) == api_key
-        )
+        cache_matches_key = bool(api_key and _AA_CACHE_OWNER_BY_PATH.get(cache_path) == api_key)
         if cache_is_fresh and (not api_key or cache_matches_key or not verify_key):
             candidates = normalize_aa_model_candidates(cached.payload)
             if candidates:
@@ -224,19 +212,12 @@ def _load_aa_rankings_locked(
             payload = None
         if payload is not None:
             tier = clean_string(payload.get("tier")) or None
-            _AA_AUTH_STATUS_BY_KEY[api_key] = ArtificialAnalysisAuthStatus(
-                authenticated=True,
-                tier=tier,
-            )
+            _AA_AUTH_STATUS_BY_KEY[api_key] = ArtificialAnalysisAuthStatus(authenticated=True, tier=tier)
             candidates = normalize_aa_model_candidates(payload)
             if candidates:
                 if _write_aa_cache(cache_path, payload, fetched_at=current_time):
                     _AA_CACHE_OWNER_BY_PATH[cache_path] = api_key
-                return _AARankings(
-                    candidates=candidates,
-                    freshness="live",
-                    tier=tier,
-                )
+                return _AARankings(candidates=candidates, freshness="live", tier=tier)
 
     if cached is not None:
         candidates = normalize_aa_model_candidates(cached.payload)
@@ -255,9 +236,7 @@ def get_artificial_analysis_auth_status(
 ) -> ArtificialAnalysisAuthStatus:
     """Validate the configured AAI key through the shared catalog cache path."""
 
-    normalized_key = (
-        resolve_artificial_analysis_api_key() if api_key is None else api_key
-    ).strip()
+    normalized_key = (resolve_artificial_analysis_api_key() if api_key is None else api_key).strip()
     if not normalized_key:
         return ArtificialAnalysisAuthStatus(authenticated=False)
     with _AA_CACHE_LOCK:
@@ -265,17 +244,11 @@ def get_artificial_analysis_auth_status(
     if cached_status is not None:
         return cached_status
 
-    _load_aa_rankings(
-        api_key=normalized_key,
-        cache_path=cache_path or AA_CACHE_PATH,
-    )
+    _load_aa_rankings(api_key=normalized_key, cache_path=cache_path or AA_CACHE_PATH)
     with _AA_CACHE_LOCK:
         return _AA_AUTH_STATUS_BY_KEY.get(
             normalized_key,
-            ArtificialAnalysisAuthStatus(
-                authenticated=False,
-                error="Artificial Analysis auth check failed",
-            ),
+            ArtificialAnalysisAuthStatus(authenticated=False, error="Artificial Analysis auth check failed"),
         )
 
 class _AAHttpError(RuntimeError):
@@ -338,10 +311,7 @@ def _read_aa_cache(path: Path) -> _AACacheEntry | None:
         fetched_at = datetime.fromisoformat(fetched_at_text.replace("Z", "+00:00"))
         if fetched_at.tzinfo is None:
             fetched_at = fetched_at.replace(tzinfo=UTC)
-        return _AACacheEntry(
-            fetched_at=fetched_at.astimezone(UTC),
-            payload=payload,
-        )
+        return _AACacheEntry(fetched_at=fetched_at.astimezone(UTC), payload=payload)
     except Exception:
         return None
 
@@ -354,10 +324,7 @@ def _write_aa_cache(
     """Persist model data only; credential associations remain in memory."""
     envelope = {
         "schema_version": 1,
-        "fetched_at": fetched_at.astimezone(UTC)
-        .replace(microsecond=0)
-        .isoformat()
-        .replace("+00:00", "Z"),
+        "fetched_at": fetched_at.astimezone(UTC) .replace(microsecond=0) .isoformat() .replace("+00:00", "Z"),
         "payload": payload,
     }
     try:
@@ -428,23 +395,14 @@ def _parameter_value_in_billions(value: Any) -> float | None:
 def _parameter_count_from_name(value: str) -> float | None:
     if not value:
         return None
-    mixture = re.search(
-        r"(?i)(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*([bt])(?:illion|rillion)?\b",
-        value,
-    )
+    mixture = re.search(r"(?i)(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*([bt])(?:illion|rillion)?\b", value)
     if mixture:
         multiplier = 1_000.0 if mixture.group(3).casefold() == "t" else 1.0
         return float(mixture.group(1)) * float(mixture.group(2)) * multiplier
-    compact_moe = re.search(
-        r"(?i)(?<![a-z0-9])(\d+(?:\.\d+)?)\s*a\s*\d+(?:\.\d+)?\s*b\b",
-        value,
-    )
+    compact_moe = re.search(r"(?i)(?<![a-z0-9])(\d+(?:\.\d+)?)\s*a\s*\d+(?:\.\d+)?\s*b\b", value)
     if compact_moe:
         return float(compact_moe.group(1))
-    match = re.search(
-        r"(?i)(?<![a-z0-9])(\d+(?:\.\d+)?)\s*([bt])(?:illion|rillion)?\b",
-        value,
-    )
+    match = re.search(r"(?i)(?<![a-z0-9])(\d+(?:\.\d+)?)\s*([bt])(?:illion|rillion)?\b", value)
     if match is None:
         return None
     multiplier = 1_000.0 if match.group(2).casefold() == "t" else 1.0

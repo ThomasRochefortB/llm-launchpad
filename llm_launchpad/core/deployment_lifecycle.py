@@ -131,11 +131,7 @@ def _intent_for_attempt(attempt: LifecycleAttempt) -> OperationIntent:
 def _intent(config: DeploymentConfig) -> OperationIntent:
     from .quick_deploy import intent_from_legacy_flags
 
-    return intent_from_legacy_flags(
-        do_deploy=config.do_deploy,
-        run_smoke=config.run_smoke,
-        preload=config.preload,
-    )
+    return intent_from_legacy_flags(do_deploy=config.do_deploy, run_smoke=config.run_smoke, preload=config.preload)
 
 
 def _price_for_attempt(attempt: LifecycleAttempt) -> float | None:
@@ -484,10 +480,7 @@ def _handle_failed_warmup_attempt(
     probe_only = failure_event is not None and is_vision_probe_failure(failure_event)
     if keep_failed or probe_only:
         hooks.on_event(
-            LogEvent(
-                line="Certification failed; keeping the endpoint for inspection.",
-                operation=OperationType.WARMUP,
-            )
+            LogEvent(line="Certification failed; keeping the endpoint for inspection.", operation=OperationType.WARMUP)
         )
         return DeploymentAttemptOutcome(
             disposition=AttemptDisposition.RETAINED,
@@ -558,14 +551,7 @@ def _run_single_attempt(
     phase_timer = StartupPhaseTimer()
     phase_timer.deploy_started()
 
-    stream = _consume_deploy_stream(
-        orchestrator,
-        attempt,
-        config,
-        intent=intent,
-        hooks=hooks,
-        phase_timer=phase_timer,
-    )
+    stream = _consume_deploy_stream(orchestrator, attempt, config, intent=intent, hooks=hooks, phase_timer=phase_timer)
     if stream.cancelled:
         return (
             _cancelled_attempt_outcome(
@@ -658,9 +644,7 @@ def _run_single_attempt(
         )
 
     if opts.verify_tool_calls:
-        _verify_tool_calling(
-            hooks, config, warmed_url or stream.observed_url, stream.observed_endpoint
-        )
+        _verify_tool_calling(hooks, config, warmed_url or stream.observed_url, stream.observed_endpoint)
         _sync_runtime_outputs_to_caller(config, attempt.config)
 
     hooks.on_event(
@@ -672,11 +656,7 @@ def _run_single_attempt(
     )
     hooks.on_connection(config, warmed_url, stream.observed_endpoint)
     hooks.on_event(
-        StateChangeEvent(
-            current=DeploymentState.HEALTHY,
-            operation=OperationType.WARMUP,
-            detail="Endpoint ready",
-        )
+        StateChangeEvent(current=DeploymentState.HEALTHY, operation=OperationType.WARMUP, detail="Endpoint ready")
     )
     return (
         DeploymentAttemptOutcome(
@@ -708,9 +688,7 @@ def _verify_tool_calling(
 
     if not url:
         return
-    hooks.on_event(
-        LogEvent(line="Verifying tool calling for coding agents.", operation=OperationType.WARMUP)
-    )
+    hooks.on_event(LogEvent(line="Verifying tool calling for coding agents.", operation=OperationType.WARMUP))
     model_id = str(build_openai_connection_payload(config, url).get("model_id") or "") or None
     result = verify_tool_calling(url, model_id, config.endpoint_api_key)
     if result is None:
@@ -767,12 +745,7 @@ def _run_warmup(
             operation=OperationType.WARMUP, success=False,
             detail="Provider returned no endpoint URL.",
         )
-        hooks.on_event(
-            ErrorEvent(
-                message="Provider returned no endpoint URL.",
-                operation=OperationType.WARMUP,
-            )
-        )
+        hooks.on_event(ErrorEvent(message="Provider returned no endpoint URL.", operation=OperationType.WARMUP))
         hooks.on_event(failure)
         return WarmupOutcome(
             status=WarmupStatus.FAILED,
@@ -875,14 +848,10 @@ def _run_warmup(
     finally:
         _close_stream(warmup_events)
     if success_count > 0 and failure_count == 0:
-        return WarmupOutcome(
-            status=WarmupStatus.SUCCEEDED, url=completed_url, attestation=attestation
-        )
+        return WarmupOutcome(status=WarmupStatus.SUCCEEDED, url=completed_url, attestation=attestation)
     if success_count > 0 and failure_count > 0:
         detail = (failure.detail if failure else "") or "Conflicting warmup completions."
-        failure = failure or OperationCompleteEvent(
-            operation=OperationType.WARMUP, success=False, detail=detail
-        )
+        failure = failure or OperationCompleteEvent(operation=OperationType.WARMUP, success=False, detail=detail)
         return WarmupOutcome(
             status=WarmupStatus.FAILED,
             url=completed_url,
@@ -899,9 +868,7 @@ def _run_warmup(
             if saw_events
             else "Warmup produced no events."
         )
-        failure = OperationCompleteEvent(
-            operation=OperationType.WARMUP, success=False, detail=detail
-        )
+        failure = OperationCompleteEvent(operation=OperationType.WARMUP, success=False, detail=detail)
         hooks.on_event(failure)
         return WarmupOutcome(
             status=WarmupStatus.FAILED,
@@ -941,28 +908,18 @@ def _finalize_failed_attempt(
         allocated=True,
     )
     if not target.stoppable:
-        return ProviderCleanupShim(
-            CleanupDisposition.UNKNOWN,
-            "No addressable resource to clean up.",
-        )
+        return ProviderCleanupShim(CleanupDisposition.UNKNOWN, "No addressable resource to clean up.")
     resource_label = (
         f"Prime pod {allocated_id}"
         if config.provider == ComputeProvider.PRIME and allocated_id
         else f"failed {config.provider.display_name} deployment"
     )
     hooks.on_event(
-        LogEvent(
-            line=f"Certification failed; cleaning up {resource_label}.",
-            operation=OperationType.WARMUP,
-        )
+        LogEvent(line=f"Certification failed; cleaning up {resource_label}.", operation=OperationType.WARMUP)
     )
     cleanup = stop_with_orchestrator(
         orchestrator,
-        ProviderResource(
-            provider=config.provider,
-            app_name=config.app_name or "",
-            resource_id=allocated_id,
-        ),
+        ProviderResource(provider=config.provider, app_name=config.app_name or "", resource_id=allocated_id),
         backend=config.backend,
     )
     if cleanup.disposition == CleanupDisposition.CONFIRMED:
@@ -976,18 +933,10 @@ def _finalize_failed_attempt(
     else:
         stop_detail = cleanup.detail or "Stop did not confirm."
         hooks.on_event(
-            LogEvent(
-                line=f"Cleanup after failed certification failed: {stop_detail}",
-                operation=OperationType.WARMUP,
-            )
+            LogEvent(line=f"Cleanup after failed certification failed: {stop_detail}", operation=OperationType.WARMUP)
         )
         hooks.on_event(
-            OperationCompleteEvent(
-                operation=OperationType.STOP,
-                success=False,
-                exit_code=1,
-                detail=stop_detail,
-            )
+            OperationCompleteEvent(operation=OperationType.STOP, success=False, exit_code=1, detail=stop_detail)
         )
     return cleanup
 
@@ -1019,10 +968,7 @@ def _cancel_cleanup(
         allocated=True,
     )
     if not config.do_deploy:
-        return ProviderCleanupShim(
-            CleanupDisposition.NOTHING_TO_CLEAN,
-            "Cancelled before allocating a resource.",
-        )
+        return ProviderCleanupShim(CleanupDisposition.NOTHING_TO_CLEAN, "Cancelled before allocating a resource.")
     if not target.stoppable:
         return ProviderCleanupShim(
             CleanupDisposition.UNKNOWN,
@@ -1031,11 +977,7 @@ def _cancel_cleanup(
     hooks.on_event(LogEvent(line="Cancelled; cleaning up allocated resource.", operation=OperationType.STOP))
     return stop_with_orchestrator(
         orchestrator,
-        ProviderResource(
-            provider=config.provider,
-            app_name=config.app_name or "",
-            resource_id=resource_app_id,
-        ),
+        ProviderResource(provider=config.provider, app_name=config.app_name or "", resource_id=resource_app_id),
         backend=config.backend,
     )
 
@@ -1066,11 +1008,7 @@ def _modal_default_url(
     try:
         from .backend import ModalBackend as _ModalBackend
 
-        return _ModalBackend.default_server_url(
-            username,
-            app_name=config.app_name,
-            function_slug=config.function_slug,
-        )
+        return _ModalBackend.default_server_url(username, app_name=config.app_name, function_slug=config.function_slug)
     except Exception:
         return None
 

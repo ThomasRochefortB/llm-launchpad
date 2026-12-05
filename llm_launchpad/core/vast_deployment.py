@@ -302,11 +302,7 @@ class VastDeploymentBackend:
             )
         offer = self.api.get_offer(
             options.offer_id,
-            VastOfferQuery(
-                gpu_type=config.gpu_type,
-                gpu_count=options.gpu_count,
-                disk_gb=options.disk_gb,
-            ),
+            VastOfferQuery(gpu_type=config.gpu_type, gpu_count=options.gpu_count, disk_gb=options.disk_gb),
         )
         if options.gpu_count is not None and offer.gpu_count != options.gpu_count:
             raise ValueError("The selected Vast GPU count has changed. Refresh offers.")
@@ -419,9 +415,7 @@ class VastDeploymentBackend:
                     else f" (state: {instance.state})" if instance is not None
                     else " (the instance no longer exists)"
                 )
-                raise RuntimeError(
-                    f"Vast instance stopped before the runtime became ready{reason}."
-                )
+                raise RuntimeError(f"Vast instance stopped before the runtime became ready{reason}.")
             if instance.state != last_state:
                 # Pulling a large image can take many minutes. Say which
                 # step is slow instead of reporting a bare timeout.
@@ -431,9 +425,7 @@ class VastDeploymentBackend:
             current_key = vast_progress_key(instance)
             # Once the host is up and addressable the loop is knocking on
             # SSH, and the knock is its own progress signal.
-            knocking = bool(
-                instance.state == "running" and instance.ssh_host and instance.ssh_port
-            )
+            knocking = bool(instance.state == "running" and instance.ssh_host and instance.ssh_port)
             if current_key != progress_key:
                 progress_key, progress_at = current_key, time.monotonic()
             if knocking and knocking_since is None:
@@ -485,9 +477,7 @@ class VastDeploymentBackend:
                     continue
             cancellation.wait(3)
 
-        raise RuntimeError(
-            f"Vast instance did not provide SSH before the deadline (last state: {last_state})."
-        )
+        raise RuntimeError(f"Vast instance did not provide SSH before the deadline (last state: {last_state}).")
 
     @staticmethod
     def _check_provision_stall(
@@ -581,10 +571,7 @@ class VastDeploymentBackend:
         yield LogEvent(
             line="Rented GPUs: "
             + (
-                ", ".join(
-                    f"{device.index}:{device.name} {device.memory_free_gib:.1f} GiB free"
-                    for device in devices
-                )
+                ", ".join(f"{device.index}:{device.name} {device.memory_free_gib:.1f} GiB free" for device in devices)
                 or "none reported"
             )
         )
@@ -600,10 +587,7 @@ class VastDeploymentBackend:
             f"umask 077; mkdir -p {VAST_RUNTIME_DIR}; cat > {VAST_RUNTIME_DIR}/runtime.sh",
             input_text=script,
         )
-        ssh.run(
-            instance,
-            f"nohup sh {VAST_RUNTIME_DIR}/runtime.sh > {VAST_RUNTIME_DIR}/server.log 2>&1 < /dev/null &",
-        )
+        ssh.run(instance, f"nohup sh {VAST_RUNTIME_DIR}/runtime.sh > {VAST_RUNTIME_DIR}/server.log 2>&1 < /dev/null &")
         yield from self._start_idle_watchdog(ssh, instance, config, record.endpoint_api_key)
         # Save the selected port before opening a detached SSH process.
         with socket.socket() as listener:
@@ -694,9 +678,7 @@ class VastDeploymentBackend:
                     runtime_gone_streak += 1
                 else:
                     runtime_gone_streak = 0
-                if runtime_gone_streak >= 2 and not endpoint_healthy(
-                    url, record.endpoint_api_key
-                ):
+                if runtime_gone_streak >= 2 and not endpoint_healthy(url, record.endpoint_api_key):
                     for line in self._failure_log(record, instance, log_tail, include_fit=config.gguf_artifact is not None):
                         yield LogEvent(line=f"Vast runtime log: {line}")
                     raise RuntimeError(
@@ -798,9 +780,7 @@ class VastDeploymentBackend:
         completed = False
         try:
             runtime = vast_runtime(config)
-            account, offer, required, price = self._validate_and_select_offer(
-                config, options, runtime
-            )
+            account, offer, required, price = self._validate_and_select_offer(config, options, runtime)
             name = config.app_name or ""
             ssh = VastSsh(self.state.directory(name))
             public_key = ssh.public_key()
@@ -829,28 +809,16 @@ class VastDeploymentBackend:
             yield ResourceAllocatedEvent(app_id=str(record.instance_id))
             self.api.attach_key(record.instance_id, public_key)
             rental_started = time.monotonic()
-            instance, ssh_ready_at = yield from self._wait_for_ssh(
-                record, ssh, cancellation, rental_started
-            )
-            url = yield from self._bootstrap_and_open_tunnel(
-                record, instance, ssh, config, offer, required, script
-            )
-            yield from self._wait_for_healthy_endpoint(
-                record, instance, ssh, config, url, download_files, cancellation
-            )
-            endpoint = self._finalize_deployment(
-                record, offer, url, rental_started, ssh_ready_at, cancellation
-            )
+            instance, ssh_ready_at = yield from self._wait_for_ssh(record, ssh, cancellation, rental_started)
+            url = yield from self._bootstrap_and_open_tunnel(record, instance, ssh, config, offer, required, script)
+            yield from self._wait_for_healthy_endpoint(record, instance, ssh, config, url, download_files, cancellation)
+            endpoint = self._finalize_deployment(record, offer, url, rental_started, ssh_ready_at, cancellation)
             completed = True
             yield LogEvent(
                 line="Vast streaming chat verified. The endpoint is local to this computer; stop destroys the rental and its disk.",
                 operation=OperationType.DEPLOY,
             )
-            yield OperationCompleteEvent(
-                operation=OperationType.DEPLOY,
-                success=True,
-                data=endpoint,
-            )
+            yield OperationCompleteEvent(operation=OperationType.DEPLOY, success=True, data=endpoint)
         except Exception as exc:
             record = yield from self._handle_deploy_failure(record, exc)
         finally:

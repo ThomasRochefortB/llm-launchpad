@@ -168,9 +168,7 @@ def _modal_readiness(verify: bool) -> ProviderReadiness:
             detail += f" (profile: {status.profile})"
         elif status.detail:
             detail += f" ({status.detail})"
-        return ProviderReadiness(
-            provider, ProviderReadinessStage.READY, detail, profile=status.profile,
-        )
+        return ProviderReadiness(provider, ProviderReadinessStage.READY, detail, profile=status.profile)
     return _verification_failure(provider, status.error or "not authenticated", _MODAL_LOGIN_HINT)
 
 
@@ -192,9 +190,7 @@ def _check_api_key_readiness[Credentials: (PrimeConfig, VastCredentials)](
     try:
         credentials = load_credentials()
     except load_error as exc:
-        readiness = ProviderReadiness(
-            provider, ProviderReadinessStage.MISSING_CREDENTIALS, str(exc), login_hint,
-        )
+        readiness = ProviderReadiness(provider, ProviderReadinessStage.MISSING_CREDENTIALS, str(exc), login_hint)
     else:
         if not credentials.api_key:
             readiness = ProviderReadiness(
@@ -239,9 +235,7 @@ def _verify_prime_key(config: PrimeConfig, backend: Any | None) -> ProviderReadi
         ok = False
     if ok:
         return ProviderReadiness(provider, ProviderReadinessStage.READY, "API key verified")
-    return _verification_failure(
-        provider, message or "Prime verification failed", _PRIME_LOGIN_HINT,
-    )
+    return _verification_failure(provider, message or "Prime verification failed", _PRIME_LOGIN_HINT)
 
 
 def _prime_backend_for(config: PrimeConfig) -> Any:

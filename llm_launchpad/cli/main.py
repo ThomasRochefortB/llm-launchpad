@@ -69,10 +69,7 @@ from .jobs import jobs_app
 from .prime import prime_disks_app
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
-app = typer.Typer(
-    help="llm-launchpad CLI - configure and deploy LLM backends on Modal.",
-    invoke_without_command=True,
-)
+app = typer.Typer(help="llm-launchpad CLI - configure and deploy LLM backends on Modal.", invoke_without_command=True)
 opencode_app = typer.Typer(help="OpenCode integration commands.")
 app.add_typer(opencode_app, name="opencode")
 aai_auth_app = typer.Typer(help="Manage the stored Artificial Analysis API key.")
@@ -99,40 +96,15 @@ def _version_callback(value: bool) -> None:
 @app.callback()
 def _default(
     ctx: typer.Context,
-    version: Annotated[
-        bool | None,
-        typer.Option(
-            "--version",
-            callback=_version_callback,
-            is_eager=True,
-            help="Show the installed version and exit.",
-        ),
-    ] = None,
-    demo: Annotated[
-        bool,
-        typer.Option(
-            "--demo",
-            help="Launch the TUI with fake deployments for local UI iteration (no cloud calls).",
-        ),
-    ] = False,
-    manage: Annotated[
-        bool,
-        typer.Option(
-            "--manage",
-            help="Open directly on the Manage screen (use with --demo).",
-        ),
-    ] = False,
+    version: Annotated[bool | None, typer.Option("--version", callback=_version_callback, is_eager=True, help="Show the installed version and exit.")] = None,
+    demo: Annotated[bool, typer.Option("--demo", help="Launch the TUI with fake deployments for local UI iteration (no cloud calls).")] = False,
+    manage: Annotated[bool, typer.Option("--manage", help="Open directly on the Manage screen (use with --demo).")] = False,
 ) -> None:
     """Launch the TUI when no subcommand is given."""
     if ctx.invoked_subcommand is None:
         tui(demo=demo, manage=manage)
     elif demo or manage:
         raise typer.BadParameter("--demo and --manage apply only when launching the TUI.")
-
-
-# -----------------------------------------------------------------------
-# Helpers
-# -----------------------------------------------------------------------
 
 
 def _print_event(
@@ -156,12 +128,7 @@ def _print_event(
             if event.success:
                 typer.echo(beautify_summary_line(f"Done ({event.operation.value})."))
             else:
-                typer.echo(
-                    beautify_summary_line(
-                        f"Failed ({event.operation.value}): {event.detail}"
-                    ),
-                    err=True,
-                )
+                typer.echo(beautify_summary_line(f"Failed ({event.operation.value}): {event.detail}"), err=True)
             return
     if isinstance(event, LogEvent):
         typer.echo(event.line)
@@ -200,10 +167,7 @@ def _preflight(
 def _ensure_tui_runtime() -> None:
     """Require a terminal before handing off to Textual."""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        typer.echo(
-            "Error: llm-launchpad TUI requires an interactive terminal (TTY).",
-            err=True,
-        )
+        typer.echo("Error: llm-launchpad TUI requires an interactive terminal (TTY).", err=True)
         raise typer.Exit(code=1)
 
 
@@ -409,27 +373,18 @@ def _load_rows_for_opencode_sync(
             continue
         cached_rows = [
             row
-            for row in rows_from_connection_cache(
-                persist_backfill=persist_backfill,
-            )
+            for row in rows_from_connection_cache(persist_backfill=persist_backfill)
             if row.provider == compute_provider
         ]
         if cached_rows:
             collected.extend(cached_rows)
             notes.append(f"{compute_provider.value.title()} listing failed; using cached connection summaries.")
         else:
-            notes.append(
-                f"{compute_provider.value.title()} listing failed and no cached connections are available."
-            )
+            notes.append(f"{compute_provider.value.title()} listing failed and no cached connections are available.")
     if not listed and not collected:
         return None, (), notes
     return (
-        visible_launchpad_rows(
-            merge_connections(
-                collected,
-                persist_backfill=persist_backfill,
-            )
-        ),
+        visible_launchpad_rows(merge_connections(collected, persist_backfill=persist_backfill)),
         tuple(listed),
         notes,
     )
@@ -589,11 +544,7 @@ def _deploy_and_maybe_warmup(
             warmup_enabled=do_warmup,
             modal_username=username,
         ),
-        callbacks=LifecycleCallbacks(
-            on_event=_on_event,
-            on_connection=_publish,
-            on_credentials=_save_credentials,
-        ),
+        callbacks=LifecycleCallbacks(on_event=_on_event, on_connection=_publish, on_credentials=_save_credentials),
     )
     outcome = result.attempts[0] if result.attempts else None
     if outcome is not None and outcome.endpoint_url:
@@ -643,35 +594,11 @@ def _deploy_and_maybe_warmup(
         )
 
 
-# -----------------------------------------------------------------------
-# TUI
-# -----------------------------------------------------------------------
-
-
 @app.command("tui")
 def tui(
-    mouse: Annotated[
-        bool | None,
-        typer.Option(
-            "--mouse/--no-mouse",
-            hidden=True,
-            help="Legacy option; terminal-native selection is always enabled.",
-        ),
-    ] = None,
-    demo: Annotated[
-        bool,
-        typer.Option(
-            "--demo",
-            help="Launch the TUI with fake deployments for local UI iteration (no cloud calls).",
-        ),
-    ] = False,
-    manage: Annotated[
-        bool,
-        typer.Option(
-            "--manage",
-            help="Open directly on the Manage screen (use with --demo).",
-        ),
-    ] = False,
+    mouse: Annotated[bool | None, typer.Option("--mouse/--no-mouse", hidden=True, help="Legacy option; terminal-native selection is always enabled.")] = None,
+    demo: Annotated[bool, typer.Option("--demo", help="Launch the TUI with fake deployments for local UI iteration (no cloud calls).")] = False,
+    manage: Annotated[bool, typer.Option("--manage", help="Open directly on the Manage screen (use with --demo).")] = False,
 ) -> None:
     """Interactive terminal UI for deploying and managing LLM backends."""
     if manage and not demo:
@@ -686,10 +613,7 @@ def tui(
 
             app_cls = TuiApp
     except ImportError as exc:
-        typer.echo(
-            f"Error: Textual is required for the TUI. Install with: pip install textual\n({exc})",
-            err=True,
-        )
+        typer.echo(f"Error: Textual is required for the TUI. Install with: pip install textual\n({exc})", err=True)
         raise typer.Exit(code=1) from exc
 
     _ensure_tui_runtime()
@@ -712,11 +636,6 @@ def tui(
         raise typer.Exit(code=return_code)
 
 
-# -----------------------------------------------------------------------
-# Headless commands
-# -----------------------------------------------------------------------
-
-
 @app.command("doctor")
 def doctor() -> None:
     """Check local prerequisites and print a fix hint for each failure."""
@@ -736,10 +655,7 @@ def doctor() -> None:
             typer.echo(f"       fix: {check.hint}")
     failed = [check for check in checks if not check.ok and check.required]
     if failed:
-        typer.echo(
-            f"{len(failed)} required check(s) failed; see hints above.",
-            err=True,
-        )
+        typer.echo(f"{len(failed)} required check(s) failed; see hints above.", err=True)
         raise typer.Exit(code=doctor_exit_code(checks))
 
 
@@ -759,15 +675,9 @@ def gpu_types(
 
 @app.command("llamacpp-support")
 def llamacpp_support(
-    repo_id: str | None = typer.Option(
-        None,
-        help="Hugging Face GGUF repo to check against the pinned llama.cpp runtime",
-    ),
+    repo_id: str | None = typer.Option(None, help="Hugging Face GGUF repo to check against the pinned llama.cpp runtime"),
     revision: str | None = typer.Option(None, help="Optional Hugging Face revision"),
-    architecture: str | None = typer.Option(
-        None,
-        help="GGUF general.architecture value to check directly",
-    ),
+    architecture: str | None = typer.Option(None, help="GGUF general.architecture value to check directly"),
     output_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON"),
 ) -> None:
     """List supported llama.cpp architectures or preflight one GGUF repo."""
@@ -855,12 +765,7 @@ def offers(
         raise typer.BadParameter("--disk-gb, --min-reliability, and --limit require --provider vast.")
     orch, _ = _preflight(ComputeProvider.PRIME)
     try:
-        rows = orch.prime_backend.list_offers(
-            gpu_type=gpu_type,
-            gpu_count=gpu_count,
-            region=region,
-            disk_id=disk_id,
-        )
+        rows = orch.prime_backend.list_offers(gpu_type=gpu_type, gpu_count=gpu_count, region=region, disk_id=disk_id)
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -971,11 +876,7 @@ def _build_cli_deployment_config(
             auto_disk=prime_disk,
         )
     elif provider == ComputeProvider.VAST:
-        provider_options = VastProviderOptions(
-            vast_offer_id or "",
-            vast_disk_gb,
-            max_hourly_cost or 0,
-        )
+        provider_options = VastProviderOptions(vast_offer_id or "", vast_disk_gb, max_hourly_cost or 0)
     config = DeploymentConfig(
         vision_mode=vision,
         projector_repo=projector_repo,
@@ -1026,46 +927,14 @@ _ProbeUrlOption = Annotated[str | None, typer.Option(help="Deployed web URL")]
 _ProbeModelOption = Annotated[str | None, typer.Option(help="Served model name for llama.cpp probes")]
 _ProbeFunctionSlugOption = Annotated[str | None, typer.Option(help="Modal function slug suffix used in endpoint URL")]
 
-_MtpOption = Annotated[bool, typer.Option(
-    "--mtp/--no-mtp",
-    help=(
-        "Use native MTP speculative decoding when the GGUF carries NextN "
-        "heads and the pinned llama.cpp runtime supports the architecture"
-    ),
-)]
-_PrimeDiskOption = Annotated[bool, typer.Option(
-    "--prime-disk/--no-prime-disk",
-    help="Auto-attach a persistent Prime disk so model weights survive redeploys",
-)]
-_MaxNumSeqsOption = Annotated[int | None, typer.Option(
-    "--max-num-seqs",
-    help=(
-        "vLLM concurrent sequences; omitted, every provider serves the "
-        "same portable default instead of its image's"
-    ),
-)]
-_MaxModelLenOption = Annotated[int | None, typer.Option(
-    "--max-model-len",
-    help=(
-        "vLLM served context length; omitted, vLLM serves the model's own "
-        "maximum and refuses to start when that KV cache does not fit"
-    ),
-)]
-_TrustRemoteCodeOption = Annotated[bool | None, typer.Option(
-    help="vLLM TRUST_REMOTE_CODE (allow model custom code from Hugging Face)",
-)]
-_ReasoningParserOption = Annotated[str | None, typer.Option(
-    help="vLLM reasoning parser (e.g. qwen3, deepseek_r1, granite)",
-)]
-_ToolCallParserOption = Annotated[str | None, typer.Option(
-    help="vLLM tool call parser (e.g. hermes, qwen3_xml, llama3_json)",
-)]
-_ChatTemplateOption = Annotated[str | None, typer.Option(
-    help=(
-        "vLLM default chat template kwargs JSON "
-        "(e.g. '{\"enable_thinking\": false}' or '{\"thinking\": true}')"
-    ),
-)]
+_MtpOption = Annotated[bool, typer.Option("--mtp/--no-mtp", help=("Use native MTP speculative decoding when the GGUF carries NextN " "heads and the pinned llama.cpp runtime supports the architecture"))]
+_PrimeDiskOption = Annotated[bool, typer.Option("--prime-disk/--no-prime-disk", help="Auto-attach a persistent Prime disk so model weights survive redeploys")]
+_MaxNumSeqsOption = Annotated[int | None, typer.Option("--max-num-seqs", help=("vLLM concurrent sequences; omitted, every provider serves the " "same portable default instead of its image's"))]
+_MaxModelLenOption = Annotated[int | None, typer.Option("--max-model-len", help=("vLLM served context length; omitted, vLLM serves the model's own " "maximum and refuses to start when that KV cache does not fit"))]
+_TrustRemoteCodeOption = Annotated[bool | None, typer.Option(help="vLLM TRUST_REMOTE_CODE (allow model custom code from Hugging Face)")]
+_ReasoningParserOption = Annotated[str | None, typer.Option(help="vLLM reasoning parser (e.g. qwen3, deepseek_r1, granite)")]
+_ToolCallParserOption = Annotated[str | None, typer.Option(help="vLLM tool call parser (e.g. hermes, qwen3_xml, llama3_json)")]
+_ChatTemplateOption = Annotated[str | None, typer.Option(help=("vLLM default chat template kwargs JSON " "(e.g. '{\"enable_thinking\": false}' or '{\"thinking\": true}')"))]
 
 
 @app.command()
@@ -1073,10 +942,7 @@ def deploy(
     vast_offer_id: str | None = typer.Option(None, help="Exact Vast offer to rent."),
     vast_disk_gb: int = typer.Option(100, min=1, help="Vast disk allocation in GB."),
     max_hourly_cost: float | None = typer.Option(None, min=0.001, help="Maximum Vast hourly total including disk; required for Vast."),
-    idle_shutdown: str | None = typer.Option(
-        None,
-        help="Delete a Vast rental or Prime pod after this long without requests (e.g. 1h, 30m, off). Defaults to the Settings value.",
-    ),
+    idle_shutdown: str | None = typer.Option(None, help="Delete a Vast rental or Prime pod after this long without requests (e.g. 1h, 30m, off). Defaults to the Settings value."),
     vision: VisionMode = typer.Option(VisionMode.AUTO, help="Image input: auto, on, or off"),
     projector_repo: str | None = typer.Option(None, help="llama.cpp projector HF repository override"),
     projector_revision: str | None = typer.Option(None, help="llama.cpp projector HF revision override"),
@@ -1103,36 +969,24 @@ def deploy(
     n_gpu: int | None = typer.Option(None, help="vLLM N_GPU"),
     gpu_type: str | None = typer.Option(None, help="Prime GPU type filter"),
     gpu_count: int | None = typer.Option(None, min=1, help="Prime GPU count filter"),
-    prime_offer_id: str | None = typer.Option(
-        None, help="Exact six-character Prime availability offer ID"
-    ),
+    prime_offer_id: str | None = typer.Option(None, help="Exact six-character Prime availability offer ID"),
     prime_region: str | None = typer.Option(None, help="Prime region or country filter"),
     prime_disk_id: str | None = typer.Option(None, help="Existing Prime disk ID to attach"),
     prime_disk: _PrimeDiskOption = True,
-    keep_failed_pod: bool = typer.Option(
-        False, help="Keep a failed Prime pod instead of terminating it"
-    ),
-    allow_insecure_http: bool = typer.Option(
-        False, help="Bypass Prime Tunnel and use a direct HTTP endpoint"
-    ),
+    keep_failed_pod: bool = typer.Option(False, help="Keep a failed Prime pod instead of terminating it"),
+    allow_insecure_http: bool = typer.Option(False, help="Bypass Prime Tunnel and use a direct HTTP endpoint"),
     max_num_seqs: _MaxNumSeqsOption = None,
     max_model_len: _MaxModelLenOption = None,
     trust_remote_code: _TrustRemoteCodeOption = None,
     reasoning_parser: _ReasoningParserOption = None,
     tool_call_parser: _ToolCallParserOption = None,
     default_chat_template_kwargs: _ChatTemplateOption = None,
-    instance_name: str | None = typer.Option(
-        None, help="Instance name (auto-generated from model when omitted)"
-    ),
+    instance_name: str | None = typer.Option(None, help="Instance name (auto-generated from model when omitted)"),
     app_name: str | None = typer.Option(None, help="Explicit deployment name override"),
     server_url: str | None = typer.Option(None, help="Deployed web URL"),
     timeout: int = typer.Option(1800, help="Warmup timeout seconds"),
     tail_logs: bool = typer.Option(True, help="Tail logs during warmup"),
-    debug_logs: bool = typer.Option(
-        False,
-        "--debug-logs/--summary-logs",
-        help="Show raw backend logs instead of the concise progress view",
-    ),
+    debug_logs: bool = typer.Option(False, "--debug-logs/--summary-logs", help="Show raw backend logs instead of the concise progress view"),
 ) -> None:
     """Deploy a server to Modal, Prime Intellect, or Vast.ai."""
     compute_provider = ComputeProvider(provider)
@@ -1226,11 +1080,7 @@ def warmup(
     function_slug: _ProbeFunctionSlugOption = None,
     timeout: int = typer.Option(1800, help="Seconds to wait"),
     tail_logs: bool = typer.Option(True, help="Tail logs during warmup"),
-    debug_logs: bool = typer.Option(
-        False,
-        "--debug-logs/--summary-logs",
-        help="Show raw backend logs instead of the concise progress view",
-    ),
+    debug_logs: bool = typer.Option(False, "--debug-logs/--summary-logs", help="Show raw backend logs instead of the concise progress view"),
     instance_name: _TargetInstanceOption = None,
     app_name: _TargetAppOption = None,
 ) -> None:
@@ -1302,17 +1152,11 @@ def list_apps(
             and event.success
             and isinstance(event.data, list)
         ):
-            visible_rows = merge_connections(
-                [row for row in event.data if isinstance(row, EndpointInfo)]
-            )
+            visible_rows = merge_connections([row for row in event.data if isinstance(row, EndpointInfo)])
         _print_event(event)
         _raise_on_failed_completion(event)
     if visible_rows is not None:
-        _sync_opencode_cli(
-            current_rows=visible_rows,
-            username=username,
-            prune_providers=(compute_provider,),
-        )
+        _sync_opencode_cli(current_rows=visible_rows, username=username, prune_providers=(compute_provider,))
 
 
 @app.command()
@@ -1350,36 +1194,17 @@ def benchmark(
     backend: _BackendOption = BackendType.LLAMACPP,
     server_url: _ProbeUrlOption = None,
     model: str | None = typer.Option(None, "--model", help="Served model name to benchmark"),
-    function_slug: str | None = typer.Option(
-        None, help="Modal function slug suffix used in endpoint URL fallback"
-    ),
+    function_slug: str | None = typer.Option(None, help="Modal function slug suffix used in endpoint URL fallback"),
     instance_name: _TargetInstanceOption = None,
     app_name: _TargetAppOption = None,
-    concurrency: str = typer.Option(
-        "1,2,4,8,16",
-        help="Comma or space separated concurrency sweep values",
-    ),
-    request_count: int | None = typer.Option(
-        None,
-        min=1,
-        help="Requests per concurrency run (default: max(24, concurrency * 4))",
-    ),
+    concurrency: str = typer.Option("1,2,4,8,16", help="Comma or space separated concurrency sweep values"),
+    request_count: int | None = typer.Option(None, min=1, help="Requests per concurrency run (default: max(24, concurrency * 4))"),
     input_tokens: int = typer.Option(550, min=1, help="Synthetic input token mean"),
     output_tokens: int = typer.Option(256, min=1, help="Synthetic output token mean"),
     tokenizer: str = typer.Option("gpt2", help="AIPerf tokenizer identifier"),
-    request_timeout_seconds: int = typer.Option(
-        300,
-        min=1,
-        help="Per-request timeout passed to AIPerf",
-    ),
+    request_timeout_seconds: int = typer.Option(300, min=1, help="Per-request timeout passed to AIPerf"),
     output_dir: str | None = typer.Option(None, help="Benchmark run output directory"),
-    aiperf_arg: Annotated[
-        list[str] | None,
-        typer.Option(
-            "--aiperf-arg",
-            help="Extra argument passed through to `aiperf profile`; repeat for multiple args",
-        ),
-    ] = None,
+    aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", help="Extra argument passed through to `aiperf profile`; repeat for multiple args")] = None,
 ) -> None:
     """Benchmarking is temporarily unavailable pending dependency security updates."""
     typer.echo(BENCHMARK_UNAVAILABLE_REASON, err=True)
@@ -1403,13 +1228,7 @@ def logs(
     log_events = (
         orch.tail_logs(bt, follow, app_name=target.name)
         if compute_provider == ComputeProvider.MODAL
-        else orch.tail_logs(
-            bt,
-            follow,
-            app_name=target.name,
-            provider=compute_provider,
-            app_id=target.app_id,
-        )
+        else orch.tail_logs(bt, follow, app_name=target.name, provider=compute_provider, app_id=target.app_id)
     )
     for event in log_events:
         _print_event(event)
@@ -1443,12 +1262,7 @@ def stop(
     stop_events = (
         orch.stop_app(bt, app_name=target_app_name)
         if compute_provider == ComputeProvider.MODAL
-        else orch.stop_app(
-            bt,
-            app_name=target_app_name,
-            provider=compute_provider,
-            app_id=target.app_id,
-        )
+        else orch.stop_app(bt, app_name=target_app_name, provider=compute_provider, app_id=target.app_id)
     )
     for event in stop_events:
         if isinstance(event, OperationCompleteEvent) and event.operation == OperationType.STOP:
@@ -1523,9 +1337,7 @@ def _redeploy_modal_llamacpp(
     settings = ConfigStore().load()
     deploy_config.app_name = resolved_app_name
     env = ModalBackend.build_full_env(settings, deploy_config)
-    code = ModalBackend.run_blocking(
-        ModalBackend.build_deploy_command(bt, app_name=resolved_app_name), env=env
-    )
+    code = ModalBackend.run_blocking(ModalBackend.build_deploy_command(bt, app_name=resolved_app_name), env=env)
     if code != 0:
         raise typer.Exit(code=code)
     final_sync_url = server_url or ModalBackend.default_server_url(
@@ -1609,19 +1421,14 @@ def switch(
     prime_disk_id: str | None = typer.Option(None, help="Existing Prime disk ID to attach"),
     prime_disk: _PrimeDiskOption = True,
     keep_failed_pod: bool = typer.Option(False, help="Keep a failed Prime pod"),
-    allow_insecure_http: bool = typer.Option(
-        False,
-        help="Bypass Prime Tunnel and use a direct HTTP endpoint",
-    ),
+    allow_insecure_http: bool = typer.Option(False, help="Bypass Prime Tunnel and use a direct HTTP endpoint"),
     max_num_seqs: _MaxNumSeqsOption = None,
     max_model_len: _MaxModelLenOption = None,
     trust_remote_code: _TrustRemoteCodeOption = None,
     reasoning_parser: _ReasoningParserOption = None,
     tool_call_parser: _ToolCallParserOption = None,
     default_chat_template_kwargs: _ChatTemplateOption = None,
-    instance_name: str | None = typer.Option(
-        None, help="Instance name (auto-generated from model when omitted)"
-    ),
+    instance_name: str | None = typer.Option(None, help="Instance name (auto-generated from model when omitted)"),
     app_name: str | None = typer.Option(None, help="Explicit deployment name override"),
     preload: bool = typer.Option(True, help="Preload weights"),
     redeploy: bool = typer.Option(True, help="Redeploy after switching"),
@@ -1736,21 +1543,10 @@ def switch(
     raise typer.Exit(code=0)
 
 
-# -----------------------------------------------------------------------
-# OpenCode
-# -----------------------------------------------------------------------
-
-
 @opencode_app.command("sync")
 def opencode_sync(
-    provider: ComputeProvider | None = typer.Option(
-        None,
-        help="Limit to modal, prime, or vast. Default: every connected compute provider.",
-    ),
-    backend: BackendType | None = typer.Option(
-        None,
-        help="Backend: llamacpp or vllm",
-    ),
+    provider: ComputeProvider | None = typer.Option(None, help="Limit to modal, prime, or vast. Default: every connected compute provider."),
+    backend: BackendType | None = typer.Option(None, help="Backend: llamacpp or vllm"),
     instance_name: str | None = typer.Option(None, help="Target instance name"),
     app_name: str | None = typer.Option(None, help="Target deployment name"),
     dry_run: bool = typer.Option(False, help="Print the intended sync changes without writing files"),
@@ -1780,9 +1576,7 @@ def opencode_sync(
         backend_type = BackendType(backend)
         wanted_instance = instance_name.strip()
         if compute_provider is not None:
-            target_app_name = _resolve_manage_app_name(
-                backend_type, None, wanted_instance, compute_provider
-            )
+            target_app_name = _resolve_manage_app_name(backend_type, None, wanted_instance, compute_provider)
         else:
             matches = [
                 row
@@ -1793,16 +1587,10 @@ def opencode_sync(
             if len(matches) == 1:
                 target_app_name = matches[0].name
             elif len(matches) > 1:
-                typer.echo(
-                    "Multiple matching instances found. Specify --provider or --app-name.",
-                    err=True,
-                )
+                typer.echo("Multiple matching instances found. Specify --provider or --app-name.", err=True)
                 raise typer.Exit(code=1)
             else:
-                typer.echo(
-                    f"OpenCode sync target instance '{wanted_instance}' was not found.",
-                    err=True,
-                )
+                typer.echo(f"OpenCode sync target instance '{wanted_instance}' was not found.", err=True)
                 raise typer.Exit(code=1)
 
     if target_app_name:
@@ -1835,20 +1623,10 @@ def opencode_sync(
     )
 
 
-# -----------------------------------------------------------------------
-# Artificial Analysis
-# -----------------------------------------------------------------------
-
-
 @aai_auth_app.command("login")
 def aai_auth_login(
-    api_key: str | None = typer.Argument(
-        None, help="Artificial Analysis API key (prompts when omitted)"
-    ),
-    no_verify: Annotated[
-        bool,
-        typer.Option("--no-verify", help="Store the key without validating it"),
-    ] = False,
+    api_key: str | None = typer.Argument(None, help="Artificial Analysis API key (prompts when omitted)"),
+    no_verify: Annotated[bool, typer.Option("--no-verify", help="Store the key without validating it")] = False,
 ) -> None:
     """Store an Artificial Analysis API key for llm-launchpad."""
     from ..core.artificial_analysis_auth import save_artificial_analysis_api_key
@@ -1864,10 +1642,7 @@ def aai_auth_login(
     if not no_verify:
         status = get_artificial_analysis_auth_status(api_key=key)
         if not status.authenticated:
-            typer.echo(
-                f"Error: {status.error or 'Artificial Analysis auth check failed'}",
-                err=True,
-            )
+            typer.echo(f"Error: {status.error or 'Artificial Analysis auth check failed'}", err=True)
             raise typer.Exit(code=1)
     try:
         save_artificial_analysis_api_key(key)
@@ -1929,11 +1704,6 @@ def aai_auth_clear() -> None:
         typer.echo("No stored Artificial Analysis API key to remove.", err=True)
         raise typer.Exit(code=1)
     typer.echo("Stored Artificial Analysis API key removed.")
-
-
-# -----------------------------------------------------------------------
-# Entrypoint
-# -----------------------------------------------------------------------
 
 
 def main() -> None:

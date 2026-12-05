@@ -67,9 +67,7 @@ def load_prime_config(config_path: Path | None = None) -> PrimeConfig:
     ).strip().rstrip("/")
     if base_url.endswith("/api/v1"):
         base_url = base_url[: -len("/api/v1")]
-    ssh_key_path = (
-        os.getenv("PRIME_SSH_KEY_PATH") or str(selected.get("ssh_key_path") or "")
-    ).strip() or None
+    ssh_key_path = (os.getenv("PRIME_SSH_KEY_PATH") or str(selected.get("ssh_key_path") or "")).strip() or None
     return PrimeConfig(
         api_key=api_key,
         team_id=team_id,
@@ -87,8 +85,4 @@ def get_prime_auth_status(config_path: Path | None = None) -> PrimeAuthStatus:
         config = load_prime_config(config_path)
     except Exception as exc:
         return PrimeAuthStatus(authenticated=False, error=str(exc))
-    return PrimeAuthStatus(
-        authenticated=bool(config.api_key),
-        team_id=config.team_id,
-        user_id=config.user_id,
-    )
+    return PrimeAuthStatus(authenticated=bool(config.api_key), team_id=config.team_id, user_id=config.user_id)

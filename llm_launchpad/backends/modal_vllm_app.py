@@ -113,11 +113,7 @@ hf_cache_vol = modal.Volume.from_name("huggingface-cache", create_if_missing=Tru
 vllm_cache_vol = modal.Volume.from_name("vllm-cache", create_if_missing=True)
 
 def _download_image_env() -> dict[str, str]:
-    return hf_download_env(
-        disable_xet=HF_HUB_DISABLE_XET,
-        high_performance=HF_XET_HIGH_PERFORMANCE,
-        environ={},
-    )
+    return hf_download_env(disable_xet=HF_HUB_DISABLE_XET, high_performance=HF_XET_HIGH_PERFORMANCE, environ={})
 
 
 # The official image already ships a CUDA-built vLLM, and ``serve`` execs that
@@ -186,9 +182,7 @@ def predownload_model(
 
     def _run(env: dict[str, str]) -> tuple[int, str, str]:
         print(f"⬇️ downloading {repo_id} with transport={describe_transport(env)}")
-        completed = subprocess.run(
-            [sys.executable, "-c", worker_code], env=env, capture_output=True, text=True
-        )
+        completed = subprocess.run([sys.executable, "-c", worker_code], env=env, capture_output=True, text=True)
         return completed.returncode, (completed.stdout or "").strip(), completed.stderr or ""
 
     path = download_path_with_fallback(_run, env, label="snapshot_download", marker="⬇️")

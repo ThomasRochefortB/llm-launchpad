@@ -84,10 +84,7 @@ def get_huggingface_auth_status() -> HuggingFaceAuthStatus:
     try:
         from huggingface_hub import HfApi
     except Exception:
-        return HuggingFaceAuthStatus(
-            authenticated=False,
-            error="huggingface_hub is not installed",
-        )
+        return HuggingFaceAuthStatus(authenticated=False, error="huggingface_hub is not installed")
 
     if not _has_local_token():
         return HuggingFaceAuthStatus(authenticated=False)

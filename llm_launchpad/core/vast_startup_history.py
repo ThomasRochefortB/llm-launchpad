@@ -84,13 +84,9 @@ def load_vast_startup_history(path: Path | None = None) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except (OSError, ValueError) as exc:
-        raise ValueError(
-            f"Cannot read Vast startup history {target}; delete it to start over."
-        ) from exc
+        raise ValueError(f"Cannot read Vast startup history {target}; delete it to start over.") from exc
     if not isinstance(raw, dict):
-        raise ValueError(
-            f"Cannot read Vast startup history {target}; delete it to start over."
-        )
+        raise ValueError(f"Cannot read Vast startup history {target}; delete it to start over.")
     return {str(key): value for key, value in raw.items()}
 
 

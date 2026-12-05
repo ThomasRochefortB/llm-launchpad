@@ -190,10 +190,7 @@ def aggregate_compute_availability(
     grouped: dict[str, list[ComputePlacement]] = {}
     labels: dict[str, tuple[str, float]] = {}
     for placement in placements:
-        config_id, display_name = canonical_gpu_identity(
-            placement.gpu_type,
-            placement.gpu_memory_gb,
-        )
+        config_id, display_name = canonical_gpu_identity(placement.gpu_type, placement.gpu_memory_gb)
         grouped.setdefault(config_id, []).append(placement)
         labels[config_id] = (display_name, placement.gpu_memory_gb)
 
@@ -202,12 +199,7 @@ def aggregate_compute_availability(
         display_name, memory_gb = labels[config_id]
         rows.sort(key=_placement_sort_key)
         configurations.append(
-            ComputeConfiguration(
-                id=config_id,
-                gpu_type=display_name,
-                gpu_memory_gb=memory_gb,
-                placements=tuple(rows),
-            )
+            ComputeConfiguration(id=config_id, gpu_type=display_name, gpu_memory_gb=memory_gb, placements=tuple(rows))
         )
     configurations.sort(
         key=lambda row: (
@@ -296,9 +288,7 @@ def plans_for_compute_profile(
     ``rejected`` to collect the reasons: a silently shorter list tells the
     reader nothing about why their hardware is missing.
     """
-    plans, _ = assessed_plans_for_compute_profile(
-        configuration, profile, workload, rejected=rejected
-    )
+    plans, _ = assessed_plans_for_compute_profile(configuration, profile, workload, rejected=rejected)
     return plans
 
 
@@ -315,11 +305,7 @@ def recipe_for_placement(
     retuned = tuning_for_gpu_memory(tuning, gpu_memory_gb)
     if retuned == tuning:
         return recipe
-    return replace(
-        recipe,
-        runtime_tuning=retuned,
-        server_args=compile_server_args(requirements, retuned),
-    )
+    return replace(recipe, runtime_tuning=retuned, server_args=compile_server_args(requirements, retuned))
 
 
 def assessed_plans_for_compute_profile(
@@ -361,14 +347,9 @@ def assessed_plans_for_compute_profile(
         if placement.is_spot or recipe.backend not in placement.supported_backends:
             if rejected is not None:
                 if placement.is_spot:
-                    rejected.append(
-                        f"{placement.gpu_type} is spot-only and excluded by policy."
-                    )
+                    rejected.append(f"{placement.gpu_type} is spot-only and excluded by policy.")
                 else:
-                    rejected.append(
-                        f"{placement.gpu_type} does not support the "
-                        f"{recipe.backend.value} backend."
-                    )
+                    rejected.append(f"{placement.gpu_type} does not support the " f"{recipe.backend.value} backend.")
             continue
         capacity = placement.gpu_memory_gb
         if placement.provider == ComputeProvider.PRIME and recipe.gguf_artifact is not None:
@@ -449,10 +430,7 @@ def assessed_plans_for_compute_profile(
         )
     plans.sort(
         key=lambda plan: (
-            -assessment_score(
-                plan.assessment,
-                recipe.serving_requirements.objective,
-            )
+            -assessment_score(plan.assessment, recipe.serving_requirements.objective)
             if plan.assessment is not None and recipe.serving_requirements is not None
             else 0.0,
             *_plan_hourly_price_sort_key(plan),
@@ -501,9 +479,7 @@ def _modal_placements(catalog: Sequence[ModalGpuSpec]) -> list[ComputePlacement]
                 price_per_hour_usd=spec.price_per_hour_usd,
                 billing_model=BillingModel.SCALE_TO_ZERO,
                 availability=QuoteAvailability.UNKNOWN,
-                supported_backends=frozenset(
-                    {BackendType.LLAMACPP, BackendType.VLLM}
-                ),
+                supported_backends=frozenset({BackendType.LLAMACPP, BackendType.VLLM}),
                 is_estimate=True,
                 price_is_per_gpu=True,
                 provider_options=ModalProviderOptions(),
@@ -592,10 +568,7 @@ def _placement_gpu_count(
             if memory_fits_device(memory_on_topology(memory_estimate, candidate, capacity), capacity)
         ), None)
     if required_vram_gb > 0:
-        needed = max(
-            placement.gpu_count_min,
-            math.ceil(required_vram_gb * 1.05 / placement.gpu_memory_gb),
-        )
+        needed = max(placement.gpu_count_min, math.ceil(required_vram_gb * 1.05 / placement.gpu_memory_gb))
         return next((candidate for candidate in candidates if candidate >= needed), None)
     return candidates[0]
 

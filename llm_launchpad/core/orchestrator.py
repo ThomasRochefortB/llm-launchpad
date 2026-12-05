@@ -127,9 +127,7 @@ def _without_managed_mtp_args(server_args: str | None) -> str | None:
         if token in {"--spec-type", "--spec-draft-n-max"}:
             index += 2
             continue
-        if token.startswith("--spec-type=") or token.startswith(
-            "--spec-draft-n-max="
-        ):
+        if token.startswith("--spec-type=") or token.startswith("--spec-draft-n-max="):
             index += 1
             continue
         filtered.append(token)
@@ -275,9 +273,6 @@ class Orchestrator:
             self._prime_backend = PrimeBackend()
         return self._prime_backend
 
-    # ------------------------------------------------------------------
-    # Pre-flight
-    # ------------------------------------------------------------------
 
     def preflight(
         self,
@@ -299,9 +294,6 @@ class Orchestrator:
             return False, "", "Modal authentication missing. Run: modal setup"
         return True, status.profile or "", ""
 
-    # ------------------------------------------------------------------
-    # Deploy
-    # ------------------------------------------------------------------
 
     def _prepare_reasoning(self, config: DeploymentConfig) -> EventStream:
         """Inspect and log reasoning capabilities for the selected model."""
@@ -335,10 +327,7 @@ class Orchestrator:
         from .deployment_preflight import resolve_dspark_draft, resolve_engram_table
 
         if not (config.served_model_name or "").strip():
-            config.served_model_name = default_llamacpp_served_model_name(
-                config.repo_id,
-                config.quant,
-            )
+            config.served_model_name = default_llamacpp_served_model_name(config.repo_id, config.quant)
         compatibility, lookup_error = self._llamacpp_compatibility(config)
         if config.gguf_artifact is not None and (
             not compatibility.is_supported
@@ -361,9 +350,7 @@ class Orchestrator:
                 "is present in llm_launchpad/data/llamacpp_runtime_support.json, "
                 "or explicitly configure a llama.cpp image that supports this architecture."
             )
-            yield from fail_operation(
-                OperationType.DEPLOY, message, exit_code=2, recoverable=False
-            )
+            yield from fail_operation(OperationType.DEPLOY, message, exit_code=2, recoverable=False)
             return False
         if compatibility.status == RuntimeCompatibility.SUPPORTED:
             yield LogEvent(
@@ -403,11 +390,7 @@ class Orchestrator:
                 if engram_table is not None:
                     config.engram_table = engram_table
                     if engram_message:
-                        yield LogEvent(
-                            line=engram_message,
-                            operation=OperationType.DEPLOY,
-                            is_milestone=True,
-                        )
+                        yield LogEvent(line=engram_message, operation=OperationType.DEPLOY, is_milestone=True)
 
         if config.gguf_artifact is not None and config.engram_table is not None:
             table = config.engram_table
@@ -424,9 +407,7 @@ class Orchestrator:
                 )
                 return False
             if assessment is not None:
-                config.placement_assessment = replace(
-                    assessment, calibration_key="",
-                )
+                config.placement_assessment = replace(assessment, calibration_key="")
 
         requested_speculation = config.speculative_decoding
         if config.dspark or config.dspark_repo or config.dspark_file:
@@ -466,9 +447,7 @@ class Orchestrator:
                     config.placement_assessment.rejection_reason
                     or "The selected placement cannot keep the full-context plan on GPU."
                 )
-                yield from fail_operation(
-                    OperationType.DEPLOY, message, exit_code=2, recoverable=False
-                )
+                yield from fail_operation(OperationType.DEPLOY, message, exit_code=2, recoverable=False)
                 return False
             tuning = config.runtime_tuning or tuning_for_objective(
                 config.serving_requirements.objective,
@@ -497,9 +476,7 @@ class Orchestrator:
                 is_milestone=True,
             )
         elif config.gguf_architecture == "glm5next" and compatibility.is_supported:
-            config.server_args = shlex.join([
-                *shlex.split(config.server_args or ""), "--flash-attn", "off",
-            ])
+            config.server_args = shlex.join([*shlex.split(config.server_args or ""), "--flash-attn", "off"])
         return True
 
     def _prepare_vision(self, config: DeploymentConfig) -> Generator[BaseEvent, None, bool]:
@@ -532,9 +509,7 @@ class Orchestrator:
         preflight = preflight_config(config)
         blocking = [finding for finding in preflight.findings if finding.blocking]
         if blocking:
-            yield from fail_operation(
-                OperationType.DEPLOY, blocking[0].message, exit_code=2, recoverable=False
-            )
+            yield from fail_operation(OperationType.DEPLOY, blocking[0].message, exit_code=2, recoverable=False)
             return
         yield from self._prepare_reasoning(config)
         if config.backend == BackendType.LLAMACPP and not (
@@ -604,20 +579,14 @@ class Orchestrator:
         lookup_error: str | None = None
         if architecture is None and (config.repo_id or "").strip():
             try:
-                metadata = fetch_gguf_quant_metadata(
-                    config.repo_id or "",
-                    revision=config.revision,
-                )
+                metadata = fetch_gguf_quant_metadata(config.repo_id or "", revision=config.revision)
                 architecture = metadata.architecture
                 config.gguf_architecture = architecture
             except Exception as exc:
                 lookup_error = str(exc)
 
         image_ref = _configured_llamacpp_image(config)
-        decision = evaluate_llamacpp_architecture(
-            architecture,
-            image_ref=image_ref,
-        )
+        decision = evaluate_llamacpp_architecture(architecture, image_ref=image_ref)
         config.llamacpp_runtime_id = decision.runtime_id
         return decision, lookup_error
 
@@ -692,11 +661,7 @@ class Orchestrator:
                     else None
                 )
                 architecture = metadata.architecture or architecture
-            decision = evaluate_llamacpp_mtp(
-                architecture,
-                layers,
-                image_ref=_configured_llamacpp_image(config),
-            )
+            decision = evaluate_llamacpp_mtp(architecture, layers, image_ref=_configured_llamacpp_image(config))
             detail = decision.message
             if capability is not None and capability.message:
                 detail = f"{detail} {capability.message}"
@@ -720,10 +685,7 @@ class Orchestrator:
             else:
                 # Most models carry no MTP heads. Reporting that as a warning
                 # every time would train the reader to ignore the real ones.
-                yield LogEvent(
-                    line=f"MTP preflight: {detail} Using normal decoding.",
-                    operation=OperationType.DEPLOY,
-                )
+                yield LogEvent(line=f"MTP preflight: {detail} Using normal decoding.", operation=OperationType.DEPLOY)
             return
 
         config.gguf_architecture = decision.architecture
@@ -738,14 +700,7 @@ class Orchestrator:
             )
         )
         arguments = shlex.split(config.server_args or "")
-        arguments.extend(
-            [
-                "--spec-type",
-                "draft-mtp",
-                "--spec-draft-n-max",
-                str(draft_tokens),
-            ]
-        )
+        arguments.extend(["--spec-type", "draft-mtp", "--spec-draft-n-max", str(draft_tokens)])
         config.server_args = shlex.join(arguments)
         yield LogEvent(
             line=(
@@ -788,13 +743,8 @@ class Orchestrator:
         endpoint: str,
     ) -> EventStream:
         """Arrange for an idle pod to be deleted: on the pod if allowed, else here."""
-        yield from self._prime_runner().start_idle_shutdown(
-            config, pod, pod_id, endpoint
-        )
+        yield from self._prime_runner().start_idle_shutdown(config, pod, pod_id, endpoint)
 
-    # ------------------------------------------------------------------
-    # Warmup
-    # ------------------------------------------------------------------
 
     def warmup(
         self,
@@ -859,10 +809,6 @@ class Orchestrator:
         finally:
             warmup_stream.close()
 
-
-    # ------------------------------------------------------------------
-    # Logs
-    # ------------------------------------------------------------------
 
     def tail_logs(
         self,
@@ -929,19 +875,9 @@ class Orchestrator:
             cmd.extend(ModalBackend.logs_follow_args())
         cmd.append(target_app_name)
 
-        yield StateChangeEvent(
-            current=DeploymentState.RUNNING,
-            operation=OperationType.LOGS,
-            detail=" ".join(cmd),
-        )
-        yield from tag_operation(
-            ModalBackend.run_streaming(cmd),
-            OperationType.LOGS,
-        )
+        yield StateChangeEvent(current=DeploymentState.RUNNING, operation=OperationType.LOGS, detail=" ".join(cmd))
+        yield from tag_operation(ModalBackend.run_streaming(cmd), OperationType.LOGS)
 
-    # ------------------------------------------------------------------
-    # Status
-    # ------------------------------------------------------------------
 
     def check_status(
         self,
@@ -966,12 +902,7 @@ class Orchestrator:
         try:
             import requests
         except ImportError:
-            yield from fail_operation(
-                OperationType.STATUS,
-                "'requests' required",
-                recoverable=False,
-                detail="",
-            )
+            yield from fail_operation(OperationType.STATUS, "'requests' required", recoverable=False, detail="")
             return
 
         start = time.time()
@@ -985,11 +916,7 @@ class Orchestrator:
                 return
 
             if time.time() - start > timeout:
-                yield from fail_operation(
-                    OperationType.STATUS,
-                    f'Unhealthy (timed out). Last: {last_err}',
-                    detail="",
-                )
+                yield from fail_operation(OperationType.STATUS, f'Unhealthy (timed out). Last: {last_err}', detail="")
                 return
 
             try:
@@ -1001,21 +928,13 @@ class Orchestrator:
                         raise RuntimeError(last_err)
                 resp = probe.send(requests, 10)
                 body = resp.text or ""
-                ready_ok, readiness_reason = _probe_response_is_ready(
-                    backend, resp.status_code, body
-                )
+                ready_ok, readiness_reason = _probe_response_is_ready(backend, resp.status_code, body)
                 if ready_ok:
                     curl_cmd = probe.test_command()
-                    yield LogEvent(
-                        line=f"Status: healthy (backend={backend.value}, url={server_url})"
-                    )
+                    yield LogEvent(line=f"Status: healthy (backend={backend.value}, url={server_url})")
                     yield LogEvent(line=f"Test command:\n{curl_cmd}")
-                    yield StateChangeEvent(
-                        current=DeploymentState.HEALTHY, operation=OperationType.STATUS
-                    )
-                    yield OperationCompleteEvent(
-                        operation=OperationType.STATUS, success=True
-                    )
+                    yield StateChangeEvent(current=DeploymentState.HEALTHY, operation=OperationType.STATUS)
+                    yield OperationCompleteEvent(operation=OperationType.STATUS, success=True)
                     return
                 last_err = probe.failure_detail(resp.status_code, body, readiness_reason)
                 scheduling_hint = _modal_gpu_scheduling_hint(body)
@@ -1034,10 +953,7 @@ class Orchestrator:
                         operation=OperationType.STATUS,
                         detail="GPU allocated; continuing health check",
                     )
-                    yield LogEvent(
-                        line="GPU allocated; continuing health check.",
-                        operation=OperationType.STATUS,
-                    )
+                    yield LogEvent(line="GPU allocated; continuing health check.", operation=OperationType.STATUS)
                     last_scheduling_hint = None
             except Exception as exc:
                 last_err = str(exc)
@@ -1047,15 +963,10 @@ class Orchestrator:
                 return
             backoff = min(max_backoff, backoff * 1.5)
 
-    # ------------------------------------------------------------------
-    # Benchmark
-    # ------------------------------------------------------------------
 
     def benchmark(self, config: BenchmarkConfig) -> EventStream:
         """Reject benchmarking until a compatible patched AIPerf is available."""
-        yield from fail_operation(
-            OperationType.BENCHMARK, BENCHMARK_UNAVAILABLE_REASON, recoverable=False
-        )
+        yield from fail_operation(OperationType.BENCHMARK, BENCHMARK_UNAVAILABLE_REASON, recoverable=False)
 
     def _benchmark_aiperf(self, config: BenchmarkConfig) -> EventStream:
         """Run an AIPerf benchmark sweep against a deployed endpoint."""
@@ -1099,12 +1010,7 @@ class Orchestrator:
                 )
             except Exception as exc:
                 detail = str(exc)
-                yield ErrorEvent(
-                    message=detail,
-                    operation=OperationType.BENCHMARK,
-                    exit_code=1,
-                    recoverable=False,
-                )
+                yield ErrorEvent(message=detail, operation=OperationType.BENCHMARK, exit_code=1, recoverable=False)
                 results.append(
                     BenchmarkConcurrencyResult(
                         concurrency=concurrency,
@@ -1139,11 +1045,7 @@ class Orchestrator:
             )
             for event in benchmark_events:
                 if isinstance(event, LogEvent):
-                    yield LogEvent(
-                        line=event.line,
-                        stream=event.stream,
-                        operation=OperationType.BENCHMARK,
-                    )
+                    yield LogEvent(line=event.line, stream=event.stream, operation=OperationType.BENCHMARK)
                 elif isinstance(event, ErrorEvent):
                     success = False
                     exit_code = event.exit_code or 1
@@ -1171,10 +1073,7 @@ class Orchestrator:
             if success:
                 try:
                     metrics, parsed_path = parse_aiperf_summary(json_path, csv_path)
-                    yield LogEvent(
-                        line=f"Parsed AIPerf export: {parsed_path}",
-                        operation=OperationType.BENCHMARK,
-                    )
+                    yield LogEvent(line=f"Parsed AIPerf export: {parsed_path}", operation=OperationType.BENCHMARK)
                     if not aiperf_metrics_have_successful_requests(metrics):
                         success = False
                         exit_code = 1
@@ -1220,18 +1119,13 @@ class Orchestrator:
             data=summary,
         )
 
-    # ------------------------------------------------------------------
-    # List
-    # ------------------------------------------------------------------
 
     def list_deployments(
         self,
         provider: ComputeProvider = ComputeProvider.MODAL,
     ) -> EventStream:
         """List launchpad deployments for one compute provider."""
-        yield StateChangeEvent(
-            current=DeploymentState.RUNNING, operation=OperationType.LIST
-        )
+        yield StateChangeEvent(current=DeploymentState.RUNNING, operation=OperationType.LIST)
 
         if provider == ComputeProvider.VAST:
             try:
@@ -1281,17 +1175,13 @@ class Orchestrator:
                     suffix = f" ({info.app_id})" if info.app_id else ""
                     bk = info.backend.value if info.backend else "unknown"
                     inst = info.instance_name or "-"
-                    yield LogEvent(
-                        line=f"  backend={bk}  instance={inst}  app={info.name}  state={info.state}{suffix}"
-                    )
+                    yield LogEvent(line=f"  backend={bk}  instance={inst}  app={info.name}  state={info.state}{suffix}")
                 hidden_count = len(launchpad) - len(visible_launchpad)
                 if hidden_count > 0:
                     yield LogEvent(
                         line=f"  [hidden {hidden_count} historical duplicate app row{'s' if hidden_count != 1 else ''}]"
                     )
-            yield OperationCompleteEvent(
-                operation=OperationType.LIST, success=True, data=visible_launchpad
-            )
+            yield OperationCompleteEvent(operation=OperationType.LIST, success=True, data=visible_launchpad)
             return
 
         # Fallback to raw text
@@ -1323,9 +1213,6 @@ class Orchestrator:
                 message = f"{message} {' '.join(details)}"
             yield from fail_operation(OperationType.LIST, message)
 
-    # ------------------------------------------------------------------
-    # Storage (delegated to modal_storage)
-    # ------------------------------------------------------------------
 
     def list_storage(
         self,
@@ -1351,9 +1238,7 @@ class Orchestrator:
         """Pre-download a model for a backend without deploying."""
         from .modal_storage import stream_predownload_model
 
-        yield from stream_predownload_model(
-            backend, model_id, quant=quant, revision=revision
-        )
+        yield from stream_predownload_model(backend, model_id, quant=quant, revision=revision)
 
     def delete_stored_model(self, model: StoredModelInfo) -> EventStream:
         """Delete cached storage artifacts for a selected model."""
@@ -1368,9 +1253,7 @@ class Orchestrator:
     def _list_llamacpp_models_via_backend(self) -> list[StoredModelInfo] | None:
         from .modal_storage import list_llamacpp_models_via_backend
 
-        return list_llamacpp_models_via_backend(
-            llamacpp_volume=self._LLAMACPP_STORAGE_VOLUME
-        )
+        return list_llamacpp_models_via_backend(llamacpp_volume=self._LLAMACPP_STORAGE_VOLUME)
 
     def _storage_delete_targets(
         self, model: StoredModelInfo
@@ -1383,9 +1266,6 @@ class Orchestrator:
             vllm_volume=self._VLLM_STORAGE_VOLUME,
         )
 
-    # ------------------------------------------------------------------
-    # Stop
-    # ------------------------------------------------------------------
 
     def stop_app(
         self,
@@ -1438,10 +1318,7 @@ class Orchestrator:
             except Exception as exc:
                 yield from fail_operation(OperationType.STOP, str(exc) or "Stop did not confirm.")
                 return
-            yield LogEvent(
-                line=f"Terminated Prime pod: {pod_id}",
-                operation=OperationType.STOP,
-            )
+            yield LogEvent(line=f"Terminated Prime pod: {pod_id}", operation=OperationType.STOP)
             # The pod is the only thing this deletes. The cache disk it had
             # attached is deliberately kept so the next deploy does not
             # re-download the weights -- but it goes on billing with no pod to
@@ -1449,10 +1326,7 @@ class Orchestrator:
             # account disks are not mistaken for its leftovers.
             for disk in _retained_prime_disks(attached_disk_id):
                 yield LogEvent(line=f"Kept Prime cache disk {disk}", operation=OperationType.STOP)
-            yield StateChangeEvent(
-                current=DeploymentState.STOPPED,
-                operation=OperationType.STOP,
-            )
+            yield StateChangeEvent(current=DeploymentState.STOPPED, operation=OperationType.STOP)
             yield OperationCompleteEvent(operation=OperationType.STOP, success=True)
             return
         target_app_name = (app_id or app_name or legacy_app_name(backend)).strip()
@@ -1462,10 +1336,7 @@ class Orchestrator:
             operation=OperationType.STOP,
             detail=f"Stopping {target_app_name}",
         )
-        yield LogEvent(
-            line=f"Stopping app: {target_app_name}",
-            operation=OperationType.STOP,
-        )
+        yield LogEvent(line=f"Stopping app: {target_app_name}", operation=OperationType.STOP)
         yield LogEvent(
             line="Shared Modal volume/cache remains for faster redeploys; delete cached weights from the Storage screen when unneeded.",
             operation=OperationType.STOP,
@@ -1473,7 +1344,4 @@ class Orchestrator:
         # Modal teardown streams here so CLI/TUI keep live CLI output; the
         # Modal adapter interprets the same command for non-streaming
         # callers (see provider_adapters._ModalAdapter.stop).
-        yield from tag_operation(
-            ModalBackend.run_streaming(cmd),
-            OperationType.STOP,
-        )
+        yield from tag_operation(ModalBackend.run_streaming(cmd), OperationType.STOP)

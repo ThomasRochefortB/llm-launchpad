@@ -97,11 +97,7 @@ def _deploy_llamacpp(config: DeploymentConfig, env: dict[str, str]) -> EventStre
                 )
                 return False, event.exit_code or 1, event.message
             if isinstance(event, LogEvent):
-                yield LogEvent(
-                    line=event.line,
-                    stream=event.stream,
-                    operation=OperationType.DEPLOY,
-                )
+                yield LogEvent(line=event.line, stream=event.stream, operation=OperationType.DEPLOY)
                 continue
             yield event
 
@@ -111,17 +107,8 @@ def _deploy_llamacpp(config: DeploymentConfig, env: dict[str, str]) -> EventStre
 
     if not config.do_deploy:
         cmd = ModalBackend.build_run_command(config)
-        ok, exit_code, detail = yield from _run_step(
-            cmd,
-            state=DeploymentState.RUNNING,
-            emit_env=True,
-        )
-        yield OperationCompleteEvent(
-            operation=OperationType.DEPLOY,
-            success=ok,
-            exit_code=exit_code,
-            detail=detail,
-        )
+        ok, exit_code, detail = yield from _run_step(cmd, state=DeploymentState.RUNNING, emit_env=True)
+        yield OperationCompleteEvent(operation=OperationType.DEPLOY, success=ok, exit_code=exit_code, detail=detail)
         return
 
     # Split llama.cpp flow into:
@@ -187,9 +174,7 @@ def deploy_modal(
             current = unit * (config.gpu_count or 1) if unit is not None else None
             finding = price_cap_finding(options.max_hourly_cost_usd, current)
         except Exception as exc:
-            yield from fail_operation(
-                OperationType.DEPLOY, f"Could not verify the Modal GPU rate: {exc}"
-            )
+            yield from fail_operation(OperationType.DEPLOY, f"Could not verify the Modal GPU rate: {exc}")
             return
         if finding:
             yield from fail_operation(OperationType.DEPLOY, finding.message)

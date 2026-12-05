@@ -124,12 +124,7 @@ class SelectableLog(Log):
         processed = self._process_line(source_line)
         if not processed:
             return [""]
-        rows = Text.from_ansi(processed).wrap(
-            self.app.console,
-            self._wrap_width,
-            overflow="fold",
-            no_wrap=False,
-        )
+        rows = Text.from_ansi(processed).wrap(self.app.console, self._wrap_width, overflow="fold", no_wrap=False)
         return [row.plain for row in rows] or [""]
 
     def _sync_virtual_size(self) -> None:
@@ -265,11 +260,7 @@ class SelectableLog(Log):
                 start, end = span
                 if end == -1:
                     end = len(line_text)
-                line_text.stylize(
-                    self.screen.get_component_rich_style("screen--selection"),
-                    start,
-                    end,
-                )
+                line_text.stylize(self.screen.get_component_rich_style("screen--selection"), start, end)
 
         strip = Strip(line_text.render(self.app.console), cell_len(line))
         strip = strip.crop_extend(scroll_x, scroll_x + width, rich_style)
@@ -371,12 +362,7 @@ class LogViewer(Vertical):
     """
 
     def compose(self) -> ComposeResult:
-        yield SelectableLog(
-            highlight=True,
-            auto_scroll=True,
-            max_lines=MAX_RETAINED_LOG_LINES,
-            id="log-output",
-        )
+        yield SelectableLog(highlight=True, auto_scroll=True, max_lines=MAX_RETAINED_LOG_LINES, id="log-output")
 
     @property
     def log_widget(self) -> SelectableLog:
@@ -470,26 +456,14 @@ class LogViewer(Vertical):
     def _scroll_to_search_match(self) -> None:
         if not (0 <= self._search_index < len(self._search_matches)):
             return
-        line = self.log_widget.visual_row_for_line(
-            self._search_matches[self._search_index]
-        )
+        line = self.log_widget.visual_row_for_line(self._search_matches[self._search_index])
         viewport_rows = max(1, self.log_widget.scrollable_content_region.height)
-        self.log_widget.scroll_to(
-            y=max(0, line - viewport_rows // 2),
-            animate=False,
-            immediate=True,
-        )
+        self.log_widget.scroll_to(y=max(0, line - viewport_rows // 2), animate=False, immediate=True)
 
     def _post_search_status(self) -> None:
         total = len(self._search_matches)
         current = self._search_index + 1 if total else 0
-        self.post_message(
-            self.SearchChanged(
-                query=self._search_query,
-                current=current,
-                total=total,
-            )
-        )
+        self.post_message(self.SearchChanged(query=self._search_query, current=current, total=total))
 
     def on_selectable_log_viewport_changed(
         self,
@@ -516,11 +490,7 @@ class LogViewer(Vertical):
         """Jump to the latest output and resume following."""
         self._following = True
         self._unseen_lines = 0
-        self.log_widget.scroll_end(
-            animate=False,
-            immediate=True,
-            x_axis=False,
-        )
+        self.log_widget.scroll_end(animate=False, immediate=True, x_axis=False)
         self._post_status()
 
     def page_up(self) -> None:

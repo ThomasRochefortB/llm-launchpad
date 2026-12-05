@@ -232,9 +232,7 @@ def _runtime_detail_lines(row: EndpointInfo, *, now: float | None = None) -> str
             detail += f" [dim]since {format_age(age)}[/dim]"
         lines.append(detail)
     elif row.hourly_cost_usd is not None:
-        lines.append(
-            f"\n[dim]Compute cost:[/dim] tracking from {format_money(row.hourly_cost_usd)}/h"
-        )
+        lines.append(f"\n[dim]Compute cost:[/dim] tracking from {format_money(row.hourly_cost_usd)}/h")
     else:
         lines.append("\n[dim]Compute cost:[/dim] unknown (hourly rate unavailable)")
     return "".join(lines)
@@ -288,9 +286,7 @@ def _serving_detail_lines(row: EndpointInfo, *, now: float | None = None) -> str
     if row.live_metrics_error:
         lines.append(f"\n[$warning]Last live fetch failed: {escape(row.live_metrics_error)}[/$warning]")
     elif row.live_metrics_checked_at is not None:
-        lines.append(
-            f"\n[dim]Last live fetch: {format_age(max(0.0, moment - row.live_metrics_checked_at))}[/dim]"
-        )
+        lines.append(f"\n[dim]Last live fetch: {format_age(max(0.0, moment - row.live_metrics_checked_at))}[/dim]")
     return "".join(lines)
 
 
@@ -332,10 +328,7 @@ def _endpoint_backend(row: EndpointInfo) -> str:
 def _endpoint_host(row: EndpointInfo) -> str:
     """Return the compact provider/runtime label shown beside an endpoint."""
     provider = row.provider.value.title()
-    backend = {
-        "llamacpp": "llama.cpp",
-        "vllm": "vLLM",
-    }.get(_endpoint_backend(row), _endpoint_backend(row))
+    backend = {"llamacpp": "llama.cpp", "vllm": "vLLM",}.get(_endpoint_backend(row), _endpoint_backend(row))
     return f"{provider}/{backend}"
 
 
@@ -379,10 +372,7 @@ def _endpoint_provider_display(row: EndpointInfo) -> str:
 
 
 def _endpoint_backend_display(row: EndpointInfo) -> str:
-    return {
-        "llamacpp": "llama.cpp",
-        "vllm": "vLLM",
-    }.get(_endpoint_backend(row), _endpoint_backend(row))
+    return {"llamacpp": "llama.cpp", "vllm": "vLLM",}.get(_endpoint_backend(row), _endpoint_backend(row))
 
 
 def _styled_state_cell(row: EndpointInfo) -> Content:
@@ -423,13 +413,7 @@ _COMPACT = WidthMode.COMPACT
 _MINIMAL = WidthMode.MINIMAL
 
 _ENDPOINT_COLUMNS = (
-    AdaptiveColumn.visible(
-        "endpoint",
-        "endpoint",
-        _styled_endpoint_cell,
-        _WIDE,
-        _STANDARD,
-    ),
+    AdaptiveColumn.visible("endpoint", "endpoint", _styled_endpoint_cell, _WIDE, _STANDARD),
     AdaptiveColumn.visible(
         "endpoint-host",
         "endpoint / host",
@@ -437,56 +421,16 @@ _ENDPOINT_COLUMNS = (
         _COMPACT,
         _MINIMAL,
     ),
-    AdaptiveColumn.visible(
-        "provider",
-        "cloud",
-        _endpoint_provider_display,
-        _WIDE,
-        _STANDARD,
-    ),
-    AdaptiveColumn.visible(
-        "backend",
-        "runtime",
-        _endpoint_backend_display,
-        _WIDE,
-        _STANDARD,
-    ),
-    AdaptiveColumn.visible(
-        "state",
-        "state",
-        _styled_state_cell,
-        _WIDE,
-        _STANDARD,
-        _COMPACT,
-        _MINIMAL,
-    ),
+    AdaptiveColumn.visible("provider", "cloud", _endpoint_provider_display, _WIDE, _STANDARD),
+    AdaptiveColumn.visible("backend", "runtime", _endpoint_backend_display, _WIDE, _STANDARD),
+    AdaptiveColumn.visible("state", "state", _styled_state_cell, _WIDE, _STANDARD, _COMPACT, _MINIMAL),
     # What the endpoint serves: the column that tells two rows apart, and the
     # one that uses the width the four short columns leave empty.
-    AdaptiveColumn.visible(
-        "model",
-        "model",
-        lambda row: escape(clip(_endpoint_model(row), 22)),
-        _WIDE,
-        _STANDARD,
-    ),
+    AdaptiveColumn.visible("model", "model", lambda row: escape(clip(_endpoint_model(row), 22)), _WIDE, _STANDARD),
     # Traffic only fits where there is room to spare; every width gets the
     # same numbers in the selection detail below the table.
-    AdaptiveColumn.visible(
-        "throughput",
-        "tok/s",
-        _endpoint_throughput,
-        _WIDE,
-        hide_when_empty=True,
-        justify="right",
-    ),
-    AdaptiveColumn.visible(
-        "served",
-        "served",
-        _endpoint_tokens_served,
-        _WIDE,
-        hide_when_empty=True,
-        justify="right",
-    ),
+    AdaptiveColumn.visible("throughput", "tok/s", _endpoint_throughput, _WIDE, hide_when_empty=True, justify="right"),
+    AdaptiveColumn.visible("served", "served", _endpoint_tokens_served, _WIDE, hide_when_empty=True, justify="right"),
     AdaptiveColumn.visible(
         "run",
         "run",
@@ -496,14 +440,7 @@ _ENDPOINT_COLUMNS = (
         hide_when_empty=True,
         justify="right",
     ),
-    AdaptiveColumn.visible(
-        "cost",
-        "cost",
-        _endpoint_cost,
-        _WIDE,
-        hide_when_empty=True,
-        justify="right",
-    ),
+    AdaptiveColumn.visible("cost", "cost", _endpoint_cost, _WIDE, hide_when_empty=True, justify="right"),
     AdaptiveColumn.visible(
         "app",
         "app / pod",
@@ -643,11 +580,7 @@ class ManageScreen(RefreshingScreen):
         table = self.query_one("#manage-endpoint-table", AdaptiveDataTable)
         table.cursor_type = "row"
         table.zebra_stripes = True
-        table.configure(
-            _ENDPOINT_COLUMNS,
-            row_key=_endpoint_key,
-            profile=self.viewport_profile,
-        )
+        table.configure(_ENDPOINT_COLUMNS, row_key=_endpoint_key, profile=self.viewport_profile)
         if self._initial_tab == "manage-endpoints":
             table.focus()
         self._refresh_endpoints()
@@ -799,9 +732,7 @@ class ManageScreen(RefreshingScreen):
         copies = [replace(row) for row in rows]
         annotate_serving_stats(copies, username)
         attach_endpoint_runtime(copies, explicit=False)
-        self.post_message(
-            BatchServingStatsReady(rows, {_endpoint_key(row): row for row in copies})
-        )
+        self.post_message(BatchServingStatsReady(rows, {_endpoint_key(row): row for row in copies}))
 
     def _run_live_single(self, key: str, row_copy: EndpointInfo, username: str) -> None:
         """Fetch one endpoint's live counters, even when that may wake it."""
@@ -1030,11 +961,7 @@ class ManageScreen(RefreshingScreen):
         payload = endpoint_connection_payload(row, username=self._modal_username())
         base_url = payload.get("base_url")
         if not base_url:
-            self.notify(
-                "No endpoint URL is stored for this deployment.",
-                severity="warning",
-                timeout=5,
-            )
+            self.notify("No endpoint URL is stored for this deployment.", severity="warning", timeout=5)
             return
         self.app.copy_to_clipboard(base_url)
         self.notify("Copy requested: base URL", timeout=2)
@@ -1235,7 +1162,6 @@ class ManageScreen(RefreshingScreen):
         detail.update("\n".join(body_lines))
 
 
-
 def _compact_action_summary(row: EndpointInfo, *, now: float | None = None) -> str:
     """One concise status/metrics line for EndpointActionsScreen."""
     from ..fleet_status import deployment_and_health_line
@@ -1336,18 +1262,14 @@ class EndpointActionsScreen(CopyEnabledScreen):
                 return Content.from_markup(
                     f"  [bold $error]{key}[/]  [bold $error]{escape(stripped)}[/]{pad}[$warning]deletes disk[/]"
                 )
-            return Content.from_markup(
-                f"  [bold $error]{key}[/]  [bold $error]{escape(stripped)}[/]"
-            )
+            return Content.from_markup(f"  [bold $error]{key}[/]  [bold $error]{escape(stripped)}[/]")
         if " — " in stripped:
             head, note = stripped.split(" — ", 1)
             pad = " " * max(2, 20 - len(head))
             return Content.from_markup(
                 f"  [bold $primary]{key}[/]  [bold]{escape(head)}[/bold]{pad}[$warning]{escape(note)}[/]"
             )
-        return Content.from_markup(
-            f"  [bold $primary]{key}[/]  [bold]{escape(stripped)}[/bold]"
-        )
+        return Content.from_markup(f"  [bold $primary]{key}[/]  [bold]{escape(stripped)}[/bold]")
 
     def action_quick_connection(self) -> None:
         self._submit("connection")
@@ -1380,10 +1302,7 @@ class EndpointActionsScreen(CopyEnabledScreen):
                     screen_title(_endpoint_name(self.endpoint), _endpoint_host(self.endpoint)),
                     classes="focused-panel-title",
                 )
-                yield Static(
-                    _compact_action_summary(self.endpoint),
-                    id="manage-action-context",
-                )
+                yield Static(_compact_action_summary(self.endpoint), id="manage-action-context")
                 yield actions
         yield FittedFooter()
 
@@ -1478,10 +1397,7 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         yield FittedFooter()
 
     def on_mount(self) -> None:
-        self._payload = endpoint_connection_payload(
-            self.endpoint,
-            username=self._modal_username(),
-        )
+        self._payload = endpoint_connection_payload(self.endpoint, username=self._modal_username())
         self.query_one("#connection-info-fields", Static).update(
             self._fields_markup(self._payload, self.endpoint.vision)
         )
@@ -1639,11 +1555,7 @@ class StatusOptionsScreen(_EndpointOptionsScreen):
     SUBMIT_LABEL = "Check status"
 
     def _compose_fields(self) -> ComposeResult:
-        yield FormField(
-            "Server URL override (optional)",
-            "status-url",
-            hint="Leave blank to use the endpoint URL.",
-        )
+        yield FormField("Server URL override (optional)", "status-url", hint="Leave blank to use the endpoint URL.")
         yield FormField("Timeout (seconds)", "status-timeout", default="60")
 
     def _submit(self) -> None:
@@ -1662,11 +1574,7 @@ class StatusOptionsScreen(_EndpointOptionsScreen):
             return
         url_override = self.query_one("#status-url", Input).value.strip() or None
         self.app.pop_screen()
-        self.app.begin_status(
-            self.endpoint,
-            url_override=url_override,
-            timeout=timeout,
-        )
+        self.app.begin_status(self.endpoint, url_override=url_override, timeout=timeout)
 
 
 class BenchmarkOptionsScreen(_EndpointOptionsScreen):
@@ -1773,10 +1681,7 @@ class StopConfirmScreen(ConfirmationScreen):
         self.endpoint = endpoint
 
     def _compose_prompt(self) -> ComposeResult:
-        yield Static(
-            f"[bold $primary]Stop {escape(_endpoint_name(self.endpoint))}?[/]",
-            classes="dialog-title",
-        )
+        yield Static(f"[bold $primary]Stop {escape(_endpoint_name(self.endpoint))}?[/]", classes="dialog-title")
         yield Static(
             f"[dim]{escape(self.endpoint.provider.value)}/{escape(_endpoint_backend(self.endpoint))} · "
             f"{escape(self.endpoint.app_id or self.endpoint.name)}[/dim]"

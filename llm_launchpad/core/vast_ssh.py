@@ -54,14 +54,8 @@ _SSH_REASONS = (
     # that hundreds of failed authentications look like an attack to Vast's
     # shared SSH proxy -- so reading the proxy's own rate limit as a rejected
     # key blames the rental for our polling and ends it while it still works.
-    (SSH_THROTTLED, re.compile(
-        r"too many authentication|max(imum)? authentication attempts",
-        re.I,
-    )),
-    (SSH_REJECTED, re.compile(
-        r"permission denied|no supported authentication",
-        re.I,
-    )),
+    (SSH_THROTTLED, re.compile(r"too many authentication|max(imum)? authentication attempts", re.I)),
+    (SSH_REJECTED, re.compile(r"permission denied|no supported authentication", re.I)),
     (SSH_REFUSED, re.compile(
         r"connection refused|connection closed|connection reset"
         r"|kex_exchange_identification|banner exchange|broken pipe",
@@ -133,9 +127,7 @@ class VastSsh:
         try:
             result = subprocess.run(args, input=input_text, capture_output=True, text=True, timeout=timeout)
         except (OSError, subprocess.TimeoutExpired):
-            raise VastSshError(
-                "Vast SSH command could not complete. Check OpenSSH and connectivity."
-            ) from None
+            raise VastSshError("Vast SSH command could not complete. Check OpenSSH and connectivity.") from None
         if result.returncode:
             # Never echo command arguments, stderr, or a credential-bearing
             # script: a runtime script carries the endpoint key, and arguments

@@ -30,11 +30,7 @@ def query_configured_providers(
     modal_lister: Callable[[], Any],
     prime_lister: Callable[[], list[EndpointInfo]],
     vast_lister: Callable[[], list[EndpointInfo]],
-) -> tuple[
-    tuple[ComputeProvider, ...],
-    dict[ComputeProvider, list[EndpointInfo] | None],
-    dict[ComputeProvider, str],
-]:
+) -> tuple[tuple[ComputeProvider, ...], dict[ComputeProvider, list[EndpointInfo] | None], dict[ComputeProvider, str]]:
     """Query all configured compute providers concurrently."""
     rows_by_provider: dict[ComputeProvider, list[EndpointInfo] | None] = {}
     errors: dict[ComputeProvider, str] = {}
@@ -54,9 +50,7 @@ def query_configured_providers(
                 modal_result = modal_future.result()
             except Exception as exc:
                 rows_by_provider[ComputeProvider.MODAL] = None
-                errors[ComputeProvider.MODAL] = listing_error_text(
-                    ComputeProvider.MODAL, exc
-                )
+                errors[ComputeProvider.MODAL] = listing_error_text(ComputeProvider.MODAL, exc)
             else:
                 rows_by_provider[ComputeProvider.MODAL] = modal_result.rows
                 if modal_result.error is not None:

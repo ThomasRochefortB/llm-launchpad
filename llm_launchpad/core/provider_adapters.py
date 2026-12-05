@@ -132,10 +132,7 @@ class _ModalAdapter:
 
         target = (resource.resource_id or resource.app_name or "").strip()
         if not target:
-            return ProviderCleanup(
-                disposition=CleanupDisposition.FAILED,
-                detail="Modal stop requires an app name.",
-            )
+            return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail="Modal stop requires an app name.")
         detail = ""
         success = False
         saw_completion = False
@@ -149,14 +146,9 @@ class _ModalAdapter:
                 elif isinstance(event, ErrorEvent):
                     detail = event.message or detail
         except Exception as exc:
-            return ProviderCleanup(
-                disposition=CleanupDisposition.FAILED, detail=str(exc)
-            )
+            return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=str(exc))
         if not saw_completion:
-            return ProviderCleanup(
-                disposition=CleanupDisposition.FAILED,
-                detail=detail or "Stop did not confirm.",
-            )
+            return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail or "Stop did not confirm.")
         if success:
             return _confirmed_stop(resource.provider, detail)
         return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail)
@@ -181,16 +173,11 @@ class _PrimeAdapter:
 
         pod_id = (resource.resource_id or "").strip()
         if not pod_id:
-            return ProviderCleanup(
-                disposition=CleanupDisposition.FAILED,
-                detail="Prime termination requires a pod ID.",
-            )
+            return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail="Prime termination requires a pod ID.")
         try:
             PrimeBackend().delete_pod(pod_id)
         except Exception as exc:
-            return ProviderCleanup(
-                disposition=CleanupDisposition.FAILED, detail=str(exc)
-            )
+            return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=str(exc))
         return _confirmed_stop(self.provider, f"Terminated Prime pod: {pod_id}")
 
 
@@ -212,14 +199,9 @@ class _VastAdapter:
         from .vast_deployment import VastDeploymentBackend
 
         try:
-            VastDeploymentBackend().destroy(
-                name=resource.app_name or None,
-                instance_id=resource.resource_id,
-            )
+            VastDeploymentBackend().destroy(name=resource.app_name or None, instance_id=resource.resource_id)
         except Exception as exc:
-            return ProviderCleanup(
-                disposition=CleanupDisposition.FAILED, detail=str(exc)
-            )
+            return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=str(exc))
         return _confirmed_stop(self.provider, "Vast rental and disk destroyed.")
 
 
@@ -291,14 +273,9 @@ def stop_with_orchestrator(
                 success = bool(event.success)
                 detail = event.detail or ""
     except Exception as exc:
-        return ProviderCleanup(
-            disposition=CleanupDisposition.FAILED, detail=str(exc)
-        )
+        return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=str(exc))
     if not saw_completion:
-        return ProviderCleanup(
-            disposition=CleanupDisposition.FAILED,
-            detail=detail or "Stop did not confirm.",
-        )
+        return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail or "Stop did not confirm.")
     if success:
         return _confirmed_stop(resource.provider, detail)
     return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail)

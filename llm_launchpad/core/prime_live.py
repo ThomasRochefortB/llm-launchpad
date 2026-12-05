@@ -17,10 +17,7 @@ _SECRET_PATTERNS = (
         r"['\"]?)\s*[=:]\s*)"
         r"(\[[^\]]*\]|'[^']*'|\"[^\"]*\"|\S+)"
     ),
-    re.compile(
-        r"(?i)((?:VLLM_API_KEY|LLAMACPP_API_KEY|LLAMA_ARG_API_KEY|HF_TOKEN|"
-        r"FRP_TOKEN|BINDING_SECRET)=)\S+"
-    ),
+    re.compile(r"(?i)((?:VLLM_API_KEY|LLAMACPP_API_KEY|LLAMA_ARG_API_KEY|HF_TOKEN|" r"FRP_TOKEN|BINDING_SECRET)=)\S+"),
 )
 
 
@@ -113,9 +110,7 @@ class PrimeBudgetGuard:
     def assert_below_cap(self) -> None:
         estimated = self.estimated_cost_usd()
         if estimated > self.cap_usd:
-            raise BudgetExceeded(
-                f"Estimated Prime spend ${estimated:.2f} exceeded the ${self.cap_usd:.2f} cap."
-            )
+            raise BudgetExceeded(f"Estimated Prime spend ${estimated:.2f} exceeded the ${self.cap_usd:.2f} cap.")
 
 
 @dataclass

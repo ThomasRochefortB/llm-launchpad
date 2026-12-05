@@ -185,15 +185,11 @@ def verify_gpu_topology(
     if not devices:
         raise ValueError("The Vast host did not report any GPUs.")
     if len(devices) != gpu_count:
-        raise ValueError(
-            f"Vast rented {gpu_count} GPUs but the host exposes {len(devices)}."
-        )
+        raise ValueError(f"Vast rented {gpu_count} GPUs but the host exposes {len(devices)}.")
     names = {device.name.strip().casefold() for device in devices}
     if len(names) > 1:
         listed = ", ".join(sorted(device.name.strip() for device in devices))
-        raise ValueError(
-            f"This Vast host mixes GPU models ({listed}); the memory plan assumes identical devices."
-        )
+        raise ValueError(f"This Vast host mixes GPU models ({listed}); the memory plan assumes identical devices.")
     requirements = requirements_by_device or (per_device_required_gb,) * gpu_count
     # Match CUDA_DEVICE_ORDER in the llama.cpp script.
     ordered = sorted(devices, key=lambda device: (device.pci_bus_id, device.index))

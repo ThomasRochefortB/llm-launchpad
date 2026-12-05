@@ -193,13 +193,7 @@ class TuiApp(App):
         # Described, not silent: this binding outranks Textual's own ctrl+c
         # (which claims to copy the selection), so the help overlay used to
         # name a shortcut that never ran and never named the quit key at all.
-        Binding(
-            "ctrl+c",
-            "request_quit",
-            "Copy selection, or quit",
-            show=False,
-            priority=True,
-        ),
+        Binding("ctrl+c", "request_quit", "Copy selection, or quit", show=False, priority=True),
         Binding(
             "ctrl+v,ctrl+shift+v,super+v,meta+v,cmd+v,command+v",
             "paste_from_clipboard",
@@ -222,9 +216,7 @@ class TuiApp(App):
         self.tui_density = normalize_tui_density(visual_settings.tui_density)
         self._confirm_quit = visual_settings.confirm_quit
         self._notify_on_complete = visual_settings.notify_on_complete
-        self._monochrome_filter = Monochrome(
-            enabled=self.theme == "launchpad-monochrome"
-        )
+        self._monochrome_filter = Monochrome(enabled=self.theme == "launchpad-monochrome")
         self._filters.append(self._monochrome_filter)
         # Keep the legacy constructor argument compatible, but always leave
         # selection to the terminal. Saved preferences cannot capture the mouse.
@@ -403,10 +395,7 @@ class TuiApp(App):
         with self._deployment_lock:
             pending_deployments = tuple(self._in_flight_deploys.values())
         for pending in pending_deployments:
-            self.notify(
-                f"Stopping {pending.app_name} before exit...",
-                severity="warning",
-            )
+            self.notify(f"Stopping {pending.app_name} before exit...", severity="warning")
             await asyncio.to_thread(self._stop_in_flight, pending)
         if persistent_active:
             self.notify(
@@ -541,11 +530,7 @@ class TuiApp(App):
 
         if not self.recover_abandoned_deployments():
             return
-        self.run_worker(
-            self._run_check_abandoned_deployments,
-            name="abandoned-deploy-check-worker",
-            thread=True,
-        )
+        self.run_worker(self._run_check_abandoned_deployments, name="abandoned-deploy-check-worker", thread=True)
 
     def _run_check_abandoned_deployments(self) -> None:
         """Resolve journal entries against live provider listings, off the UI."""
@@ -646,9 +631,7 @@ class TuiApp(App):
 
     def provider_readiness_snapshot(self) -> tuple[ProviderReadiness, ...]:
         """Read only the results already delivered to the UI thread."""
-        return tuple(
-            self._provider_readiness[p] for p in ComputeProvider if p in self._provider_readiness
-        )
+        return tuple(self._provider_readiness[p] for p in ComputeProvider if p in self._provider_readiness)
 
     def refresh_provider_readiness(self) -> None:
         """Share one background check per provider across Setup and Home."""
@@ -729,9 +712,6 @@ class TuiApp(App):
         self._warn_about_abandoned_deployments()
         return True
 
-    # ------------------------------------------------------------------
-    # Actions called by screens
-    # ------------------------------------------------------------------
 
     def action_push_deploy(self) -> None:
         current_screen = self.screen
@@ -776,12 +756,7 @@ class TuiApp(App):
 
     def retry_deployment(self, config: DeploymentConfig) -> None:
         """Start a clean retry of a failed deployment when no live resource remains."""
-        retry_config = replace(
-            config,
-            endpoint_api_key=None,
-            tool_calling=None,
-            retry_allowed=True,
-        )
+        retry_config = replace(config, endpoint_api_key=None, tool_calling=None, retry_allowed=True)
         if isinstance(self.screen, MonitorScreen):
             self.pop_screen()
         self.begin_deploy(retry_config)
@@ -796,12 +771,7 @@ class TuiApp(App):
             current_screen = self.screen
             if isinstance(current_screen, MainMenuScreen):
                 current_screen.ensure_quick_deploy_catalog_refresh()
-            self.push_screen(
-                FastDeployScreen(
-                    initial_model_id=model_id,
-                    preferred_context=config.max_context_tokens,
-                )
-            )
+            self.push_screen(FastDeployScreen(initial_model_id=model_id, preferred_context=config.max_context_tokens))
             return
 
         # If the user just deployed from a custom deploy form, return directly to
@@ -844,10 +814,7 @@ class TuiApp(App):
                 if monitor is not None and self.screen is monitor:
                     return
                 if success:
-                    self.notify(
-                        f"{body}. Open Manage → Jobs (Ctrl+O) for connection details.",
-                        timeout=8,
-                    )
+                    self.notify(f"{body}. Open Manage → Jobs (Ctrl+O) for connection details.", timeout=8)
                 else:
                     self.notify(
                         f"{body}. Open Manage → Jobs (Ctrl+O) to inspect or recover.",
@@ -945,9 +912,7 @@ class TuiApp(App):
             return SystemCommand(title, help_text, callback, discover=not gated)
 
         yield _nav("Deploy model", "Pick a model and get a live placement", self.action_push_deploy)
-        yield _nav(
-            "Advanced deploy", "llama.cpp / vLLM expert form", self.action_push_custom_deploy
-        )
+        yield _nav("Advanced deploy", "llama.cpp / vLLM expert form", self.action_push_custom_deploy)
         yield _nav("Manage endpoints", "Endpoints and jobs", self.action_push_manage)
         yield _nav("Jobs", "Background deployments for this session", self.action_push_operations)
         yield _nav("Storage", "Cached models, pre-download, delete", self.action_push_storage)
@@ -986,25 +951,14 @@ class TuiApp(App):
         catalog_profile: QuickDeployProfile | None = None,
     ) -> None:
         try:
-            screen = QuickDeployScreen(
-                profile_id=profile,
-                alternative_plans=alternative_plans,
-                profile=catalog_profile,
-            )
+            screen = QuickDeployScreen(profile_id=profile, alternative_plans=alternative_plans, profile=catalog_profile)
         except KeyError as exc:
             # A placement whose profile cannot be resolved is a bug, but it must
             # not take the whole TUI down between picking a GPU and confirming.
-            self.notify(
-                f"That placement could not be opened: {exc}",
-                severity="error",
-                timeout=10,
-            )
+            self.notify(f"That placement could not be opened: {exc}", severity="error", timeout=10)
             return
         self.push_screen(screen)
 
-    # ------------------------------------------------------------------
-    # Deploy
-    # ------------------------------------------------------------------
 
     def _get_job_store(self) -> JobStore:
         if self._job_store is None:
@@ -1025,9 +979,7 @@ class TuiApp(App):
             self.notify("Launchpad is exiting; start new deployments after relaunch.")
             return
         if not config.app_name:
-            config.app_name = build_deployment_name(
-                config.provider, config.backend, config.instance_name
-            )
+            config.app_name = build_deployment_name(config.provider, config.backend, config.instance_name)
         for job in self.deployment_jobs.values():
             if not job.finished.is_set() and self._deployment_key(job.config) == self._deployment_key(config):
                 self.notify("This endpoint already has an active deployment; reopening its monitor.")
@@ -1069,9 +1021,7 @@ class TuiApp(App):
             show_debug_logs=config.show_debug_logs,
             deployment_config=config,
         )
-        job = DeploymentJob(
-            id=f"deploy-{uuid4().hex}", config=config, monitor=monitor, persistent_id=persistent.id
-        )
+        job = DeploymentJob(id=f"deploy-{uuid4().hex}", config=config, monitor=monitor, persistent_id=persistent.id)
         self.deployment_jobs[job.id] = job
         # Installed screens stay mounted when popped, retaining messages and
         # logs while the user visits Home or starts another deployment.
@@ -1096,17 +1046,9 @@ class TuiApp(App):
                 f"Background worker failed to start ({exc}); running in this session instead. Closing the TUI will interrupt it.",
                 severity="warning",
             )
-            self.run_worker(
-                lambda: self._run_deployment_job(job),
-                name=job.id,
-                thread=True,
-            )
+            self.run_worker(lambda: self._run_deployment_job(job), name=job.id, thread=True)
             return
-        self.run_worker(
-            lambda: self._tail_persistent_job(job),
-            name=f"{job.id}-tail",
-            thread=True,
-        )
+        self.run_worker(lambda: self._tail_persistent_job(job), name=f"{job.id}-tail", thread=True)
 
     def _persistent_job_for_key(self, config: DeploymentConfig) -> str | None:
         """Return an active persistent job id for one deployment target, if any."""
@@ -1181,20 +1123,12 @@ class TuiApp(App):
         self.install_screen(monitor, job.id)
         self.push_screen(job.id)
         if not record.terminal:
-            self.run_worker(
-                lambda: self._tail_persistent_job(job),
-                name=f"{job.id}-tail",
-                thread=True,
-            )
+            self.run_worker(lambda: self._tail_persistent_job(job), name=f"{job.id}-tail", thread=True)
         else:
             self._finish_persistent_monitor(job, record)
             if record.status == "succeeded":
                 self._post_connection_card_for_record(job, record, store)
-                self.run_worker(
-                    lambda: self._sync_finished_job(job, record),
-                    name=f"{job.id}-sync",
-                    thread=True,
-                )
+                self.run_worker(lambda: self._sync_finished_job(job, record), name=f"{job.id}-sync", thread=True)
 
     def _finish_persistent_monitor(self, job: DeploymentJob, record: JobRecord) -> None:
         """Finish only after the durable job has published its final outcome."""
@@ -1221,9 +1155,7 @@ class TuiApp(App):
             url = result.get("url") if isinstance(result, dict) else None
             if not url:
                 return
-            job.monitor.post_message(
-                ConnectionSummaryReady(_deploy_connection_card_payload(record.config, url))
-            )
+            job.monitor.post_message(ConnectionSummaryReady(_deploy_connection_card_payload(record.config, url)))
         except Exception:
             log_exception("Could not restore deployment connection card")
 
@@ -1537,10 +1469,7 @@ class TuiApp(App):
             self.notify("No endpoint URL is stored for this deployment.", severity="error", timeout=6)
             return
         if endpoint.provider == ComputeProvider.MODAL:
-            self.notify(
-                "Checking health now — this may start the GPU.",
-                timeout=4,
-            )
+            self.notify("Checking health now — this may start the GPU.", timeout=4)
         self._begin_monitored_operation(
             "Status Check", endpoint.name or endpoint.app_id or "", "status-worker",
             partial(self._run_status, endpoint, url, timeout, target_app_name),
@@ -1559,12 +1488,7 @@ class TuiApp(App):
         assert backend is not None
         _dispatch_event(monitor, LogEvent(line=f"Target app: {app_name}"))
         events = (
-            self._orchestrator.check_status(
-                backend,
-                url,
-                timeout,
-                served_model_name=endpoint.served_model_name,
-            )
+            self._orchestrator.check_status(backend, url, timeout, served_model_name=endpoint.served_model_name)
             if endpoint.provider == ComputeProvider.MODAL and not endpoint.endpoint_api_key
             else self._orchestrator.check_status(
                 backend,
@@ -1593,17 +1517,10 @@ class TuiApp(App):
             try:
                 from ..core.runtime_health import record_explicit_health
 
-                record_explicit_health(
-                    endpoint,
-                    "healthy" if status_succeeded else "error",
-                    status_detail,
-                )
+                record_explicit_health(endpoint, "healthy" if status_succeeded else "error", status_detail)
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------
-    # Manage: benchmark
-    # ------------------------------------------------------------------
 
     def begin_benchmark(
         self,
@@ -1618,9 +1535,6 @@ class TuiApp(App):
     ) -> None:
         self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
 
-    # ------------------------------------------------------------------
-    # Manage: logs
-    # ------------------------------------------------------------------
 
     def begin_logs(
         self,
@@ -1634,10 +1548,7 @@ class TuiApp(App):
         backend, target_app_name, target_ref = target
         self._begin_monitored_operation(
             "Logs", endpoint.name or endpoint.app_id or "", "logs-worker",
-            partial(
-                self._run_logs, backend, follow, target_ref, target_app_name,
-                provider=endpoint.provider,
-            ),
+            partial(self._run_logs, backend, follow, target_ref, target_app_name, provider=endpoint.provider),
             backend=backend,
         )
 
@@ -1655,20 +1566,11 @@ class TuiApp(App):
         events = (
             self._orchestrator.tail_logs(backend, follow, app_name=app_name, app_id=app_ref)
             if provider == ComputeProvider.MODAL
-            else self._orchestrator.tail_logs(
-                backend,
-                follow,
-                app_name=app_name,
-                app_id=app_ref,
-                provider=provider,
-            )
+            else self._orchestrator.tail_logs(backend, follow, app_name=app_name, app_id=app_ref, provider=provider)
         )
         for event in events:
             _dispatch_event(monitor, event)
 
-    # ------------------------------------------------------------------
-    # Manage: stop
-    # ------------------------------------------------------------------
 
     def begin_stop(
         self,
@@ -1698,12 +1600,7 @@ class TuiApp(App):
         events = (
             self._orchestrator.stop_app(backend, app_name=app_name, app_id=app_ref)
             if provider == ComputeProvider.MODAL
-            else self._orchestrator.stop_app(
-                backend,
-                app_name=app_name,
-                app_id=app_ref,
-                provider=provider,
-            )
+            else self._orchestrator.stop_app(backend, app_name=app_name, app_id=app_ref, provider=provider)
         )
         for event in events:
             if (
@@ -1751,9 +1648,7 @@ class TuiApp(App):
                 cache_is_fresh = not force and cache_age <= self._ENDPOINT_CACHE_TTL_SECONDS
 
             if not cache_is_fresh:
-                if not any(
-                    candidate is receiver for candidate in self._endpoint_refresh_receivers
-                ):
+                if not any(candidate is receiver for candidate in self._endpoint_refresh_receivers):
                     self._endpoint_refresh_receivers.append(receiver)
                 if not self._endpoint_refresh_inflight:
                     self._endpoint_refresh_inflight = True
@@ -1761,20 +1656,12 @@ class TuiApp(App):
 
         if cached_rows is not None:
             poster(
-                EndpointsLoaded(
-                    rows=cached_rows,
-                    is_stale=not cache_is_fresh,
-                    discovery=self.last_fleet_discovery(),
-                )
+                EndpointsLoaded(rows=cached_rows, is_stale=not cache_is_fresh, discovery=self.last_fleet_discovery())
             )
         if cache_is_fresh:
             return
         if start_worker:
-            self.run_worker(
-                self._run_endpoint_refresh,
-                name="endpoint-refresh-worker",
-                thread=True,
-            )
+            self.run_worker(self._run_endpoint_refresh, name="endpoint-refresh-worker", thread=True)
 
     def _run_endpoint_refresh(self) -> None:
         try:
@@ -1805,12 +1692,7 @@ class TuiApp(App):
             if error is not None:
                 poster(EndpointsFailed(error=error))
             else:
-                poster(
-                    EndpointsLoaded(
-                        rows=[replace(row) for row in rows or []],
-                        discovery=discovery,
-                    )
-                )
+                poster(EndpointsLoaded(rows=[replace(row) for row in rows or []], discovery=discovery))
 
     def list_instances(self, backend: BackendType | None = None) -> list[EndpointInfo]:
         """Synchronously discover endpoints without unrelated configuration writes."""
@@ -1922,9 +1804,6 @@ class TuiApp(App):
             if result.detected or emit_skipped:
                 _dispatch_event(monitor, LogEvent(line=line))
 
-    # ------------------------------------------------------------------
-    # Storage: list
-    # ------------------------------------------------------------------
 
     def cached_storage_snapshot(self) -> StorageSnapshot | None:
         """Return the latest cached storage snapshot, if one is available."""
@@ -1951,11 +1830,7 @@ class TuiApp(App):
                 return
             self._storage_refresh_inflight = True
 
-        self.run_worker(
-            self._run_storage_refresh,
-            name="storage-refresh-worker",
-            thread=True,
-        )
+        self.run_worker(self._run_storage_refresh, name="storage-refresh-worker", thread=True)
 
     def _run_storage_refresh(self) -> None:
         result_snapshot: StorageSnapshot | None = None
@@ -2000,9 +1875,6 @@ class TuiApp(App):
                 elif result_snapshot is not None:
                     receiver.post_message(StorageLoaded(snapshot=result_snapshot))
 
-    # ------------------------------------------------------------------
-    # Storage: predownload
-    # ------------------------------------------------------------------
 
     def begin_storage_predownload(
         self,
@@ -2055,11 +1927,7 @@ class TuiApp(App):
         poster = getattr(receiver, "post_message", None)
         if poster is None:
             return
-        self.run_worker(
-            lambda: self._run_prime_disks_refresh(receiver),
-            name="prime-disks-refresh-worker",
-            thread=True,
-        )
+        self.run_worker(lambda: self._run_prime_disks_refresh(receiver), name="prime-disks-refresh-worker", thread=True)
 
     def _run_prime_disks_refresh(self, receiver: MessagePump) -> None:
         from .workers import PrimeDisksFailed, PrimeDisksLoaded
@@ -2114,37 +1982,25 @@ class TuiApp(App):
         try:
             with self._deploy_connection_lock:
                 save_connection(config, cached_endpoint, self._deploy_connection_cache_path)
-                self._deploy_connection_cache = load_connection_entries(
-                    self._deploy_connection_cache_path
-                )
+                self._deploy_connection_cache = load_connection_entries(self._deploy_connection_cache_path)
         except Exception:
             log_exception("Failed to cache deploy connection summary")
             return
 
     def _persist_deploy_connection_cache(self) -> None:
         with self._deploy_connection_lock:
-            persist_deploy_connection_cache(
-                self._deploy_connection_cache_path, self._deploy_connection_cache
-            )
+            persist_deploy_connection_cache(self._deploy_connection_cache_path, self._deploy_connection_cache)
 
     def _load_persisted_deploy_connection_cache(self) -> None:
         with self._deploy_connection_lock:
-            self._deploy_connection_cache = load_persisted_deploy_connection_cache(
-                self._deploy_connection_cache_path
-            )
+            self._deploy_connection_cache = load_persisted_deploy_connection_cache(self._deploy_connection_cache_path)
 
     def _merge_deploy_connection_cache(self, rows: list[EndpointInfo]) -> None:
         with self._deploy_connection_lock:
             if not self._deploy_connection_cache and not self._deploy_connection_cache_path.exists():
                 return
-            merge_connections(
-                rows,
-                self._deploy_connection_cache_path,
-                self._storage_cache_path,
-            )
-            self._deploy_connection_cache = load_connection_entries(
-                self._deploy_connection_cache_path
-            )
+            merge_connections(rows, self._deploy_connection_cache_path, self._storage_cache_path)
+            self._deploy_connection_cache = load_connection_entries(self._deploy_connection_cache_path)
 
     def _load_persisted_storage_cache(self) -> None:
         snapshot, cached_at = load_persisted_storage_snapshot(self._storage_cache_path)
@@ -2212,10 +2068,6 @@ class TuiApp(App):
             )
         )
         try:
-            discover_reasoning_capabilities(
-                BackendType.LLAMACPP,
-                repo_id,
-                revision,
-            )
+            discover_reasoning_capabilities(BackendType.LLAMACPP, repo_id, revision)
         except Exception:
             pass

@@ -33,12 +33,7 @@ def fail_operation(
     ``detail`` defaults to ``message``; pass it explicitly when the completion
     detail differs, or pass ``""`` to leave it empty.
     """
-    yield ErrorEvent(
-        message=message,
-        operation=operation,
-        exit_code=error_exit_code,
-        recoverable=recoverable,
-    )
+    yield ErrorEvent(message=message, operation=operation, exit_code=error_exit_code, recoverable=recoverable)
     yield OperationCompleteEvent(
         operation=operation,
         success=False,
