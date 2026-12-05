@@ -380,9 +380,6 @@ class PrimeBackend:
             message = f"{message}: {detail}"
         raise PrimeApiError(message, status_code=response.status_code, detail=detail)
 
-    # ------------------------------------------------------------------
-    # Offers, disks, tunnels, pods (REST API)
-    # ------------------------------------------------------------------
 
     def list_offers(
         self,
@@ -629,9 +626,6 @@ class PrimeBackend:
             raise PrimeApiError("Prime create-pod response was not an object.")
         return result
 
-    # ------------------------------------------------------------------
-    # Runtime command/script facades (delegated to prime_runtime)
-    # ------------------------------------------------------------------
 
     @staticmethod
     def runtime_env(config: DeploymentConfig) -> dict[str, str]:
@@ -701,9 +695,6 @@ class PrimeBackend:
     def _parse_runtime_image_progress(stdout: str) -> tuple[str, bool, int | None]:
         return parse_runtime_image_progress(stdout)
 
-    # ------------------------------------------------------------------
-    # SSH transport and remote file staging
-    # ------------------------------------------------------------------
 
     @staticmethod
     def _ssh_connection(pod: dict[str, Any]) -> tuple[str, str | None]:
@@ -894,9 +885,6 @@ class PrimeBackend:
         if changed.returncode != 0:
             raise RuntimeError(f"Could not secure {filename} on the Prime pod.")
 
-    # ------------------------------------------------------------------
-    # Remote runtime bootstrap, watchdog, tunnel, and status probes
-    # ------------------------------------------------------------------
 
     def start_bootstrap_runtime(
         self,

@@ -226,9 +226,6 @@ class EndpointAvailable(Message):
     endpoint: EndpointInfo | None = None
 
 
-# -----------------------------------------------------------------------
-# Event dispatcher: protocol event -> Textual message
-# -----------------------------------------------------------------------
 
 
 def _dispatch_event(app_or_widget: object, event: BaseEvent, *, phase_only: bool = False) -> None:

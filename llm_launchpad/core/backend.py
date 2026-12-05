@@ -81,9 +81,6 @@ class ModalVolumeListResult:
 class ModalBackend:
     """Wrapper around Modal CLI subprocess calls."""
 
-    # ------------------------------------------------------------------
-    # Subprocess lifecycle tracking
-    # ------------------------------------------------------------------
 
     _active_procs: set[subprocess.Popen] = set()
     _active_procs_lock = threading.Lock()
@@ -140,9 +137,6 @@ class ModalBackend:
             except Exception:
                 log_exception("Failed to terminate a tracked Modal subprocess")
 
-    # ------------------------------------------------------------------
-    # Pre-flight checks
-    # ------------------------------------------------------------------
 
     @staticmethod
     def is_cli_available() -> bool:
@@ -153,9 +147,6 @@ class ModalBackend:
         """Return the current Modal profile/workspace slug, or None."""
         return get_modal_profile()
 
-    # ------------------------------------------------------------------
-    # URL helpers
-    # ------------------------------------------------------------------
 
     @staticmethod
     def default_server_url(
@@ -232,9 +223,6 @@ class ModalBackend:
             },
         )
 
-    # ------------------------------------------------------------------
-    # Environment builders
-    # ------------------------------------------------------------------
 
     @staticmethod
     def env_for_backend(config: DeploymentConfig) -> dict[str, str]:
@@ -312,9 +300,6 @@ class ModalBackend:
         env.update(ModalBackend.env_for_backend(config))
         return env
 
-    # ------------------------------------------------------------------
-    # Command builders
-    # ------------------------------------------------------------------
 
     @staticmethod
     def build_deploy_command(backend: BackendType, app_name: str | None = None) -> list[str]:
@@ -375,9 +360,6 @@ class ModalBackend:
             cmd.extend(args)
         return cmd
 
-    # ------------------------------------------------------------------
-    # Log follow helper
-    # ------------------------------------------------------------------
 
     @staticmethod
     def logs_follow_args() -> list[str]:
@@ -420,9 +402,6 @@ class ModalBackend:
             return []
         return result.stdout.splitlines() if result.returncode == 0 else []
 
-    # ------------------------------------------------------------------
-    # App listing
-    # ------------------------------------------------------------------
 
     @staticmethod
     def list_apps() -> list[EndpointInfo] | None:
@@ -633,9 +612,6 @@ class ModalBackend:
             )
         return ModalVolumeListResult(entries=entries, error=None)
 
-    # ------------------------------------------------------------------
-    # Streaming subprocess execution
-    # ------------------------------------------------------------------
 
     @staticmethod
     def run_streaming(
@@ -741,9 +717,6 @@ class ModalBackend:
         return result.returncode
 
 
-# ------------------------------------------------------------------
-# Internal helpers
-# ------------------------------------------------------------------
 
 def _process_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
     stderr = (result.stderr or "").strip()

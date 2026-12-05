@@ -729,9 +729,6 @@ class TuiApp(App):
         self._warn_about_abandoned_deployments()
         return True
 
-    # ------------------------------------------------------------------
-    # Actions called by screens
-    # ------------------------------------------------------------------
 
     def action_push_deploy(self) -> None:
         current_screen = self.screen
@@ -1002,9 +999,6 @@ class TuiApp(App):
             return
         self.push_screen(screen)
 
-    # ------------------------------------------------------------------
-    # Deploy
-    # ------------------------------------------------------------------
 
     def _get_job_store(self) -> JobStore:
         if self._job_store is None:
@@ -1601,9 +1595,6 @@ class TuiApp(App):
             except Exception:
                 pass
 
-    # ------------------------------------------------------------------
-    # Manage: benchmark
-    # ------------------------------------------------------------------
 
     def begin_benchmark(
         self,
@@ -1618,9 +1609,6 @@ class TuiApp(App):
     ) -> None:
         self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
 
-    # ------------------------------------------------------------------
-    # Manage: logs
-    # ------------------------------------------------------------------
 
     def begin_logs(
         self,
@@ -1666,9 +1654,6 @@ class TuiApp(App):
         for event in events:
             _dispatch_event(monitor, event)
 
-    # ------------------------------------------------------------------
-    # Manage: stop
-    # ------------------------------------------------------------------
 
     def begin_stop(
         self,
@@ -1922,9 +1907,6 @@ class TuiApp(App):
             if result.detected or emit_skipped:
                 _dispatch_event(monitor, LogEvent(line=line))
 
-    # ------------------------------------------------------------------
-    # Storage: list
-    # ------------------------------------------------------------------
 
     def cached_storage_snapshot(self) -> StorageSnapshot | None:
         """Return the latest cached storage snapshot, if one is available."""
@@ -2000,9 +1982,6 @@ class TuiApp(App):
                 elif result_snapshot is not None:
                     receiver.post_message(StorageLoaded(snapshot=result_snapshot))
 
-    # ------------------------------------------------------------------
-    # Storage: predownload
-    # ------------------------------------------------------------------
 
     def begin_storage_predownload(
         self,

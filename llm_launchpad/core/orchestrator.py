@@ -275,9 +275,6 @@ class Orchestrator:
             self._prime_backend = PrimeBackend()
         return self._prime_backend
 
-    # ------------------------------------------------------------------
-    # Pre-flight
-    # ------------------------------------------------------------------
 
     def preflight(
         self,
@@ -299,9 +296,6 @@ class Orchestrator:
             return False, "", "Modal authentication missing. Run: modal setup"
         return True, status.profile or "", ""
 
-    # ------------------------------------------------------------------
-    # Deploy
-    # ------------------------------------------------------------------
 
     def _prepare_reasoning(self, config: DeploymentConfig) -> EventStream:
         """Inspect and log reasoning capabilities for the selected model."""
@@ -792,9 +786,6 @@ class Orchestrator:
             config, pod, pod_id, endpoint
         )
 
-    # ------------------------------------------------------------------
-    # Warmup
-    # ------------------------------------------------------------------
 
     def warmup(
         self,
@@ -860,9 +851,6 @@ class Orchestrator:
             warmup_stream.close()
 
 
-    # ------------------------------------------------------------------
-    # Logs
-    # ------------------------------------------------------------------
 
     def tail_logs(
         self,
@@ -939,9 +927,6 @@ class Orchestrator:
             OperationType.LOGS,
         )
 
-    # ------------------------------------------------------------------
-    # Status
-    # ------------------------------------------------------------------
 
     def check_status(
         self,
@@ -1047,9 +1032,6 @@ class Orchestrator:
                 return
             backoff = min(max_backoff, backoff * 1.5)
 
-    # ------------------------------------------------------------------
-    # Benchmark
-    # ------------------------------------------------------------------
 
     def benchmark(self, config: BenchmarkConfig) -> EventStream:
         """Reject benchmarking until a compatible patched AIPerf is available."""
@@ -1220,9 +1202,6 @@ class Orchestrator:
             data=summary,
         )
 
-    # ------------------------------------------------------------------
-    # List
-    # ------------------------------------------------------------------
 
     def list_deployments(
         self,
@@ -1323,9 +1302,6 @@ class Orchestrator:
                 message = f"{message} {' '.join(details)}"
             yield from fail_operation(OperationType.LIST, message)
 
-    # ------------------------------------------------------------------
-    # Storage (delegated to modal_storage)
-    # ------------------------------------------------------------------
 
     def list_storage(
         self,
@@ -1383,9 +1359,6 @@ class Orchestrator:
             vllm_volume=self._VLLM_STORAGE_VOLUME,
         )
 
-    # ------------------------------------------------------------------
-    # Stop
-    # ------------------------------------------------------------------
 
     def stop_app(
         self,
