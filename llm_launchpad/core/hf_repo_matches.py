@@ -24,6 +24,7 @@ from threading import Lock
 from typing import Any
 
 from .diagnostics import log_debug
+from .json_store import write_json_atomic
 
 SCHEMA_VERSION = 1
 
@@ -132,10 +133,7 @@ class RepoMatchStore:
         }
         target = path or _store_path()
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            temporary_path = target.with_suffix(f"{target.suffix}.tmp")
-            temporary_path.write_text(json.dumps(envelope, indent=2) + "\n", encoding="utf-8")
-            temporary_path.replace(target)
+            write_json_atomic(target, envelope, indent=2, newline=True)
             with self._lock:
                 self._dirty = False
         except Exception as exc:

@@ -15,11 +15,9 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
-from textual.timer import Timer
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, OptionList, Select, Static
 
-from ...core.deploy_log_summary import SUMMARY_SPINNER_FRAMES
 from ...core.storage_costs import (
     MODAL_VOLUME_FREE_TIER_GIB_MONTH,
     allocated_monthly_storage_cost_usd,
@@ -39,7 +37,8 @@ from ..workers import PrimeDisksFailed, PrimeDisksLoaded, StorageFailed, Storage
 from ..responsive import ViewportProfile, WidthMode
 from ..widgets.adaptive_table import AdaptiveColumn, AdaptiveDataTable
 from ..widgets.fitted_footer import FittedFooter
-from .copy_enabled import CopyEnabledScreen
+from .confirmation import ConfirmationScreen
+from .refreshing import RefreshingScreen
 from ..visual import labelled_rows_markup, screen_title
 
 
@@ -273,7 +272,7 @@ def _is_focusable_for_arrow_navigation(widget: Widget) -> bool:
     return is_focusable_for_navigation(widget, check_size=True)
 
 
-class StorageScreen(CopyEnabledScreen):
+class StorageScreen(RefreshingScreen):
     """View provider storage: Modal cache, Prime disks, and Vast rentals."""
 
     BINDINGS = [
@@ -307,12 +306,9 @@ class StorageScreen(CopyEnabledScreen):
         self._predownload_expanded = False
         self._continuations: set[str] = set()
         self._table_filter = initial_backend.value if initial_backend else ""
-        self._storage_refreshing = False
         self._storage_has_snapshot = False
         self._prime_has_snapshot = False
-        self._refresh_spinner_index = 0
-        self._refresh_spinner_timer: Timer | None = None
-
+    REFRESH_SPINNER_NAME = "storage-refresh-spinner"
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="storage-scroll", classes="screen-scroll"):
             yield Static(screen_title("Storage"), id="storage-title")
@@ -437,59 +433,28 @@ class StorageScreen(CopyEnabledScreen):
 
     def on_screen_suspend(self, _: events.ScreenSuspend) -> None:
         self._was_suspended = True
-        if self._refresh_spinner_timer is not None:
-            self._refresh_spinner_timer.pause()
+        self._pause_refresh_spinner()
 
     def on_screen_resume(self, _: events.ScreenResume) -> None:
         """Refresh storage when returning to this screen."""
-        if self._refresh_spinner_timer is not None and self._storage_refreshing:
-            self._refresh_spinner_timer.resume()
+        self._resume_refresh_spinner()
         if self._was_suspended:
             self._was_suspended = False
             self._refresh_storage_snapshot()
 
-    def _spinner_frame(self) -> str:
-        return SUMMARY_SPINNER_FRAMES[self._refresh_spinner_index % len(SUMMARY_SPINNER_FRAMES)]
-
-    def _set_storage_refreshing(self, active: bool) -> None:
-        self._storage_refreshing = active
-        if active:
-            if self._refresh_spinner_timer is None:
-                self._refresh_spinner_timer = self.set_interval(
-                    0.15,
-                    self._tick_refresh_spinner,
-                    name="storage-refresh-spinner",
-                )
-            else:
-                self._refresh_spinner_timer.resume()
-        elif self._refresh_spinner_timer is not None:
-            self._refresh_spinner_timer.stop()
-            self._refresh_spinner_timer = None
-
-    def _tick_refresh_spinner(self) -> None:
-        if not self._storage_refreshing:
-            self._set_storage_refreshing(False)
-            return
-        if not self.is_current:
-            return
-        self._refresh_spinner_index = (
-            self._refresh_spinner_index + 1
-        ) % len(SUMMARY_SPINNER_FRAMES)
-        self._render_storage_status()
-
-    def _render_storage_status(self) -> None:
+    def _render_refresh_status(self) -> None:
         try:
             status = self.query_one("#storage-status", Static)
         except NoMatches:
             return
-        frame = self._spinner_frame()
+        frame = self._refresh_spinner_frame()
         if self._selected_provider == ComputeProvider.VAST:
             status.update(
                 "[dim]Vast has no separate storage inventory; rental disks are destroyed with the rental.[/dim]"
             )
             return
         if self._selected_provider == ComputeProvider.PRIME:
-            if self._storage_refreshing and not self._prime_has_snapshot:
+            if self._refresh_inflight and not self._prime_has_snapshot:
                 status.update(
                     f"[bold $primary]{frame}[/] [bold]Refreshing Prime disks…[/bold]"
                 )
@@ -503,7 +468,7 @@ class StorageScreen(CopyEnabledScreen):
             hourly = sum(float(getattr(disk, "price_per_hour_usd", 0.0) or 0.0) for disk in self._prime_disks)
             rate_part = f" · ~{format_money(hourly * 730.0)}/mo" if hourly > 0 else ""
             color = "$warning" if self._prime_disks else "$success"
-            if self._storage_refreshing:
+            if self._refresh_inflight:
                 status.update(
                     f"[{color}]{len(self._prime_disks)} Prime disk(s)[/{color}] "
                     f"[dim]· {total} GB retained{rate_part}[/dim]  "
@@ -517,7 +482,7 @@ class StorageScreen(CopyEnabledScreen):
                 )
             return
 
-        if self._storage_refreshing and not self._storage_has_snapshot:
+        if self._refresh_inflight and not self._storage_has_snapshot:
             status.update(
                 f"[bold $primary]{frame}[/] [bold]Refreshing storage…[/bold] "
                 "[dim]scanning Modal volume[/dim]"
@@ -555,7 +520,7 @@ class StorageScreen(CopyEnabledScreen):
             cost_detail = f"· {pct_note} · est. {format_money(estimate.estimated_monthly_cost_usd)}/mo"
         else:
             cost_detail = f"· est. {format_money(estimate.estimated_monthly_cost_usd)}/mo"
-        refresh_badge = f"  [bold $primary]{frame} Refreshing…[/]" if self._storage_refreshing else ""
+        refresh_badge = f"  [bold $primary]{frame} Refreshing…[/]" if self._refresh_inflight else ""
         status.update(
             f"[$success]{_human_bytes(estimate.total_size_bytes)} cached[/$success]"
             f"[dim]{count_part} {cost_detail}[/dim]{refresh_badge}"
@@ -642,9 +607,9 @@ class StorageScreen(CopyEnabledScreen):
         if self._selected_provider != ComputeProvider.MODAL:
             self._render_table()
             return
-        self._set_storage_refreshing(message.is_stale)
+        self._set_refreshing(message.is_stale)
         self._render_table()
-        self._render_storage_status()
+        self._render_refresh_status()
         should_refocus = self._initial_focus_pending
         self._initial_focus_pending = False
         focused = self.focused
@@ -654,7 +619,7 @@ class StorageScreen(CopyEnabledScreen):
     def on_storage_failed(self, message: StorageFailed) -> None:
         if self._selected_provider != ComputeProvider.MODAL:
             return
-        self._set_storage_refreshing(False)
+        self._set_refreshing(False)
         self.query_one("#storage-status", Static).update(
             f"[$warning]Storage refresh failed:[/$warning] {escape(message.error)}"
         )
@@ -665,8 +630,8 @@ class StorageScreen(CopyEnabledScreen):
         self._prime_has_snapshot = True
         if self._selected_provider != ComputeProvider.PRIME:
             return
-        self._set_storage_refreshing(False)
-        self._render_storage_status()
+        self._set_refreshing(False)
+        self._render_refresh_status()
         self._render_table()
 
     def on_prime_disks_failed(self, message: PrimeDisksFailed) -> None:
@@ -674,7 +639,7 @@ class StorageScreen(CopyEnabledScreen):
         self._prime_error = message.error
         if self._selected_provider != ComputeProvider.PRIME:
             return
-        self._set_storage_refreshing(False)
+        self._set_refreshing(False)
         self.query_one("#storage-status", Static).update(
             f"[$warning]Prime disk refresh failed:[/$warning] {escape(message.error)}"
         )
@@ -940,24 +905,24 @@ class StorageScreen(CopyEnabledScreen):
 
     def _refresh_storage_snapshot(self, force: bool = False) -> None:
         if self._selected_provider == ComputeProvider.VAST:
-            self._set_storage_refreshing(False)
+            self._set_refreshing(False)
             self._render_table()
-            self._render_storage_status()
+            self._render_refresh_status()
             return
         if self._selected_provider == ComputeProvider.PRIME:
             refresher = getattr(self.app, "begin_prime_disks_refresh", None)
             if callable(refresher):
-                self._set_storage_refreshing(True)
-                self._render_storage_status()
+                self._set_refreshing(True)
+                self._render_refresh_status()
                 refresher(self)
                 return
-            self._set_storage_refreshing(False)
+            self._set_refreshing(False)
             self.query_one("#storage-status", Static).update(
                 "[$warning]Prime disk refresh is unavailable in this session.[/$warning]"
             )
             return
-        self._set_storage_refreshing(True)
-        self._render_storage_status()
+        self._set_refreshing(True)
+        self._render_refresh_status()
         self.app.begin_storage_refresh(self, force=force)
 
     def action_predownload_selected(self) -> None:
@@ -1107,16 +1072,23 @@ class StorageScreen(CopyEnabledScreen):
             return
 
 
-class StorageDeleteConfirmScreen(CopyEnabledScreen):
-    """Require explicit confirmation before deleting a cached model."""
-
+class _StorageDeleteScreen(ConfirmationScreen):
     BINDINGS = [
-        Binding("left,up", "previous_action", show=False, priority=True),
-        Binding("right,down", "next_action", show=False, priority=True),
-        Binding("escape", "cancel", "Cancel", show=True),
+        *ConfirmationScreen.ARROW_BINDINGS,
         Binding("x", "confirm_delete", "Confirm delete", show=True),
     ]
+    ACTIONS_ID = "delete-confirm-actions"
     ACTION_IDS = ("delete-cancel", "delete-confirm")
+
+    def action_confirm_delete(self) -> None:
+        self.action_confirm()
+
+
+class StorageDeleteConfirmScreen(_StorageDeleteScreen):
+    """Require explicit confirmation before deleting a cached model."""
+
+    DIALOG_ID = "delete-confirm-dialog"
+    CONFIRM_LABEL = "Delete model"
 
     def __init__(
         self,
@@ -1147,99 +1119,46 @@ class StorageDeleteConfirmScreen(CopyEnabledScreen):
             f"{_human_bytes(total)} total.[/$warning]"
         )
 
-    def compose(self) -> ComposeResult:
+    def _compose_prompt(self) -> ComposeResult:
         detail = [escape(self.model.backend.value)]
         quant = (self.model.quant or "").strip()
         if quant:
             detail.append(escape(quant))
         detail.append(_human_bytes(self.model.size_bytes))
-        with VerticalScroll(classes="screen-scroll dialog-scroll"):
-            with Vertical(id="delete-confirm-dialog", classes="dialog-panel"):
-                yield Static("[bold $primary]Delete Cached Model[/]", classes="dialog-title")
-                yield Static(
-                    f"Delete [bold]{escape(self.model.model_id)}[/bold]?\n"
-                    f"[dim]{' · '.join(detail)}[/dim]"
-                )
-                yield Static(self._warning(), id="delete-warning")
-                with Horizontal(id="delete-confirm-actions", classes="dialog-actions"):
-                    yield Button("Cancel", id="delete-cancel")
-                    yield Button("Delete model", id="delete-confirm", variant="error")
-        yield FittedFooter()
+        yield Static("[bold $primary]Delete Cached Model[/]", classes="dialog-title")
+        yield Static(
+            f"Delete [bold]{escape(self.model.model_id)}[/bold]?\n"
+            f"[dim]{' · '.join(detail)}[/dim]"
+        )
+        yield Static(self._warning(), id="delete-warning")
 
-    def on_mount(self) -> None:
-        self.query_one("#delete-cancel", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "delete-cancel":
-            self.action_cancel()
-        elif event.button.id == "delete-confirm":
-            self.action_confirm_delete()
-
-    def action_cancel(self) -> None:
-        self.app.pop_screen()
-
-    def action_previous_action(self) -> None:
-        move_focus_across_widgets(self, self.ACTION_IDS, -1)
-
-    def action_next_action(self) -> None:
-        move_focus_across_widgets(self, self.ACTION_IDS, 1)
-
-    def action_confirm_delete(self) -> None:
+    def action_confirm(self) -> None:
         self.app.pop_screen()
         self.app.begin_storage_delete(self.model)
 
 
-class PrimeDiskDeleteConfirmScreen(CopyEnabledScreen):
+class PrimeDiskDeleteConfirmScreen(_StorageDeleteScreen):
     """Confirm terminating a billable Prime persistent disk."""
 
-    BINDINGS = [
-        Binding("left,up", "previous_action", show=False, priority=True),
-        Binding("right,down", "next_action", show=False, priority=True),
-        Binding("escape", "cancel", "Cancel", show=True),
-        Binding("x", "confirm_delete", "Confirm delete", show=True),
-    ]
-    ACTION_IDS = ("delete-cancel", "delete-confirm")
+    DIALOG_ID = "prime-delete-confirm-dialog"
+    CONFIRM_LABEL = "Delete disk"
 
     def __init__(self, disk_id: str) -> None:
         super().__init__()
         self.disk_id = disk_id
 
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="screen-scroll dialog-scroll"):
-            with Vertical(id="prime-delete-confirm-dialog", classes="dialog-panel"):
-                yield Static("[bold $primary]Delete Prime Disk[/]", classes="dialog-title")
-                yield Static(
-                    f"Permanently delete Prime disk [bold]{escape(self.disk_id)}[/bold] "
-                    "and its cached weights?"
-                )
-                yield Static(
-                    "[$warning]The disk keeps billing until deleted. Deleting it means "
-                    "the next deploy re-downloads the weights.[/$warning]"
-                )
-                with Horizontal(id="delete-confirm-actions", classes="dialog-actions"):
-                    yield Button("Cancel", id="delete-cancel")
-                    yield Button("Delete disk", id="delete-confirm", variant="error")
-        yield FittedFooter()
+    def _compose_prompt(self) -> ComposeResult:
+        yield Static("[bold $primary]Delete Prime Disk[/]", classes="dialog-title")
+        yield Static(
+            f"Permanently delete Prime disk [bold]{escape(self.disk_id)}[/bold] "
+            "and its cached weights?"
+        )
+        yield Static(
+            "[$warning]The disk keeps billing until deleted. Deleting it means "
+            "the next deploy re-downloads the weights.[/$warning]"
+        )
 
-    def on_mount(self) -> None:
-        self.query_one("#delete-cancel", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "delete-cancel":
-            self.app.pop_screen()
-        elif event.button.id == "delete-confirm":
-            self.action_confirm_delete()
-
-    def action_cancel(self) -> None:
-        self.app.pop_screen()
-
-    def action_previous_action(self) -> None:
-        move_focus_across_widgets(self, self.ACTION_IDS, -1)
-
-    def action_next_action(self) -> None:
-        move_focus_across_widgets(self, self.ACTION_IDS, 1)
-
-    def action_confirm_delete(self) -> None:
+    def action_confirm(self) -> None:
         disk_id = self.disk_id
         self.app.pop_screen()
         deleter = getattr(self.app, "begin_prime_disk_delete", None)

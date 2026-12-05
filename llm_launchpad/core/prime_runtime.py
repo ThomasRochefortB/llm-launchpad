@@ -15,7 +15,18 @@ from .deploy_log_summary import is_error_like
 from .prime_offers import PrimeLaunchSpec
 from .provider_options import prime_provider_options
 from .runtime_support import llamacpp_cuda_architecture
-from .serving_runtime import engram_setup, projector_setup, vllm_serve_args
+from .serving_runtime import (
+    GGUF_FILE_PLACEHOLDER,
+    PRIME_API_KEY_PLACEHOLDER,
+    engram_setup,
+    gguf_exec_command,
+    llamacpp_fit_marker,
+    llamacpp_fit_relevant_args,
+    pinned_gguf_directory,
+    projector_setup,
+    stage_llamacpp_model,
+    vllm_serve_args,
+)
 
 PRIME_RUNTIME_CONTAINER_NAME = "llm-launchpad-runtime"
 PRIME_RUNTIME_ROOT = "/opt/llm-launchpad"
@@ -38,54 +49,6 @@ _RUNTIME_WARNING_RE = re.compile(r"^\s*(warn(ing)?[: ]|\S+\s+W\s)", re.IGNORECAS
 def _gigabytes(byte_count: int) -> str:
     """Format a byte count in decimal GB, the unit model weights are quoted in."""
     return f"{byte_count / 1000**3:.1f}"
-
-
-def _prime_projector_setup(config: DeploymentConfig) -> tuple[str, str]:
-    """Stage the exact projector atomically in the persistent llama cache."""
-    root = "/data/llama.cpp" if prime_provider_options(config).disk_id else "/root/.cache/llama.cpp"
-    return projector_setup(config, root=root)
-
-
-def _prime_engram_setup(config: DeploymentConfig) -> tuple[str, str]:
-    """Stage the exact external Engram (--ple) table in the persistent llama cache."""
-    root = "/data/llama.cpp" if prime_provider_options(config).disk_id else "/root/.cache/llama.cpp"
-    return engram_setup(config, root=root)
-
-
-def llamacpp_fit_relevant_args(arguments: list[str]) -> list[str]:
-    """Keep memory-affecting common args accepted by llama-fit-params."""
-
-    supported = {
-        "-c",
-        "--ctx-size",
-        "-b",
-        "--batch-size",
-        "-ub",
-        "--ubatch-size",
-        "-ctk",
-        "--cache-type-k",
-        "-ctv",
-        "--cache-type-v",
-        "-ngl",
-        "--n-gpu-layers",
-        "--gpu-layers",
-        "-fa",
-        "--flash-attn",
-        "-fitt",
-        "--fit-target",
-    }
-    result: list[str] = []
-    index = 0
-    while index < len(arguments):
-        token = arguments[index]
-        if token.split("=", 1)[0] in supported:
-            result.append(token)
-            if "=" not in token and index + 1 < len(arguments):
-                result.append(arguments[index + 1])
-                index += 2
-                continue
-        index += 1
-    return result
 
 
 def runtime_failure_detail(logs: Sequence[str], fallback: str) -> str:
@@ -128,13 +91,7 @@ def build_runtime_env(config: DeploymentConfig) -> dict[str, str]:
                 if value and value.strip()
             }
         )
-        env.update(
-            {
-                key: value
-                for key, value in hf_download_env().items()
-                if key.startswith(("HF_HUB_", "HF_XET_"))
-            }
-        )
+        env.update(hf_download_env())
         if options.disk_id:
             env["HF_HOME"] = "/data/huggingface"
             env["VLLM_CACHE_ROOT"] = "/data/vllm"
@@ -221,50 +178,20 @@ def _llamacpp_docker_command(
     launch: PrimeLaunchSpec,
 ) -> list[str]:
     """Append llama.cpp staging, fit guard, and server entrypoint args to ``command``."""
-    from .serving_runtime import (
-        GGUF_FILE_PLACEHOLDER,
-        PRIME_API_KEY_PLACEHOLDER,
-        gguf_exec_command,
-        gguf_stage_command,
-        llamacpp_fit_marker,
-        pinned_gguf_directory,
-        stage_pinned_gguf,
-    )
-
     options = prime_provider_options(config)
     repo = str(config.repo_id or "").strip()
     quant = str(config.quant or "").strip()
     if not repo or not quant:
         raise ValueError("Prime llama.cpp runtimes require a GGUF repository and quant.")
-    hf_repo = f"{repo}:{quant}" if quant else repo
     stage_root = "/data/llama.cpp" if options.disk_id else "/root/.cache/llama.cpp"
-    excluded_shards = (
-        [config.engram_table.replaced_shard]
-        if config.engram_table is not None and config.engram_table.replaced_shard
-        else None
+    setup, model_args, weights_args_path = stage_llamacpp_model(
+        config, repo=repo, quant=quant, pinned_root=stage_root, staging_dir=f"{stage_root}/staged",
     )
-    artifact = config.gguf_artifact
-    if artifact is not None:
-        stage_setup, model_path = stage_pinned_gguf(
-            repo, artifact, root=stage_root,
-            excluded_shard=excluded_shards[0] if excluded_shards else None,
-        )
-        model_args = ["--model", model_path]
-        weights_args_path = None
+    if config.gguf_artifact is not None:
         command.extend([
             "--env",
-            f"LLM_LAUNCHPAD_GGUF_CACHE={stage_root}/{pinned_gguf_directory(repo, artifact)}",
+            f"LLM_LAUNCHPAD_GGUF_CACHE={stage_root}/{pinned_gguf_directory(repo, config.gguf_artifact)}",
         ])
-    else:
-        stage_setup, (_, weights_args_path) = gguf_stage_command(
-            repo_id=repo,
-            revision=None,
-            quant=quant,
-            dest_dir=f"{stage_root}/staged",
-            cache_dir=f"{stage_root}/staged/hf-hub",
-            exclude_files=excluded_shards,
-        )
-        model_args = ["--hf-repo", hf_repo, "--hf-file", GGUF_FILE_PLACEHOLDER]
     llama_args = ["/app/llama-server", *model_args]
     if config.n_gpu_layers is not None:
         llama_args.extend(["--n-gpu-layers", str(config.n_gpu_layers)])
@@ -288,16 +215,15 @@ def _llamacpp_docker_command(
         str(LLAMACPP_FIT_LOG_VERBOSITY),
         *llamacpp_fit_relevant_args(server_extra_args),
     ]
-    projector_setup = stage_setup
     if config.engram_table is not None:
-        engram_prelude, engram_path = _prime_engram_setup(config)
-        projector_setup += engram_prelude
+        engram_prelude, engram_path = engram_setup(config, root=stage_root)
+        setup += engram_prelude
         llama_args.extend(["--ple", engram_path])
         fit_args.extend(["--ple", engram_path])
     if config.vision is not None:
         if config.vision.enabled:
-            vision_setup, projector_path = _prime_projector_setup(config)
-            projector_setup += vision_setup
+            vision_setup, projector_path = projector_setup(config, root=stage_root)
+            setup += vision_setup
             llama_args.extend(["--mmproj", projector_path])
         else:
             llama_args.append("--no-mmproj")
@@ -323,20 +249,13 @@ def _llamacpp_docker_command(
             f"{attestation_marker}"
         )
     llama_args.extend(["--api-key", PRIME_API_KEY_PLACEHOLDER])
-    execute = (
-        gguf_exec_command(llama_args, weights_args_path=weights_args_path)
-        if weights_args_path is not None else "exec " + shlex.join(llama_args)
-    )
-    inner = projector_setup + fit_guard + llamacpp_fit_marker(config) + execute.replace(
+    execute = gguf_exec_command(llama_args, weights_args_path=weights_args_path)
+    inner = setup + fit_guard + llamacpp_fit_marker(config) + execute.replace(
         shlex.quote(PRIME_API_KEY_PLACEHOLDER), '"$LLAMA_ARG_API_KEY"',
     )
     if not options.disk_id:
         command.extend(["-v", "llm-launchpad-llama-cache:/root/.cache/llama.cpp"])
-    command.extend(
-        ["--env", "LLAMA_CACHE=/root/.cache/llama.cpp/staged/hf-hub"]
-        if not options.disk_id
-        else ["--env", "LLAMA_CACHE=/data/llama.cpp/staged/hf-hub"]
-    )
+    command.extend(["--env", f"LLAMA_CACHE={stage_root}/staged/hf-hub"])
     command.extend(["--entrypoint", "/bin/sh", launch.container_image, "-lc", inner])
     return command
 

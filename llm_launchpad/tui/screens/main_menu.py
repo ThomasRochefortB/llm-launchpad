@@ -8,7 +8,8 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections import Counter
-from dataclasses import dataclass, replace
+from collections.abc import Callable
+from dataclasses import KW_ONLY, dataclass, replace
 import time
 from typing import Any
 
@@ -69,10 +70,12 @@ from ..billing_panel import render_provider_billing, render_provider_billing_inl
 from ..connection import endpoint_model_summary, resolve_openai_base_url
 from ..fleet_status import (
     SCALE_TO_ZERO_PROVIDERS,
+    deployment_state_bucket,
     fetch_serving_snapshot,
     is_passive_traffic_row,
     provider_outage_lines,
 )
+from ..fleet_status import health_bucket_from_state as _runtime_bucket_from_modal_state
 from ..markers import (
     ARTIFICIAL_ANALYSIS_MARKER,
     HUGGINGFACE_MARKER,
@@ -122,6 +125,7 @@ def _render_home_tagline(
 ) -> str:
     """Render the provider status strip and version directly below the logo."""
     states = {row.provider: row for row in readiness} if readiness is not None else {}
+    auth_statuses = {ComputeProvider.MODAL: modal_status, ComputeProvider.PRIME: prime_status}
     chips: list[str] = []
     for provider, marker in (
         (ComputeProvider.MODAL, MODAL_MARKER),
@@ -131,29 +135,19 @@ def _render_home_tagline(
         name = escape(provider.display_name)
         if readiness is not None:
             row = states.get(provider)
-            if row is not None and row.verified:
-                chips.append(f"[$success]{marker}[/] {name}")
-            elif row is not None and row.stage in (
+            connected = row is not None and row.verified
+            issue = row is not None and row.stage in (
                 ProviderReadinessStage.AUTH_FAILED,
                 ProviderReadinessStage.UNREACHABLE,
-            ):
-                chips.append(f"[$warning]{marker}[/] {name}")
-            else:
-                chips.append(f"[dim]{marker} {name}[/dim]")
-        elif provider == ComputeProvider.MODAL:
-            if modal_status is not None and modal_status.authenticated:
-                chips.append(f"[$success]{marker}[/] {name}")
-            elif modal_status is not None and modal_status.error:
-                chips.append(f"[$warning]{marker}[/] {name}")
-            else:
-                chips.append(f"[dim]{marker} {name}[/dim]")
-        elif provider == ComputeProvider.PRIME:
-            if prime_status is not None and prime_status.authenticated:
-                chips.append(f"[$success]{marker}[/] {name}")
-            elif prime_status is not None and prime_status.error:
-                chips.append(f"[$warning]{marker}[/] {name}")
-            else:
-                chips.append(f"[dim]{marker} {name}[/dim]")
+            )
+        else:
+            status = auth_statuses.get(provider)
+            connected = status is not None and status.authenticated
+            issue = status is not None and bool(status.error)
+        if connected:
+            chips.append(f"[$success]{marker}[/] {name}")
+        elif issue:
+            chips.append(f"[$warning]{marker}[/] {name}")
         else:
             chips.append(f"[dim]{marker} {name}[/dim]")
 
@@ -163,90 +157,75 @@ def _render_home_tagline(
     return tagline
 
 
+@dataclass(eq=False, repr=False)
 class DeploymentsLoaded(Message):
     """Main-menu deployment status fetch completed."""
 
-    def __init__(self, rows: list[EndpointInfo]) -> None:
-        super().__init__()
-        self.rows = rows
+    rows: list[EndpointInfo]
 
 
+@dataclass(eq=False, repr=False)
 class DeploymentsLoadFailed(Message):
     """Main-menu deployment status fetch failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
+@dataclass(eq=False, repr=False)
 class ProviderBillingLoaded(Message):
     """One provider's billing snapshot arrived; the panel redraws every row."""
 
-    def __init__(self, row: ProviderBilling) -> None:
-        super().__init__()
-        self.row = row
+    row: ProviderBilling
 
 
 class ProviderBillingFinished(Message):
     """Every provider's billing read has settled; another pass may start."""
 
 
+@dataclass(eq=False, repr=False)
 class HuggingFaceAuthLoaded(Message):
     """Main-menu Hugging Face auth check completed."""
 
-    def __init__(self, status: HuggingFaceAuthStatus) -> None:
-        super().__init__()
-        self.status = status
+    status: HuggingFaceAuthStatus
 
 
+@dataclass(eq=False, repr=False)
 class ArtificialAnalysisAuthLoaded(Message):
     """Main-menu Artificial Analysis auth check completed."""
 
-    def __init__(self, status: ArtificialAnalysisAuthStatus) -> None:
-        super().__init__()
-        self.status = status
+    status: ArtificialAnalysisAuthStatus
 
 
+@dataclass(eq=False, repr=False)
 class ModalAuthLoaded(Message):
     """Main-menu Modal auth check completed."""
 
-    def __init__(self, status: ModalAuthStatus) -> None:
-        super().__init__()
-        self.status = status
+    status: ModalAuthStatus
 
 
+@dataclass(eq=False, repr=False)
 class PrimeAuthLoaded(Message):
     """Main-menu Prime auth check completed."""
 
-    def __init__(self, status: PrimeAuthStatus) -> None:
-        super().__init__()
-        self.status = status
+    status: PrimeAuthStatus
 
 
+@dataclass(eq=False, repr=False)
 class QuickDeployCatalogLoaded(Message):
     """A refreshed Deploy catalog was loaded."""
 
-    def __init__(
-        self,
-        info: QuickDeployCatalogInfo,
-        profiles: tuple[QuickDeployProfile, ...],
-        *,
-        from_cache: bool = False,
-        refresh_complete: bool = True,
-    ) -> None:
-        super().__init__()
-        self.info = info
-        self.profiles = profiles
-        self.from_cache = from_cache
-        self.refresh_complete = refresh_complete
+    info: QuickDeployCatalogInfo
+    profiles: tuple[QuickDeployProfile, ...]
+    _: KW_ONLY
+    from_cache: bool = False
+    refresh_complete: bool = True
 
 
+@dataclass(eq=False, repr=False)
 class QuickDeployCatalogLoadFailed(Message):
     """The live Deploy catalog refresh failed."""
 
-    def __init__(self, error: str) -> None:
-        super().__init__()
-        self.error = error
+    error: str
 
 
 def _render_hf_auth_status(status: HuggingFaceAuthStatus | None = None) -> str:
@@ -381,34 +360,13 @@ def _with_spinner(line: str, spinner: str) -> str:
 
 
 def _state_bucket(state: str) -> str:
-    normalized = (state or "").strip().lower()
-    if normalized in {"active", "running", "deployed"}:
-        return "healthy"
-    if normalized in {"deploying", "starting", "initializing", "building", "ephemeral"}:
-        return "deploying"
-    if normalized in {"queued", "pending"}:
-        return "queued"
-    if normalized in {"failed", "error", "crashed"}:
-        return "error"
-    if normalized in {"stopped", "stopping"}:
-        return "stopped"
-    return "other"
+    bucket = deployment_state_bucket(state)
+    return {"running": "healthy", "starting": "deploying", "failed": "error"}.get(bucket, bucket)
 
 
 def _should_show_in_panel(state: str) -> bool:
     bucket = _state_bucket(state)
     return bucket in {"healthy", "deploying", "queued", "error"}
-
-
-def _runtime_bucket_from_modal_state(state: str) -> str:
-    bucket = _state_bucket(state)
-    if bucket == "healthy":
-        return "healthy"
-    if bucket in {"deploying", "queued"}:
-        return "in_progress"
-    if bucket == "error":
-        return "error"
-    return "in_progress"
 
 
 def _runtime_bucket(row: EndpointInfo) -> str:
@@ -867,10 +825,7 @@ class MainMenuScreen(CopyEnabledScreen):
         self._prime_auth_status: PrimeAuthStatus | None = None
         self._hf_auth_status: HuggingFaceAuthStatus | None = None
         self._aai_auth_status: ArtificialAnalysisAuthStatus | None = None
-        self._hf_auth_refresh_inflight = False
-        self._aai_auth_refresh_inflight = False
-        self._modal_auth_refresh_inflight = False
-        self._prime_auth_refresh_inflight = False
+        self._pending_auth_checks: set[str] = set()
         self._quick_deploy_catalog_refresh_inflight = False
         self._last_catalog: QuickDeployCatalogInfo | None = None
         self._status_refresh_inflight = False
@@ -1294,29 +1249,40 @@ class MainMenuScreen(CopyEnabledScreen):
         self._readiness = readiness
         self._render_connection_widgets()
 
-    def _refresh_modal_auth_status(self) -> None:
-        if self._modal_auth_refresh_inflight:
+    def _refresh_auth_status[T](
+        self,
+        service: str,
+        check: Callable[[], T],
+        message: Callable[[T], Message],
+        *,
+        on_error: Callable[[str], T] | None = None,
+        render_pending: bool = False,
+    ) -> None:
+        if service in self._pending_auth_checks:
             return
-        self._modal_auth_refresh_inflight = True
-        self._render_connection_widgets()
-        self.run_worker(
-            self._run_load_modal_auth_status,
-            name="main-menu-modal-auth-worker",
-            thread=True,
+        self._pending_auth_checks.add(service)
+        if render_pending:
+            self._render_connection_widgets()
+
+        def run() -> None:
+            try:
+                status = check()
+            except Exception as exc:
+                if on_error is None:
+                    raise
+                status = on_error(str(exc))
+            self.post_message(message(status))
+
+        self.run_worker(run, name=f"main-menu-{service}-auth-worker", thread=True)
+
+    def _refresh_modal_auth_status(self) -> None:
+        self._refresh_auth_status(
+            "modal", get_modal_auth_status, ModalAuthLoaded, render_pending=True,
+            on_error=lambda error: ModalAuthStatus(authenticated=False, error=error),
         )
 
-    def _run_load_modal_auth_status(self) -> None:
-        poster = getattr(self, "post_message", None)
-        if poster is None:
-            return
-        try:
-            status = get_modal_auth_status()
-        except Exception as exc:
-            status = ModalAuthStatus(authenticated=False, error=str(exc))
-        poster(ModalAuthLoaded(status=status))
-
     def on_modal_auth_loaded(self, message: ModalAuthLoaded) -> None:
-        self._modal_auth_refresh_inflight = False
+        self._pending_auth_checks.discard("modal")
         self._modal_auth_status = message.status
         self._render_connection_widgets()
         self._apply_auth_to_billing(
@@ -1324,20 +1290,10 @@ class MainMenuScreen(CopyEnabledScreen):
         )
 
     def _refresh_prime_auth_status(self) -> None:
-        if self._prime_auth_refresh_inflight:
-            return
-        self._prime_auth_refresh_inflight = True
-        self.run_worker(
-            self._run_load_prime_auth_status,
-            name="main-menu-prime-auth-worker",
-            thread=True,
-        )
-
-    def _run_load_prime_auth_status(self) -> None:
-        self.post_message(PrimeAuthLoaded(status=get_prime_auth_status()))
+        self._refresh_auth_status("prime", get_prime_auth_status, PrimeAuthLoaded)
 
     def on_prime_auth_loaded(self, message: PrimeAuthLoaded) -> None:
-        self._prime_auth_refresh_inflight = False
+        self._pending_auth_checks.discard("prime")
         self._prime_auth_status = message.status
         self._render_connection_widgets()
         self._apply_auth_to_billing(ComputeProvider.PRIME, message.status.authenticated)
@@ -1347,28 +1303,13 @@ class MainMenuScreen(CopyEnabledScreen):
             self._hf_auth_status = HuggingFaceAuthStatus(authenticated=True, username="demo")
             self._render_connection_widgets()
             return
-        if self._hf_auth_refresh_inflight:
-            return
-        self._hf_auth_refresh_inflight = True
-        self._render_connection_widgets()
-        self.run_worker(
-            self._run_load_hf_auth_status,
-            name="main-menu-hf-auth-worker",
-            thread=True,
+        self._refresh_auth_status(
+            "hf", get_huggingface_auth_status, HuggingFaceAuthLoaded, render_pending=True,
+            on_error=lambda error: HuggingFaceAuthStatus(authenticated=False, error=error),
         )
 
-    def _run_load_hf_auth_status(self) -> None:
-        poster = getattr(self, "post_message", None)
-        if poster is None:
-            return
-        try:
-            status = get_huggingface_auth_status()
-        except Exception as exc:
-            status = HuggingFaceAuthStatus(authenticated=False, error=str(exc))
-        poster(HuggingFaceAuthLoaded(status=status))
-
     def on_hugging_face_auth_loaded(self, message: HuggingFaceAuthLoaded) -> None:
-        self._hf_auth_refresh_inflight = False
+        self._pending_auth_checks.discard("hf")
         self._hf_auth_status = message.status
         self._render_connection_widgets()
 
@@ -1377,33 +1318,16 @@ class MainMenuScreen(CopyEnabledScreen):
             self._aai_auth_status = ArtificialAnalysisAuthStatus(authenticated=True, tier="demo")
             self._render_connection_widgets()
             return
-        if self._aai_auth_refresh_inflight:
-            return
-        self._aai_auth_refresh_inflight = True
-        self.run_worker(
-            self._run_load_aai_auth_status,
-            name="main-menu-aai-auth-worker",
-            thread=True,
+        self._refresh_auth_status(
+            "aai", get_artificial_analysis_auth_status, ArtificialAnalysisAuthLoaded,
+            on_error=lambda error: ArtificialAnalysisAuthStatus(authenticated=False, error=error),
         )
-
-    def _run_load_aai_auth_status(self) -> None:
-        poster = getattr(self, "post_message", None)
-        if poster is None:
-            return
-        try:
-            status = get_artificial_analysis_auth_status()
-        except Exception as exc:
-            status = ArtificialAnalysisAuthStatus(
-                authenticated=False,
-                error=str(exc),
-            )
-        poster(ArtificialAnalysisAuthLoaded(status=status))
 
     def on_artificial_analysis_auth_loaded(
         self,
         message: ArtificialAnalysisAuthLoaded,
     ) -> None:
-        self._aai_auth_refresh_inflight = False
+        self._pending_auth_checks.discard("aai")
         self._aai_auth_status = message.status
         self._render_connection_widgets()
 

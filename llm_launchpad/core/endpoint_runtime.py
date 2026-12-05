@@ -29,7 +29,6 @@ Billing rules:
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import threading
 import time
@@ -39,25 +38,15 @@ from ..protocol.enums import ComputeProvider
 from ..protocol.models import EndpointInfo
 from .coerce import optional_float
 from .config import SETTINGS_DIR
+from .deployment_states import TERMINAL_DEPLOYMENT_STATES
 from .diagnostics import log_exception
+from .json_store import load_json_entries, write_json_atomic
 from .serving_metrics import MAX_RATE_WINDOW_SECONDS, usage_key
 
 
 RUNTIME_PATH = SETTINGS_DIR / "endpoint_runtime.json"
 
-_TERMINAL_STATES = frozenset(
-    {
-        "stopped",
-        "stopping",
-        "terminated",
-        "archived",
-        "failed",
-        "error",
-        "crashed",
-        "destroyed",
-        "deleted",
-    }
-)
+_TERMINAL_STATES = TERMINAL_DEPLOYMENT_STATES | {"failed", "error", "crashed", "destroyed", "deleted"}
 
 
 def _normalized_state(state: str) -> str:
@@ -108,38 +97,16 @@ class EndpointRuntimeTracker:
         return RUNTIME_PATH if self._path is None else self._path
 
     def _load(self) -> dict[str, dict[str, Any]]:
-        if self._entries is not None:
-            return self._entries
-        entries: dict[str, dict[str, Any]] = {}
-        try:
-            payload = json.loads(self._runtime_path().read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            payload = None
-        except Exception:
-            log_exception(f"Could not read endpoint runtime from {self._runtime_path()}")
-            payload = None
-        stored = payload.get("entries") if isinstance(payload, dict) else None
-        if isinstance(stored, dict):
-            entries = {
-                str(key): value
-                for key, value in stored.items()
-                if str(key).strip() and isinstance(value, dict)
-            }
-        self._entries = entries
-        return entries
+        if self._entries is None:
+            self._entries = load_json_entries(self._runtime_path(), label="endpoint runtime")
+        return self._entries
 
     def _save(self, entries: dict[str, dict[str, Any]]) -> None:
         path = self._runtime_path()
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({"entries": entries}, indent=2), encoding="utf-8")
+            write_json_atomic(path, {"entries": entries}, indent=2)
         except Exception:
             log_exception(f"Could not write endpoint runtime to {path}")
-            return
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
 
     def observe_rows(
         self,
@@ -161,10 +128,11 @@ class EndpointRuntimeTracker:
             for row in rows:
                 key = runtime_key(row)
                 entry = dict(entries.get(key) or {})
-                if self._observe_one(row, entry, moment, explicit=explicit):
-                    changed = True
+                before = json.dumps(entry, sort_keys=True, default=str)
+                self._observe_one(row, entry, moment, explicit=explicit)
+                changed |= before != json.dumps(entry, sort_keys=True, default=str)
                 entries[key] = entry
-                self._attach(row, entry, moment)
+                self._attach(row, entry)
             if changed:
                 self._save(entries)
 
@@ -175,10 +143,9 @@ class EndpointRuntimeTracker:
         moment: float,
         *,
         explicit: bool,
-    ) -> bool:
-        before = json.dumps(entry, sort_keys=True, default=str)
+    ) -> None:
         state = _normalized_state(row.state)
-        terminal = not is_billable_provider_state(row.state)
+        terminal = state in _TERMINAL_STATES
         live_start = _live_process_start(row)
         rate = _row_rate(row)
         stored_rate = optional_float(entry.get("hourly_cost_usd"))
@@ -191,59 +158,28 @@ class EndpointRuntimeTracker:
                 if entry.get("cumulative_cost_usd") not in (None, 0, 0.0):
                     entry["cost_estimated"] = True
                 entry["hourly_cost_usd"] = rate
-            stored_rate = rate
-        elif stored_rate is not None:
+        else:
             rate = stored_rate
 
         if not entry.get("tracking_since_epoch"):
             entry["tracking_since_epoch"] = moment
 
-        last_obs = optional_float(entry.get("last_observation_epoch"))
-        last_billable = bool(entry.get("last_billable", False))
-
-        if terminal:
-            # The run ends, but the endpoint total survives. Keep the rate and
-            # tracking window so a later redeploy under the same name continues
-            # the endpoint story rather than starting a second ledger.
-            entry["run_started_at_epoch"] = None
-            entry["run_id"] = None
-            entry["last_billable"] = False
-            entry["last_observation_epoch"] = moment
-            after = json.dumps(entry, sort_keys=True, default=str)
-            return before != after
-
         scale_to_zero = row.provider == ComputeProvider.MODAL
+        billable = not (terminal or (scale_to_zero and (not explicit or live_start is None)))
+        last_obs = optional_float(entry.get("last_observation_epoch"))
+        was_billable = bool(entry.get("last_billable", False))
+        entry.update(last_billable=billable, last_observation_epoch=moment)
+        if terminal:
+            entry.update(run_started_at_epoch=None, run_id=None)
+        if not billable:
+            return
 
-        if scale_to_zero:
-            # Passive passes must not wake or bill: without a live gauge this
-            # observation contributes no runtime and no cost.
-            if live_start is None:
-                entry["last_billable"] = False
-                entry["last_observation_epoch"] = moment
-                after = json.dumps(entry, sort_keys=True, default=str)
-                return before != after
-            # A live gauge exists only on an explicit pass (or a Prime/Vast
-            # row mislabelled Modal). Passive Modal totals never carry one.
-            if not explicit:
-                # Defensive: a passive pass must never accrue Modal cost even if
-                # a stale live gauge is attached to the row.
-                entry["last_billable"] = False
-                entry["last_observation_epoch"] = moment
-                after = json.dumps(entry, sort_keys=True, default=str)
-                return before != after
-
-        # Establish or roll the current run.
-        stored_run_id = entry.get("run_id")
-        run_started = optional_float(entry.get("run_started_at_epoch"))
+        # A process restart resets the run clock, not the endpoint ledger.
         if live_start is not None:
             run_id = f"process:{live_start:.0f}"
-            if stored_run_id != run_id:
-                # New container/process: the clock restarts, the endpoint
-                # total does not.
-                entry["run_id"] = run_id
-                entry["run_started_at_epoch"] = live_start
-                run_started = live_start
-        elif run_started is None:
+            if entry.get("run_id") != run_id:
+                entry.update(run_id=run_id, run_started_at_epoch=live_start)
+        elif optional_float(entry.get("run_started_at_epoch")) is None:
             # Provisioned rentals bill scheduled uptime even without a metrics
             # gauge, so prefer the provider-reported start time when present
             # and fall back to the first billable observation. Modal never
@@ -256,52 +192,23 @@ class EndpointRuntimeTracker:
             )
             entry["run_id"] = f"observed:{int(effective_start)}"
             entry["run_started_at_epoch"] = effective_start
-            run_started = effective_start
 
-        # Accrue cost across the interval since the last observation.
-        billable_now = True
-        if rate is not None and last_obs is not None and last_billable:
+        if last_obs is not None and was_billable:
             delta = max(0.0, moment - last_obs)
-            if delta > 0:
-                if scale_to_zero:
-                    # The container may have slept between probes: only bridge
-                    # short gaps, and mark the total estimated whenever a gap
-                    # was skipped or capped.
-                    if delta > MAX_RATE_WINDOW_SECONDS:
-                        entry["cost_estimated"] = True
-                        entry["coverage_gap_seconds"] = (
-                            optional_float(entry.get("coverage_gap_seconds")) or 0.0
-                        ) + delta
-                    else:
-                        self._accrue(entry, rate, delta)
-                else:
-                    self._accrue(entry, rate, delta)
-                    if delta > MAX_RATE_WINDOW_SECONDS:
-                        # The rental billed while nobody watched; the amount
-                        # is right at the current rate, but the continuity is
-                        # inferred rather than observed.
-                        entry["cost_estimated"] = True
-                        entry["coverage_gap_seconds"] = (
-                            optional_float(entry.get("coverage_gap_seconds")) or 0.0
-                        ) + delta
-        elif last_obs is not None and rate is None and last_billable:
-            # Billable time with no known rate: the total stays unknown but
-            # the gap is recorded so a later rate does not backfill fiction.
-            entry["coverage_gap_seconds"] = (
-                optional_float(entry.get("coverage_gap_seconds")) or 0.0
-            ) + max(0.0, moment - last_obs)
-            entry["cost_estimated"] = True
+            long_gap = delta > MAX_RATE_WINDOW_SECONDS
+            if rate is not None and delta > 0 and not (scale_to_zero and long_gap):
+                self._accrue(entry, rate, delta)
+            if rate is None or long_gap:
+                # Dedicated rentals still bill across long gaps; Modal may sleep.
+                gap = optional_float(entry.get("coverage_gap_seconds")) or 0.0
+                entry.update(coverage_gap_seconds=gap + delta, cost_estimated=True)
 
         # First billable observation opens the ledger without backfilling.
         if entry.get("cumulative_cost_usd") is None and rate is not None:
             entry["cumulative_cost_usd"] = 0.0
 
-        entry["last_billable"] = billable_now
-        entry["last_observation_epoch"] = moment
         if state:
             entry["last_state"] = state
-        after = json.dumps(entry, sort_keys=True, default=str)
-        return before != after
 
     @staticmethod
     def _accrue(entry: dict[str, Any], rate: float, delta_seconds: float) -> None:
@@ -310,28 +217,22 @@ class EndpointRuntimeTracker:
         entry["cumulative_cost_usd"] = current + rate * delta_seconds / 3600.0
         entry["billed_seconds"] = billed + delta_seconds
 
-    def _attach(self, row: EndpointInfo, entry: dict[str, Any], moment: float) -> None:
-        _ = moment
-        run_started = optional_float(entry.get("run_started_at_epoch"))
+    @staticmethod
+    def _attach(row: EndpointInfo, entry: dict[str, Any]) -> None:
         # A live process gauge is fresher than a stored observation: prefer it
         # so an explicit fetch moves the clock without waiting for the next
         # passive pass to re-attach.
         live_start = _live_process_start(row)
         if live_start is not None:
             row.run_started_at_epoch = live_start
-        elif run_started is not None and row.run_started_at_epoch is None:
-            row.run_started_at_epoch = run_started
-        elif run_started is None and row.run_started_at_epoch is None:
-            row.run_started_at_epoch = None
+        elif row.run_started_at_epoch is None:
+            row.run_started_at_epoch = optional_float(entry.get("run_started_at_epoch"))
 
-        stored_rate = optional_float(entry.get("hourly_cost_usd"))
-        if row.hourly_cost_usd is None and stored_rate is not None:
-            row.hourly_cost_usd = stored_rate
-        cumulative = optional_float(entry.get("cumulative_cost_usd"))
-        row.cumulative_cost_usd = cumulative
+        if row.hourly_cost_usd is None:
+            row.hourly_cost_usd = optional_float(entry.get("hourly_cost_usd"))
+        row.cumulative_cost_usd = optional_float(entry.get("cumulative_cost_usd"))
         row.cost_estimated = bool(entry.get("cost_estimated", False))
-        tracked_since = optional_float(entry.get("tracking_since_epoch"))
-        row.cost_tracked_since_epoch = tracked_since
+        row.cost_tracked_since_epoch = optional_float(entry.get("tracking_since_epoch"))
 
 
 _DEFAULT_RUNTIME_TRACKER = EndpointRuntimeTracker()

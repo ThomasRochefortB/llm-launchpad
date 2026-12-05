@@ -10,11 +10,12 @@ which operation failed. Yielding from one helper makes the pairing structural.
 
 from __future__ import annotations
 
-from collections.abc import Generator
+from collections.abc import Generator, Iterable
+from dataclasses import replace
 from typing import Any
 
 from ..protocol.enums import OperationType
-from ..protocol.events import BaseEvent, ErrorEvent, OperationCompleteEvent
+from ..protocol.events import BaseEvent, ErrorEvent, LogEvent, OperationCompleteEvent, StateChangeEvent
 
 
 def fail_operation(
@@ -45,3 +46,12 @@ def fail_operation(
         detail=message if detail is None else detail,
         data=data,
     )
+
+
+def tag_operation(events: Iterable[BaseEvent], operation: OperationType) -> Generator[BaseEvent, None, None]:
+    """Attach the owning workflow to events from a generic subprocess stream."""
+    for event in events:
+        if isinstance(event, (LogEvent, ErrorEvent, OperationCompleteEvent, StateChangeEvent)):
+            yield replace(event, operation=operation)
+        else:
+            yield event

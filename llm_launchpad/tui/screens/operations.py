@@ -8,7 +8,7 @@ from rich.markup import escape
 from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import VerticalScroll
 from textual.content import Content
 from textual.message import Message
 from textual.timer import Timer
@@ -17,6 +17,7 @@ from textual.widgets.option_list import Option
 
 from ..format import clip
 from ..widgets.fitted_footer import FittedFooter
+from .confirmation import ConfirmationScreen
 from .copy_enabled import CopyEnabledScreen
 from ..compat import highlighted_option
 
@@ -345,87 +346,72 @@ class OperationsScreen(CopyEnabledScreen):
         self.app.pop_screen()
 
 
-class CancelDeploymentScreen(CopyEnabledScreen):
+class _DeploymentCancellationScreen(ConfirmationScreen):
+    BINDINGS = [Binding("escape", "go_back", "Keep running", show=True)]
+    ACTIONS_ID = "cancel-deploy-actions"
+    ACTION_IDS = ("keep-running", "cancel-deployment")
+    CANCEL_LABEL = "Keep running"
+    CONFIRM_LABEL = "Cancel and stop resource"
+
+    def action_go_back(self) -> None:
+        self.action_cancel()
+
+
+class CancelDeploymentScreen(_DeploymentCancellationScreen):
     """Confirm resource cleanup, including destructive rental termination."""
 
-    BINDINGS = [Binding("escape", "go_back", "Keep running", show=True)]
+    DIALOG_ID = "cancel-deploy-dialog"
 
     def __init__(self, job_id: str) -> None:
         super().__init__()
         self.job_id = job_id
 
-    def compose(self) -> ComposeResult:
+    def _compose_prompt(self) -> ComposeResult:
         job = self.app.deployment_jobs[self.job_id]
-        with VerticalScroll(classes="screen-scroll dialog-scroll"):
-            with Vertical(id="cancel-deploy-dialog", classes="dialog-panel"):
-                yield Static("Cancel deployment?", classes="dialog-title")
-                yield Static(f"[bold]{escape(job.config.app_name or '')}[/bold]")
-                yield Static(
-                    "This stops the provider resource after the current provider call returns. "
-                    "[$warning]For rentals, termination can permanently delete the rental disk "
-                    "and cached models.[/$warning]"
-                )
-                with Horizontal(id="cancel-deploy-actions", classes="dialog-actions"):
-                    yield Button("Keep running", id="keep-running")
-                    yield Button("Cancel and stop resource", id="cancel-deployment", variant="error")
-        yield FittedFooter()
+        yield Static("Cancel deployment?", classes="dialog-title")
+        yield Static(f"[bold]{escape(job.config.app_name or '')}[/bold]")
+        yield Static(
+            "This stops the provider resource after the current provider call returns. "
+            "[$warning]For rentals, termination can permanently delete the rental disk "
+            "and cached models.[/$warning]"
+        )
 
-    def on_mount(self) -> None:
-        self.query_one("#keep-running", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "cancel-deployment":
-            self.app.cancel_deployment(self.job_id)
-        self.app.pop_screen()
-
-    def action_go_back(self) -> None:
+    def action_confirm(self) -> None:
+        self.app.cancel_deployment(self.job_id)
         self.app.pop_screen()
 
 
-class PersistentCancelDeploymentScreen(CopyEnabledScreen):
+class PersistentCancelDeploymentScreen(_DeploymentCancellationScreen):
     """Cancel a durable job, including ones from previous sessions."""
 
-    BINDINGS = [Binding("escape", "go_back", "Keep running", show=True)]
+    DIALOG_ID = "cancel-persistent-dialog"
 
     def __init__(self, persistent_id: str) -> None:
         super().__init__()
         self.persistent_id = persistent_id
 
-    def compose(self) -> ComposeResult:
-        with VerticalScroll(classes="screen-scroll dialog-scroll"):
-            with Vertical(id="cancel-persistent-dialog", classes="dialog-panel"):
-                yield Static("Cancel background deployment?", classes="dialog-title")
-                yield Static(f"[bold]{escape(self.persistent_id)}[/bold]")
-                yield Static(
-                    "This requests cancellation in the background worker. The worker stops "
-                    "the provider resource after the current provider call returns. "
-                    "Closing the TUI does not cancel it."
-                )
-                with Horizontal(id="cancel-deploy-actions", classes="dialog-actions"):
-                    yield Button("Keep running", id="keep-running")
-                    yield Button("Cancel and stop resource", id="cancel-deployment", variant="error")
-        yield FittedFooter()
+    def _compose_prompt(self) -> ComposeResult:
+        yield Static("Cancel background deployment?", classes="dialog-title")
+        yield Static(f"[bold]{escape(self.persistent_id)}[/bold]")
+        yield Static(
+            "This requests cancellation in the background worker. The worker stops "
+            "the provider resource after the current provider call returns. "
+            "Closing the TUI does not cancel it."
+        )
 
-    def on_mount(self) -> None:
-        self.query_one("#keep-running", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "cancel-deployment":
-            cancelled = False
-            canceller = getattr(self.app._get_job_store(), "request_cancel", None)
-            if callable(canceller):
-                try:
-                    cancelled = bool(canceller(self.persistent_id))
-                except Exception:
-                    cancelled = False
-            if cancelled:
-                self.app.notify(
-                    "Cancellation requested; the worker cleans up after its current call.",
-                    timeout=6,
-                )
-            else:
-                self.app.notify("Job is no longer active; nothing to cancel.", timeout=4)
-        self.app.pop_screen()
-
-    def action_go_back(self) -> None:
+    def action_confirm(self) -> None:
+        cancelled = False
+        canceller = getattr(self.app._get_job_store(), "request_cancel", None)
+        if callable(canceller):
+            try:
+                cancelled = bool(canceller(self.persistent_id))
+            except Exception:
+                cancelled = False
+        if cancelled:
+            self.app.notify(
+                "Cancellation requested; the worker cleans up after its current call.",
+                timeout=6,
+            )
+        else:
+            self.app.notify("Job is no longer active; nothing to cancel.", timeout=4)
         self.app.pop_screen()

@@ -18,10 +18,11 @@ from ..protocol.models import DeploymentConfig
 from .llamacpp_planner import gib_to_bytes
 from .runtime_support import load_llamacpp_support_manifest
 from .serving_runtime import (
-    GGUF_FILE_PLACEHOLDER,
     engram_setup,
     gguf_exec_command,
+    llamacpp_fit_marker,
     projector_setup,
+    stage_llamacpp_model,
     vllm_serve_args,
 )
 
@@ -309,8 +310,6 @@ def vast_runtime_image(config: DeploymentConfig) -> str:
 
 def vast_runtime_script(config: DeploymentConfig) -> str:
     """Build a private startup script; callers transfer it only over SSH stdin."""
-    from .serving_runtime import gguf_stage_command, llamacpp_fit_marker, stage_pinned_gguf
-
     vast_runtime_image(config)
     if not config.endpoint_api_key:
         raise ValueError("Vast endpoints require an API key.")
@@ -320,30 +319,10 @@ def vast_runtime_script(config: DeploymentConfig) -> str:
     quant = (config.quant or "").strip()
     if not repo or not quant:
         raise ValueError("Vast llama.cpp rentals require a GGUF repository and quant.")
-    excluded_shards = (
-        [config.engram_table.replaced_shard]
-        if config.engram_table is not None and config.engram_table.replaced_shard
-        else None
+    stage_dir = f"{VAST_RUNTIME_DIR}/gguf"
+    setup, model_args, weights_args_path = stage_llamacpp_model(
+        config, repo=repo, quant=quant, pinned_root=stage_dir, staging_dir=stage_dir,
     )
-    artifact = config.gguf_artifact
-    if artifact is not None:
-        stage_setup, model_path = stage_pinned_gguf(
-            repo, artifact, root=f"{VAST_RUNTIME_DIR}/gguf",
-            excluded_shard=excluded_shards[0] if excluded_shards else None,
-        )
-        model_args = ["--model", model_path]
-        weights_args_path = None
-    else:
-        stage_setup, (_, weights_args_path) = gguf_stage_command(
-            repo_id=repo,
-            revision=None,
-            quant=quant,
-            # llama.cpp resolves LLAMA_CACHE first; keep the Hub cache inside the staged dir.
-            dest_dir=f"{VAST_RUNTIME_DIR}/gguf",
-            cache_dir=f"{VAST_RUNTIME_DIR}/gguf/hf-hub",
-            exclude_files=excluded_shards,
-        )
-        model_args = ["--hf-repo", f"{repo}:{quant}", "--hf-file", GGUF_FILE_PLACEHOLDER]
     arguments = [
         "/app/llama-server", *model_args,
         *shlex.split(config.server_args or ""),
@@ -354,7 +333,6 @@ def vast_runtime_script(config: DeploymentConfig) -> str:
         "--alias", config.served_model_name or "model",
     ]
     # The same pinned image Prime uses, so the projector stages identically.
-    setup = stage_setup
     if config.engram_table is not None:
         engram_setup_text, engram_path = engram_setup(config, root=VAST_RUNTIME_DIR)
         setup += engram_setup_text
@@ -372,7 +350,7 @@ def vast_runtime_script(config: DeploymentConfig) -> str:
         "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
         # Staging uses HF_HUB_CACHE explicitly, but the server resolves
         # LLAMA_CACHE first for its own listing; point both at the staged dir.
-        "LLAMA_CACHE": f"{VAST_RUNTIME_DIR}/gguf/hf-hub",
+        "LLAMA_CACHE": f"{stage_dir}/hf-hub",
         # SSH sessions do not preserve the image's library search environment.
         "LD_LIBRARY_PATH": "/app:/usr/local/nvidia/lib:/usr/local/nvidia/lib64",
     }
@@ -392,10 +370,7 @@ def vast_runtime_script(config: DeploymentConfig) -> str:
         lines.append(setup)
     if marker := llamacpp_fit_marker(config):
         lines.append(marker)
-    lines.append(
-        gguf_exec_command(arguments, weights_args_path=weights_args_path)
-        if weights_args_path is not None else "exec " + shlex.join(arguments)
-    )
+    lines.append(gguf_exec_command(arguments, weights_args_path=weights_args_path))
     return "\n".join(lines) + "\n"
 
 
@@ -416,13 +391,7 @@ def _vllm_script(config: DeploymentConfig) -> str:
     }
     # vLLM downloads through huggingface_hub: same accelerated-transfer policy
     # as Modal, with explicit user overrides still winning.
-    env.update(
-        {
-            key: value
-            for key, value in hf_download_env().items()
-            if key.startswith(("HF_HUB_", "HF_XET_"))
-        }
-    )
+    env.update(hf_download_env())
     token = get_token()
     if token:
         env["HF_TOKEN"] = token

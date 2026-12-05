@@ -297,6 +297,34 @@ def _resolve_manage_target(
     return fallback
 
 
+def _resolve_probe_url(
+    target: EndpointInfo,
+    provider: ComputeProvider,
+    username: str,
+    server_url: str | None,
+    function_slug: str | None,
+) -> str:
+    """Resolve the endpoint URL in the same order for status and warmup."""
+    url = server_url or os.environ.get("SERVER_URL")
+    if url:
+        return url
+    if provider == ComputeProvider.MODAL:
+        slug = function_slug or os.environ.get("MODAL_FUNCTION_SLUG")
+        if slug or not target.web_url:
+            url = ModalBackend.default_server_url(username, app_name=target.name, function_slug=slug)
+    url = url or target.web_url
+    if not url:
+        typer.echo("Error: could not resolve the endpoint URL for this deployment.", err=True)
+        raise typer.Exit(code=1)
+    return url
+
+
+def _probe_provider_options(provider: ComputeProvider, target: EndpointInfo) -> dict[str, Any]:
+    if provider == ComputeProvider.MODAL and not target.endpoint_api_key:
+        return {}
+    return {"provider": provider, "api_key": target.endpoint_api_key, "pod_id": target.app_id}
+
+
 def _print_banner() -> None:
     if Console is None:
         typer.echo("llm-launchpad")
@@ -990,6 +1018,56 @@ def _build_cli_deployment_config(
     return config, resolved_instance, resolved_app_name
 
 
+_ComputeProviderOption = Annotated[ComputeProvider, typer.Option(help="Compute provider: modal, prime, or vast")]
+_BackendOption = Annotated[BackendType, typer.Option(help="Backend: llamacpp or vllm")]
+_TargetInstanceOption = Annotated[str | None, typer.Option(help="Target instance name")]
+_TargetAppOption = Annotated[str | None, typer.Option(help="Target deployment name")]
+_ProbeUrlOption = Annotated[str | None, typer.Option(help="Deployed web URL")]
+_ProbeModelOption = Annotated[str | None, typer.Option(help="Served model name for llama.cpp probes")]
+_ProbeFunctionSlugOption = Annotated[str | None, typer.Option(help="Modal function slug suffix used in endpoint URL")]
+
+_MtpOption = Annotated[bool, typer.Option(
+    "--mtp/--no-mtp",
+    help=(
+        "Use native MTP speculative decoding when the GGUF carries NextN "
+        "heads and the pinned llama.cpp runtime supports the architecture"
+    ),
+)]
+_PrimeDiskOption = Annotated[bool, typer.Option(
+    "--prime-disk/--no-prime-disk",
+    help="Auto-attach a persistent Prime disk so model weights survive redeploys",
+)]
+_MaxNumSeqsOption = Annotated[int | None, typer.Option(
+    "--max-num-seqs",
+    help=(
+        "vLLM concurrent sequences; omitted, every provider serves the "
+        "same portable default instead of its image's"
+    ),
+)]
+_MaxModelLenOption = Annotated[int | None, typer.Option(
+    "--max-model-len",
+    help=(
+        "vLLM served context length; omitted, vLLM serves the model's own "
+        "maximum and refuses to start when that KV cache does not fit"
+    ),
+)]
+_TrustRemoteCodeOption = Annotated[bool | None, typer.Option(
+    help="vLLM TRUST_REMOTE_CODE (allow model custom code from Hugging Face)",
+)]
+_ReasoningParserOption = Annotated[str | None, typer.Option(
+    help="vLLM reasoning parser (e.g. qwen3, deepseek_r1, granite)",
+)]
+_ToolCallParserOption = Annotated[str | None, typer.Option(
+    help="vLLM tool call parser (e.g. hermes, qwen3_xml, llama3_json)",
+)]
+_ChatTemplateOption = Annotated[str | None, typer.Option(
+    help=(
+        "vLLM default chat template kwargs JSON "
+        "(e.g. '{\"enable_thinking\": false}' or '{\"thinking\": true}')"
+    ),
+)]
+
+
 @app.command()
 def deploy(
     vast_offer_id: str | None = typer.Option(None, help="Exact Vast offer to rent."),
@@ -1005,14 +1083,8 @@ def deploy(
     projector_file: str | None = typer.Option(None, help="Exact llama.cpp projector filename"),
     image_limit: int = typer.Option(1, min=1, help="vLLM images per prompt"),
     mm_processor_kwargs: str | None = typer.Option(None, help="vLLM image processor kwargs JSON"),
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
     do_warmup: bool = typer.Option(False, help="Verify readiness after deploy"),
     preset: str | None = typer.Option(None, help="llama.cpp preset name (Modal only)"),
     repo_id: str | None = typer.Option(None, help="llama.cpp Hugging Face GGUF repo ID"),
@@ -1023,14 +1095,7 @@ def deploy(
     dspark: bool = typer.Option(False, "--dspark", help="Attach a DSpark draft to a Modal llama.cpp deployment"),
     dspark_repo: str | None = typer.Option(None, help="Hugging Face DSpark draft repository override"),
     dspark_file: str | None = typer.Option(None, help="Exact DSpark draft GGUF filename"),
-    mtp: bool = typer.Option(
-        True,
-        "--mtp/--no-mtp",
-        help=(
-            "Use native MTP speculative decoding when the GGUF carries NextN "
-            "heads and the pinned llama.cpp runtime supports the architecture"
-        ),
-    ),
+    mtp: _MtpOption = True,
     model_name: str | None = typer.Option(None, help="vLLM MODEL_NAME"),
     model_revision: str | None = typer.Option(None, help="vLLM MODEL_REVISION"),
     served_model_name: str | None = typer.Option(None, help="vLLM SERVED_MODEL_NAME"),
@@ -1043,52 +1108,19 @@ def deploy(
     ),
     prime_region: str | None = typer.Option(None, help="Prime region or country filter"),
     prime_disk_id: str | None = typer.Option(None, help="Existing Prime disk ID to attach"),
-    prime_disk: bool = typer.Option(
-        True,
-        "--prime-disk/--no-prime-disk",
-        help="Auto-attach a persistent Prime disk so model weights survive redeploys",
-    ),
+    prime_disk: _PrimeDiskOption = True,
     keep_failed_pod: bool = typer.Option(
         False, help="Keep a failed Prime pod instead of terminating it"
     ),
     allow_insecure_http: bool = typer.Option(
         False, help="Bypass Prime Tunnel and use a direct HTTP endpoint"
     ),
-    max_num_seqs: int | None = typer.Option(
-        None,
-        "--max-num-seqs",
-        help=(
-            "vLLM concurrent sequences; omitted, every provider serves the "
-            "same portable default instead of its image's"
-        ),
-    ),
-    max_model_len: int | None = typer.Option(
-        None,
-        "--max-model-len",
-        help=(
-            "vLLM served context length; omitted, vLLM serves the model's own "
-            "maximum and refuses to start when that KV cache does not fit"
-        ),
-    ),
-    trust_remote_code: bool | None = typer.Option(
-        None,
-        help="vLLM TRUST_REMOTE_CODE (allow model custom code from Hugging Face)",
-    ),
-    reasoning_parser: str | None = typer.Option(
-        None,
-        help="vLLM reasoning parser (e.g. qwen3, deepseek_r1, granite)",
-    ),
-    tool_call_parser: str | None = typer.Option(
-        None,
-        help="vLLM tool call parser (e.g. hermes, qwen3_xml, llama3_json)",
-    ),
-    default_chat_template_kwargs: str | None = typer.Option(
-        None,
-        help=(
-            "vLLM default chat template kwargs JSON "
-            "(e.g. '{\"enable_thinking\": false}' or '{\"thinking\": true}')"
-        ),
-    ),
+    max_num_seqs: _MaxNumSeqsOption = None,
+    max_model_len: _MaxModelLenOption = None,
+    trust_remote_code: _TrustRemoteCodeOption = None,
+    reasoning_parser: _ReasoningParserOption = None,
+    tool_call_parser: _ToolCallParserOption = None,
+    default_chat_template_kwargs: _ChatTemplateOption = None,
     instance_name: str | None = typer.Option(
         None, help="Instance name (auto-generated from model when omitted)"
     ),
@@ -1186,20 +1218,12 @@ def deploy(
 
 @app.command()
 def warmup(
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
     image_test: bool = typer.Option(False, help="Explicitly verify an image request"),
-    server_url: str | None = typer.Option(None, help="Deployed web URL"),
-    served_model_name: str | None = typer.Option(None, help="Served model name for llama.cpp probes"),
-    function_slug: str | None = typer.Option(
-        None, help="Modal function slug suffix used in endpoint URL"
-    ),
+    server_url: _ProbeUrlOption = None,
+    served_model_name: _ProbeModelOption = None,
+    function_slug: _ProbeFunctionSlugOption = None,
     timeout: int = typer.Option(1800, help="Seconds to wait"),
     tail_logs: bool = typer.Option(True, help="Tail logs during warmup"),
     debug_logs: bool = typer.Option(
@@ -1207,8 +1231,8 @@ def warmup(
         "--debug-logs/--summary-logs",
         help="Show raw backend logs instead of the concise progress view",
     ),
-    instance_name: str | None = typer.Option(None, help="Target instance name"),
-    app_name: str | None = typer.Option(None, help="Target deployment name"),
+    instance_name: _TargetInstanceOption = None,
+    app_name: _TargetAppOption = None,
 ) -> None:
     """Cold start the container by probing the server."""
     compute_provider = ComputeProvider(provider)
@@ -1216,28 +1240,8 @@ def warmup(
     _print_banner()
     bt = BackendType(backend)
     target = _resolve_manage_target(bt, compute_provider, app_name, instance_name)
-    url = server_url or os.environ.get("SERVER_URL")
-    if (
-        not url
-        and compute_provider == ComputeProvider.MODAL
-        and (function_slug or os.environ.get("MODAL_FUNCTION_SLUG"))
-    ):
-        url = ModalBackend.default_server_url(
-            username,
-            app_name=target.name,
-            function_slug=function_slug or os.environ.get("MODAL_FUNCTION_SLUG"),
-        )
-    url = url or target.web_url
-    if not url and compute_provider == ComputeProvider.MODAL:
-        url = ModalBackend.default_server_url(
-            username,
-            app_name=target.name,
-            function_slug=function_slug or os.environ.get("MODAL_FUNCTION_SLUG"),
-        )
-    if not url:
-        typer.echo("Error: could not resolve the endpoint URL for this deployment.", err=True)
-        raise typer.Exit(code=1)
-    vision_kwargs: dict[str, Any] = {}
+    url = _resolve_probe_url(target, compute_provider, username, server_url, function_slug)
+    probe_options = _probe_provider_options(compute_provider, target)
     if image_test:
         # Probing an endpoint whose image support was never resolved would
         # record a verification against an identity that does not exist, so
@@ -1250,30 +1254,12 @@ def warmup(
                 err=True,
             )
             raise typer.Exit(code=2)
-        vision_kwargs["vision"] = state
-    warmup_events = (
-        orch.warmup(
-            bt,
-            url,
-            timeout,
-            tail_logs,
-            app_name=target.name,
-            served_model_name=served_model_name or target.served_model_name,
-            **vision_kwargs,
-        )
-        if compute_provider == ComputeProvider.MODAL and not target.endpoint_api_key
-        else orch.warmup(
-            bt,
-            url,
-            timeout,
-            tail_logs,
-            app_name=target.name,
-            served_model_name=served_model_name or target.served_model_name,
-            **vision_kwargs,
-            provider=compute_provider,
-            api_key=target.endpoint_api_key,
-            pod_id=target.app_id,
-        )
+        probe_options["vision"] = state
+    warmup_events = orch.warmup(
+        bt, url, timeout, tail_logs,
+        app_name=target.name,
+        served_model_name=served_model_name or target.served_model_name,
+        **probe_options,
     )
     summarizer = None if debug_logs else DeployLogSummarizer(bt)
     for event in warmup_events:
@@ -1298,10 +1284,7 @@ def warmup(
 
 @app.command("list")
 def list_apps(
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
 ) -> None:
     """List launchpad deployments for a compute provider."""
     compute_provider = ComputeProvider(provider)
@@ -1334,22 +1317,14 @@ def list_apps(
 
 @app.command()
 def status(
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
-    server_url: str | None = typer.Option(None, help="Deployed web URL"),
-    served_model_name: str | None = typer.Option(None, help="Served model name for llama.cpp probes"),
-    function_slug: str | None = typer.Option(
-        None, help="Modal function slug suffix used in endpoint URL"
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
+    server_url: _ProbeUrlOption = None,
+    served_model_name: _ProbeModelOption = None,
+    function_slug: _ProbeFunctionSlugOption = None,
     timeout: int = typer.Option(60, help="Timeout seconds"),
-    instance_name: str | None = typer.Option(None, help="Target instance name"),
-    app_name: str | None = typer.Option(None, help="Target deployment name"),
+    instance_name: _TargetInstanceOption = None,
+    app_name: _TargetAppOption = None,
 ) -> None:
     """Check endpoint readiness."""
     compute_provider = ComputeProvider(provider)
@@ -1357,40 +1332,11 @@ def status(
     _print_banner()
     bt = BackendType(backend)
     target = _resolve_manage_target(bt, compute_provider, app_name, instance_name)
-    url = server_url or os.environ.get("SERVER_URL")
-    if (
-        not url
-        and compute_provider == ComputeProvider.MODAL
-        and (function_slug or os.environ.get("MODAL_FUNCTION_SLUG"))
-    ):
-        url = ModalBackend.default_server_url(
-            username,
-            app_name=target.name,
-            function_slug=function_slug or os.environ.get("MODAL_FUNCTION_SLUG"),
-        )
-    url = url or target.web_url
-    if not url and compute_provider == ComputeProvider.MODAL:
-        url = ModalBackend.default_server_url(
-            username,
-            app_name=target.name,
-            function_slug=function_slug or os.environ.get("MODAL_FUNCTION_SLUG"),
-        )
-    if not url:
-        typer.echo("Error: could not resolve the endpoint URL for this deployment.", err=True)
-        raise typer.Exit(code=1)
-    effective_served_model = served_model_name or target.served_model_name
-    status_events = (
-        orch.check_status(bt, url, timeout, served_model_name=effective_served_model)
-        if compute_provider == ComputeProvider.MODAL and not target.endpoint_api_key
-        else orch.check_status(
-            bt,
-            url,
-            timeout,
-            served_model_name=effective_served_model,
-            provider=compute_provider,
-            api_key=target.endpoint_api_key,
-            pod_id=target.app_id,
-        )
+    url = _resolve_probe_url(target, compute_provider, username, server_url, function_slug)
+    status_events = orch.check_status(
+        bt, url, timeout,
+        served_model_name=served_model_name or target.served_model_name,
+        **_probe_provider_options(compute_provider, target),
     )
     for event in status_events:
         _print_event(event)
@@ -1400,21 +1346,15 @@ def status(
 
 @app.command()
 def benchmark(
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
-    server_url: str | None = typer.Option(None, help="Deployed web URL"),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
+    server_url: _ProbeUrlOption = None,
     model: str | None = typer.Option(None, "--model", help="Served model name to benchmark"),
     function_slug: str | None = typer.Option(
         None, help="Modal function slug suffix used in endpoint URL fallback"
     ),
-    instance_name: str | None = typer.Option(None, help="Target instance name"),
-    app_name: str | None = typer.Option(None, help="Target deployment name"),
+    instance_name: _TargetInstanceOption = None,
+    app_name: _TargetAppOption = None,
     concurrency: str = typer.Option(
         "1,2,4,8,16",
         help="Comma or space separated concurrency sweep values",
@@ -1448,17 +1388,11 @@ def benchmark(
 
 @app.command()
 def logs(
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
     follow: bool = typer.Option(True, help="Follow log stream"),
-    instance_name: str | None = typer.Option(None, help="Target instance name"),
-    app_name: str | None = typer.Option(None, help="Target deployment name"),
+    instance_name: _TargetInstanceOption = None,
+    app_name: _TargetAppOption = None,
 ) -> None:
     """Show logs for a deployed backend."""
     compute_provider = ComputeProvider(provider)
@@ -1484,17 +1418,11 @@ def logs(
 
 @app.command()
 def stop(
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
     yes: bool = typer.Option(False, "--yes", help="Skip confirmation"),
-    instance_name: str | None = typer.Option(None, help="Target instance name"),
-    app_name: str | None = typer.Option(None, help="Target deployment name"),
+    instance_name: _TargetInstanceOption = None,
+    app_name: _TargetAppOption = None,
 ) -> None:
     """Stop a deployed backend app. Storage consequences differ by provider."""
     from ..core.storage_resources import format_stop_preview
@@ -1662,26 +1590,13 @@ def switch(
     projector_file: str | None = typer.Option(None, help="Exact llama.cpp projector filename"),
     image_limit: int = typer.Option(1, min=1, help="vLLM images per prompt"),
     mm_processor_kwargs: str | None = typer.Option(None, help="vLLM image processor kwargs JSON"),
-    provider: ComputeProvider = typer.Option(
-        ComputeProvider.MODAL,
-        help="Compute provider: modal, prime, or vast",
-    ),
-    backend: BackendType = typer.Option(
-        BackendType.LLAMACPP,
-        help="Backend: llamacpp or vllm",
-    ),
+    provider: _ComputeProviderOption = ComputeProvider.MODAL,
+    backend: _BackendOption = BackendType.LLAMACPP,
     preset: str | None = typer.Option(None, help="Preset name"),
     repo_id: str | None = typer.Option(None, help="HF repo id"),
     quant: str | None = typer.Option(None, help="Quant pattern"),
     revision: str | None = typer.Option(None, help="HF revision"),
-    mtp: bool = typer.Option(
-        True,
-        "--mtp/--no-mtp",
-        help=(
-            "Use native MTP speculative decoding when the GGUF carries NextN "
-            "heads and the pinned llama.cpp runtime supports the architecture"
-        ),
-    ),
+    mtp: _MtpOption = True,
     model_name: str | None = typer.Option(None, help="vLLM MODEL_NAME"),
     model_revision: str | None = typer.Option(None, help="vLLM MODEL_REVISION"),
     served_model_name: str | None = typer.Option(None, help="vLLM SERVED_MODEL_NAME"),
@@ -1692,51 +1607,18 @@ def switch(
     prime_offer_id: str | None = typer.Option(None, help="Exact Prime availability offer ID"),
     prime_region: str | None = typer.Option(None, help="Prime region or country filter"),
     prime_disk_id: str | None = typer.Option(None, help="Existing Prime disk ID to attach"),
-    prime_disk: bool = typer.Option(
-        True,
-        "--prime-disk/--no-prime-disk",
-        help="Auto-attach a persistent Prime disk so model weights survive redeploys",
-    ),
+    prime_disk: _PrimeDiskOption = True,
     keep_failed_pod: bool = typer.Option(False, help="Keep a failed Prime pod"),
     allow_insecure_http: bool = typer.Option(
         False,
         help="Bypass Prime Tunnel and use a direct HTTP endpoint",
     ),
-    max_num_seqs: int | None = typer.Option(
-        None,
-        "--max-num-seqs",
-        help=(
-            "vLLM concurrent sequences; omitted, every provider serves the "
-            "same portable default instead of its image's"
-        ),
-    ),
-    max_model_len: int | None = typer.Option(
-        None,
-        "--max-model-len",
-        help=(
-            "vLLM served context length; omitted, vLLM serves the model's own "
-            "maximum and refuses to start when that KV cache does not fit"
-        ),
-    ),
-    trust_remote_code: bool | None = typer.Option(
-        None,
-        help="vLLM TRUST_REMOTE_CODE (allow model custom code from Hugging Face)",
-    ),
-    reasoning_parser: str | None = typer.Option(
-        None,
-        help="vLLM reasoning parser (e.g. qwen3, deepseek_r1, granite)",
-    ),
-    tool_call_parser: str | None = typer.Option(
-        None,
-        help="vLLM tool call parser (e.g. hermes, qwen3_xml, llama3_json)",
-    ),
-    default_chat_template_kwargs: str | None = typer.Option(
-        None,
-        help=(
-            "vLLM default chat template kwargs JSON "
-            "(e.g. '{\"enable_thinking\": false}' or '{\"thinking\": true}')"
-        ),
-    ),
+    max_num_seqs: _MaxNumSeqsOption = None,
+    max_model_len: _MaxModelLenOption = None,
+    trust_remote_code: _TrustRemoteCodeOption = None,
+    reasoning_parser: _ReasoningParserOption = None,
+    tool_call_parser: _ToolCallParserOption = None,
+    default_chat_template_kwargs: _ChatTemplateOption = None,
     instance_name: str | None = typer.Option(
         None, help="Instance name (auto-generated from model when omitted)"
     ),
@@ -1799,22 +1681,18 @@ def switch(
         if bt == BackendType.LLAMACPP and not repo_id:
             typer.echo("Prime llama.cpp requires --repo-id.", err=True)
             raise typer.Exit(code=2)
-        _redeploy_or_explain(
-            orch,
-            username=username,
-            backend=bt,
-            config=config,
-            redeploy=redeploy,
-            server_url=server_url,
-            do_warmup=do_warmup,
-            timeout=timeout,
-            tail_logs=tail_logs,
-            skip_message="No deploy performed. Prime model changes require --redeploy.",
-        )
-
-    if bt == BackendType.VLLM:
+        skip_message = "No deploy performed. Prime model changes require --redeploy."
+    elif bt == BackendType.VLLM:
         if preload:
             typer.echo("Note: --preload is only used by llama.cpp and is ignored for vLLM.")
+        skip_message = "No deploy performed. Use --redeploy to apply vLLM model changes."
+    elif not preset and not repo_id:
+        typer.echo("Provide --preset or --repo-id to switch.", err=True)
+        raise typer.Exit(code=1)
+    else:
+        skip_message = ""
+
+    if skip_message or (not preload and redeploy):
         _redeploy_or_explain(
             orch,
             username=username,
@@ -1825,25 +1703,7 @@ def switch(
             do_warmup=do_warmup,
             timeout=timeout,
             tail_logs=tail_logs,
-            skip_message="No deploy performed. Use --redeploy to apply vLLM model changes.",
-        )
-
-    if not any([preset, repo_id]):
-        typer.echo("Provide --preset or --repo-id to switch.", err=True)
-        raise typer.Exit(code=1)
-
-    if not preload and redeploy:
-        _redeploy_or_explain(
-            orch,
-            username=username,
-            backend=bt,
-            config=config,
-            redeploy=True,
-            server_url=server_url,
-            do_warmup=do_warmup,
-            timeout=timeout,
-            tail_logs=tail_logs,
-            skip_message="",
+            skip_message=skip_message,
         )
 
     # Run model switch (no deploy). When --no-preload and --no-redeploy are both

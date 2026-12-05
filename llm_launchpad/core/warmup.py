@@ -322,6 +322,43 @@ def status_probe_url(backend: BackendType, server_url: str) -> str:
     return root + ("/health" if backend == BackendType.VLLM else "/v1/completions")
 
 
+class ReadinessProbe:
+    """Build the shared backend-specific HTTP probe and its test command."""
+
+    def __init__(
+        self, backend: BackendType, server_url: str,
+        served_model_name: str | None, api_key: str | None,
+    ) -> None:
+        self.backend = backend
+        self.server_url = server_url
+        self.url = status_probe_url(backend, server_url)
+        self.served_model_name = served_model_name
+        self.probe_model = (served_model_name or "").strip() or "default"
+        self.api_key = api_key
+        self.headers = {"Content-Type": "application/json"}
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
+
+    def send(self, http: Any, timeout: float) -> Any:
+        if self.backend == BackendType.VLLM:
+            return http.get(self.url, headers=self.headers, timeout=timeout)
+        payload = {"model": self.probe_model, "prompt": "ping", "max_tokens": 1, "temperature": 0}
+        return http.post(self.url, headers=self.headers, data=json.dumps(payload), timeout=timeout)
+
+    @staticmethod
+    def failure_detail(status_code: int, body: str, readiness_reason: str | None) -> str:
+        if 200 <= status_code < 300 and readiness_reason:
+            return f"HTTP {status_code} (not ready): {readiness_reason}; body={body[:200]}"
+        return f"HTTP {status_code}: {body[:200]}"
+
+    def test_command(self) -> str:
+        command = ModalBackend.test_curl_command(
+            self.backend, self.server_url,
+            served_model_name=self.served_model_name, api_key=self.api_key,
+        )
+        return command.replace(self.api_key, "$LLM_LAUNCHPAD_API_KEY") if self.api_key else command
+
+
 def endpoint_url_error(server_url: str) -> str | None:
     """Return a useful error when an endpoint cannot be represented in DNS."""
     try:
@@ -828,22 +865,13 @@ class _WarmupSession:
     def __init__(self, request: WarmupRequest) -> None:
         self.req = request
         self.start = time.time()
-        self.is_vllm = request.backend == BackendType.VLLM
-        self.probe_url = status_probe_url(request.backend, request.server_url)
+        self.probe = ReadinessProbe(
+            request.backend, request.server_url, request.served_model_name, request.api_key,
+        )
         self.target_app_name = request.app_name or legacy_app_name(request.backend)
         self.tail_modal_logs = request.tail_logs and request.provider == ComputeProvider.MODAL
         self.calibration = FitCalibrationRecorder(request.placement_assessment)
         self.log_tail = _ModalLogTail(self.target_app_name)
-        self.llama_probe_model = (request.served_model_name or "").strip() or "default"
-        self.payload = {
-            "model": self.llama_probe_model,
-            "prompt": "ping",
-            "max_tokens": 1,
-            "temperature": 0,
-        }
-        self.headers = {"Content-Type": "application/json"}
-        if request.api_key:
-            self.headers["Authorization"] = f"Bearer {request.api_key}"
         self.last_err: str | None = None
         self.last_scheduling_hint: str | None = None
         self.next_system_log_check = self.start + 20
@@ -975,30 +1003,18 @@ class _WarmupSession:
             )
             self.next_system_log_check = now + 30
 
-    def _send_probe(self, requests_module: Any, probe_timeout: float) -> Any:
-        if self.is_vllm:
-            return requests_module.get(
-                self.probe_url, headers=self.headers, timeout=probe_timeout
-            )
-        return requests_module.post(
-            self.probe_url,
-            headers=self.headers,
-            data=json.dumps(self.payload),
-            timeout=probe_timeout,
-        )
-
     def _execute_probe(
         self, requests_module: Any, probe_timeout: float
     ) -> Generator[BaseEvent, None, tuple[Any, Exception | None, bool]]:
         """Run one probe attempt, draining Modal logs while waiting."""
         if self.req.provider != ComputeProvider.MODAL:
             try:
-                return self._send_probe(requests_module, probe_timeout), None, False
+                return self.probe.send(requests_module, probe_timeout), None, False
             except Exception as exc:
                 return None, exc, False
 
         probe_queue = _start_probe_thread(
-            lambda t: self._send_probe(requests_module, t), probe_timeout
+            lambda t: self.probe.send(requests_module, t), probe_timeout
         )
         while True:
             try:
@@ -1015,7 +1031,7 @@ class _WarmupSession:
                 now = time.time()
                 if now - self.start > self.req.timeout:
                     yield from self._report_timeout(
-                        self.last_err or f"Read timed out while probing {self.probe_url}",
+                        self.last_err or f"Read timed out while probing {self.probe.url}",
                     )
                     return None, None, True
                 yield from self._maybe_check_system_scheduling(now)
@@ -1047,8 +1063,8 @@ class _WarmupSession:
                 requests_module,
                 backend=self.req.backend,
                 server_url=self.req.server_url,
-                headers=self.headers,
-                probe_model=self.llama_probe_model,
+                headers=self.probe.headers,
+                probe_model=self.probe.probe_model,
                 serving_requirements=self.req.serving_requirements,
                 placement_assessment=self.req.placement_assessment,
                 runtime_id=self.req.runtime_id,
@@ -1090,15 +1106,7 @@ class _WarmupSession:
         yield LogEvent(line="Server is ready!")
         if self.req.phase_timer is not None:
             yield from self.req.phase_timer.finish_events()
-        curl_cmd = ModalBackend.test_curl_command(
-            self.req.backend,
-            self.req.server_url,
-            served_model_name=self.req.served_model_name,
-            api_key=self.req.api_key,
-        )
-        if self.req.api_key:
-            curl_cmd = curl_cmd.replace(self.req.api_key, "$LLM_LAUNCHPAD_API_KEY")
-        yield LogEvent(line=f"Test command:\n{curl_cmd}")
+        yield LogEvent(line=f"Test command:\n{self.probe.test_command()}")
         yield StateChangeEvent(
             current=DeploymentState.HEALTHY, operation=OperationType.WARMUP
         )
@@ -1109,10 +1117,7 @@ class _WarmupSession:
         )
 
     def _handle_non_ready_response(self, status_code: int, body: str, readiness_reason: str | None) -> EventStream:
-        if 200 <= status_code < 300 and readiness_reason:
-            self.last_err = f"HTTP {status_code} (not ready): {readiness_reason}; body={body[:200]}"
-        else:
-            self.last_err = f"HTTP {status_code}: {body[:200]}"
+        self.last_err = self.probe.failure_detail(status_code, body, readiness_reason)
         if self.req.provider == ComputeProvider.MODAL:
             yield from self._report_scheduling(modal_gpu_scheduling_hint(body))
         if (
@@ -1160,8 +1165,8 @@ class _WarmupSession:
             detail=f"Probing {self.req.server_url}",
             timeout_seconds=self.req.timeout,
         )
-        yield LogEvent(line=f"Probing readiness at: {self.probe_url}")
-        url_error = endpoint_url_error(self.probe_url)
+        yield LogEvent(line=f"Probing readiness at: {self.probe.url}")
+        url_error = endpoint_url_error(self.probe.url)
         if url_error:
             yield from fail_operation(
                 OperationType.WARMUP,
