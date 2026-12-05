@@ -188,9 +188,7 @@ class AdaptiveDataTable(DataTable[Any]):
             # DataTable's auto-width only measures str/Text cells, not Textual
             # Content objects; size columns containing Content cells explicitly
             # so theme-styled badges and bold labels are never clipped.
-            if col_width is None and any(
-                isinstance(cells[col_index], Content) for _, cells in rendered_rows
-            ):
+            if col_width is None and any(isinstance(cells[col_index], Content) for _, cells in rendered_rows):
                 col_width = max(
                     cell_len(column.label),
                     *(

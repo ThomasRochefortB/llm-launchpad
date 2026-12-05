@@ -40,11 +40,7 @@ class VisionOptions(Vertical):
                     "projector-revision",
                     hint="Leave blank to use the projector repo's default branch",
                 )
-                yield FormField(
-                    "Projector filename (optional)",
-                    "projector-file",
-                    hint="e.g., mmproj-model-f16.gguf",
-                )
+                yield FormField("Projector filename (optional)", "projector-file", hint="e.g., mmproj-model-f16.gguf")
             elif self.backend == BackendType.VLLM:
                 yield FormField(
                     "Maximum images per prompt",

@@ -129,10 +129,7 @@ class QuickDeployCatalogInfo:
     refreshing: bool = False
 
 
-_PENDING_CATALOG_INFO = QuickDeployCatalogInfo(
-    source_label="Loading live catalog",
-    ready=False,
-)
+_PENDING_CATALOG_INFO = QuickDeployCatalogInfo(source_label="Loading live catalog", ready=False)
 _EMPTY_PROFILES: tuple[QuickDeployProfile, ...] = ()
 _CATALOG_LOCK = Lock()
 _CATALOG_CACHE: tuple[QuickDeployCatalogInfo, tuple[QuickDeployProfile, ...]] | None = None
@@ -203,11 +200,7 @@ def record_quick_deploy_catalog_failure(error: str) -> bool:
             return False
         detail = error.strip() or "The live model catalog could not be reached."
         _CATALOG_CACHE = (
-            QuickDeployCatalogInfo(
-                source_label="Live catalog unavailable",
-                ready=False,
-                error=detail,
-            ),
+            QuickDeployCatalogInfo(source_label="Live catalog unavailable", ready=False, error=detail),
             _EMPTY_PROFILES,
         )
     return True
@@ -396,9 +389,7 @@ def model_for_context(model: QuickDeployModel, tokens: int) -> QuickDeployModel 
         if not layout or not req or not tuning or not memory or tokens > req.context_tokens:
             continue
         req = replace(req, context_tokens=tokens)
-        base_ubatch = tuning_for_objective(
-            req.objective, speculative_decoding=tuning.speculative_decoding
-        ).ubatch_size
+        base_ubatch = tuning_for_objective(req.objective, speculative_decoding=tuning.speculative_decoding).ubatch_size
         base_tuning = replace(tuning, ubatch_size=max(tuning.ubatch_size, base_ubatch))
         tuning = tuning_for_attention_scratch(
             base_tuning, context_tokens=tokens, attention_head_count=layout.attention_head_count,
@@ -495,15 +486,8 @@ def retune_quick_deploy_plan(
     current = plan.recipe.serving_requirements or profile.serving_requirements
     if current is None:
         return plan
-    requirements = replace(
-        current,
-        objective=objective,
-        max_hourly_cost_usd=plan.quote.price_per_hour_usd,
-    )
-    tuning = tuning_for_objective(
-        objective,
-        speculative_decoding=profile.speculative_decoding,
-    )
+    requirements = replace(current, objective=objective, max_hourly_cost_usd=plan.quote.price_per_hour_usd)
+    tuning = tuning_for_objective(objective, speculative_decoding=profile.speculative_decoding)
     tuning = tuning_for_gpu_memory(tuning, plan.quote.gpu_memory_gb)
     tuning = tuning_for_architecture(tuning, profile.gguf_architecture)
     if profile.runtime_tuning is not None and not tuning.flash_attention:
@@ -546,10 +530,7 @@ def retune_quick_deploy_plan(
             ),
             default=0.0,
         ) or None
-    quote = replace(
-        plan.quote,
-        estimated_output_tokens_per_second=single_tps,
-    )
+    quote = replace(plan.quote, estimated_output_tokens_per_second=single_tps)
     evaluation = plan.cost
     if evaluation is not None and (
         quote.estimated_output_tokens_per_second
@@ -592,10 +573,7 @@ def quick_deploy_profile_for_plan(
         match = next((profile for profile in rows if profile.id == configuration_id), None)
         if match is not None:
             return match
-    match = next(
-        (profile for profile in rows if quick_deploy_recipe(profile).id == plan.recipe.id),
-        None,
-    )
+    match = next((profile for profile in rows if quick_deploy_recipe(profile).id == plan.recipe.id), None)
     if match is None:
         raise KeyError(f"No quick deploy profile supplies recipe {plan.recipe.id!r}.")
     return match
@@ -688,11 +666,7 @@ def request_from_config(config: DeploymentConfig) -> DeploymentRequest:
     """
     return DeploymentRequest(
         **_shared_inputs(config, DeploymentRequest),
-        intent=intent_from_legacy_flags(
-            do_deploy=config.do_deploy,
-            run_smoke=config.run_smoke,
-            preload=config.preload,
-        ),
+        intent=intent_from_legacy_flags(do_deploy=config.do_deploy, run_smoke=config.run_smoke, preload=config.preload),
         llamacpp=LlamacppRequestOptions(**_shared_inputs(config, LlamacppRequestOptions)),
         vllm=VllmRequestOptions(**_shared_inputs(config, VllmRequestOptions)),
     )
@@ -739,9 +713,7 @@ def build_quick_deploy_config(
     if plan is not None and (
         plan.recipe.id != recipe.id or plan.quote.recipe_id != recipe.id
     ):
-        raise ValueError(
-            f"Quick deploy plan {plan.quote.id!r} does not match profile {profile.id!r}."
-        )
+        raise ValueError(f"Quick deploy plan {plan.quote.id!r} does not match profile {profile.id!r}.")
     provider = plan.quote.provider if plan is not None else ComputeProvider.MODAL
     config = DeploymentConfig(backend=profile.backend, provider=provider)
     if profile.backend == BackendType.LLAMACPP:
@@ -752,9 +724,7 @@ def build_quick_deploy_config(
             config.revision = profile.gguf_artifact.revision
         config.gguf_architecture = profile.gguf_architecture
         config.llamacpp_runtime_id = profile.llamacpp_runtime_id
-        config.server_args = shlex.join(
-            plan.recipe.server_args if plan is not None else profile.server_args
-        )
+        config.server_args = shlex.join(plan.recipe.server_args if plan is not None else profile.server_args)
         config.serving_requirements = (
             plan.recipe.serving_requirements
             if plan is not None
@@ -822,9 +792,7 @@ def build_quick_deploy_config(
                     provider=provider,
                 )
         if config.serving_requirements is not None and config.runtime_tuning is not None:
-            config.server_args = shlex.join(
-                compile_server_args(config.serving_requirements, config.runtime_tuning)
-            )
+            config.server_args = shlex.join(compile_server_args(config.serving_requirements, config.runtime_tuning))
     else:
         config.model_name = profile.model_name or profile.repo_id
         config.n_gpu = plan.quote.gpu_count if plan is not None else profile.gpu_count

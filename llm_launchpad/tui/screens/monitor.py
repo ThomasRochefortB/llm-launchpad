@@ -303,11 +303,7 @@ class MonitorScreen(CopyEnabledScreen):
             with Horizontal(id="monitor-toolbar"):
                 yield Static(self._title_markup(), id="monitor-title")
                 yield Static(self._view_status_markup(), id="monitor-view-status")
-            yield Input(
-                placeholder="Search logs; Enter closes, n/N navigates",
-                id="monitor-search",
-                classes="hidden",
-            )
+            yield Input(placeholder="Search logs; Enter closes, n/N navigates", id="monitor-search", classes="hidden")
             yield LogViewer(id="monitor-log-viewer")
         yield FittedFooter()
 
@@ -378,10 +374,7 @@ class MonitorScreen(CopyEnabledScreen):
         self, card: VerticalScroll, card_id: str, heading: str, buttons: list[Button]
     ) -> None:
         """Mount the heading, body and actions row every outcome card shares."""
-        card.mount(
-            Static(f"[bold]{heading}[/]", id=f"{card_id}-title"),
-            Static("", id=f"{card_id}-body"),
-        )
+        card.mount(Static(f"[bold]{heading}[/]", id=f"{card_id}-title"), Static("", id=f"{card_id}-body"))
         actions = Horizontal(id=f"{card_id}-actions")
         card.mount(actions)
         actions.mount(*buttons)
@@ -514,9 +507,7 @@ class MonitorScreen(CopyEnabledScreen):
             if self._show_debug_logs and self._summarize_backend_logs
             else cleaned
         )
-        self._append_log_line(
-            f"{prefix}{raw_line}" if prefix else raw_line, raw=True, summary=False
-        )
+        self._append_log_line(f"{prefix}{raw_line}" if prefix else raw_line, raw=True, summary=False)
         if self._summary_mode_enabled:
             assert self._deploy_summarizer is not None
             for line in self._deploy_summarizer.transform(cleaned, self._current_operation):
@@ -542,11 +533,7 @@ class MonitorScreen(CopyEnabledScreen):
         if message.operation is not None:
             self._current_operation = message.operation
             self._ensure_progress_operation(message.operation)
-        self.status_header.update_from_event(
-            state=message.state,
-            operation=message.operation,
-            detail=message.detail,
-        )
+        self.status_header.update_from_event(state=message.state, operation=message.operation, detail=message.detail)
         detail = _strip_ansi(message.detail).strip()
         self._progress.on_state(
             message.state,
@@ -603,9 +590,7 @@ class MonitorScreen(CopyEnabledScreen):
     def on_operation_done(self, message: OperationDone) -> None:
         detail = _strip_ansi(message.detail or "").strip()
         if message.phase_only:
-            self._progress.on_phase_done(
-                message.operation, message.success, detail, message.timestamp
-            )
+            self._progress.on_phase_done(message.operation, message.success, detail, message.timestamp)
             if not message.success and detail and detail != self._last_error_message:
                 self._last_error_message = detail
                 self._append_log_line(f"Error: {detail}")
@@ -619,9 +604,7 @@ class MonitorScreen(CopyEnabledScreen):
         resource_status = self._progress.resource_status
         if resource_status == "none":
             resource_status = "allocated" if message.success else "unknown"
-        self._progress.on_done(
-            message.success, detail, resource_status=resource_status, timestamp=message.timestamp
-        )
+        self._progress.on_done(message.success, detail, resource_status=resource_status, timestamp=message.timestamp)
         self._refresh_progress()
         self.refresh_bindings()
         if message.success:
@@ -682,9 +665,7 @@ class MonitorScreen(CopyEnabledScreen):
             best_concurrency = getattr(summary, "best_concurrency", None)
             best_throughput = getattr(summary, "best_output_token_throughput", None)
             if best_throughput is not None:
-                rows.append(
-                    ("Best throughput", f"{best_throughput:.2f} tok/s at concurrency {best_concurrency}")
-                )
+                rows.append(("Best throughput", f"{best_throughput:.2f} tok/s at concurrency {best_concurrency}"))
             run_dir = getattr(summary, "run_dir", "")
             if run_dir:
                 rows.append(("Artifacts", run_dir))

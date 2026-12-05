@@ -84,13 +84,7 @@ def build_runtime_env(config: DeploymentConfig) -> dict[str, str]:
             "TOOL_CALL_PARSER": config.tool_call_parser,
             "DEFAULT_CHAT_TEMPLATE_KWARGS": config.default_chat_template_kwargs,
         }
-        env.update(
-            {
-                key: value.strip()
-                for key, value in optional.items()
-                if value and value.strip()
-            }
-        )
+        env.update({key: value.strip() for key, value in optional.items() if value and value.strip()})
         env.update(hf_download_env())
         if options.disk_id:
             env["HF_HOME"] = "/data/huggingface"
@@ -133,9 +127,7 @@ def build_docker_env_file(config: DeploymentConfig, runtime_env: dict[str, str])
         values["HF_TOKEN"] = runtime_env["HF_TOKEN"]
     if config.backend == BackendType.LLAMACPP:
         values["LLAMA_ARG_API_KEY"] = endpoint_api_key
-        fingerprint = str(
-            runtime_env.get("LLM_LAUNCHPAD_SERVING_FINGERPRINT") or ""
-        ).strip()
+        fingerprint = str(runtime_env.get("LLM_LAUNCHPAD_SERVING_FINGERPRINT") or "").strip()
         if fingerprint:
             values["LLM_LAUNCHPAD_SERVING_FINGERPRINT"] = fingerprint
         if prime_provider_options(config).disk_id:
@@ -163,9 +155,7 @@ def build_probe_config(config: DeploymentConfig) -> str:
     """Build the curl config file used to probe localhost:8000 inside the pod."""
     api_key = str(config.endpoint_api_key or "")
     if any(character in api_key for character in {'"', "\\", "\n", "\r"}):
-        raise ValueError(
-            "Endpoint API keys may not contain quotes, backslashes, or newlines on Prime."
-        )
+        raise ValueError("Endpoint API keys may not contain quotes, backslashes, or newlines on Prime.")
     return (
         "silent\nshow-error\nfail\nmax-time = 5\n"
         f'header = "Authorization: Bearer {api_key}"\n'
@@ -236,10 +226,7 @@ def _llamacpp_docker_command(
     )
     fit_guard = ""
     if weights_args_path is not None and config.placement_assessment is not None:
-        joined_fit = shlex.join(fit_args).replace(
-            shlex.quote(GGUF_FILE_PLACEHOLDER),
-            f'"${PRIME_FIT_FILE_VARIABLE}"',
-        )
+        joined_fit = shlex.join(fit_args).replace(shlex.quote(GGUF_FILE_PLACEHOLDER), f'"${PRIME_FIT_FILE_VARIABLE}"')
         fit_guard = (
             f"{PRIME_FIT_FILE_VARIABLE}="
             f"$(cat {shlex.quote(weights_args_path)} 2>/dev/null || true); "
@@ -292,15 +279,7 @@ def build_bootstrap_docker_command(
 
     vllm_args = list(vllm_serve_args(config, host="0.0.0.0", port=8000))
     inner = f'exec {shlex.join(vllm_args)} --api-key "$VLLM_API_KEY"'
-    command.extend(
-        [
-            "--entrypoint",
-            "/bin/bash",
-            launch.container_image,
-            "-lc",
-            inner,
-        ]
-    )
+    command.extend(["--entrypoint", "/bin/bash", launch.container_image, "-lc", inner])
     return command
 
 
@@ -463,11 +442,7 @@ def expected_model_bytes(config: DeploymentConfig) -> int:
 
 def parse_docker_byte_count(value: str) -> int | None:
     """Parse docker stats sizes such as ``61.7GB`` or ``551MiB``."""
-    match = re.fullmatch(
-        r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGTPE]i?B|B)\s*",
-        value or "",
-        flags=re.IGNORECASE,
-    )
+    match = re.fullmatch(r"\s*([0-9]+(?:\.[0-9]+)?)\s*([KMGTPE]i?B|B)\s*", value or "", flags=re.IGNORECASE)
     if match is None:
         return None
     try:

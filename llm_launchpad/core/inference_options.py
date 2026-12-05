@@ -231,10 +231,7 @@ class PrimeInferenceAdapter:
                     region=region,
                     security=offer.security,
                     is_estimate=False,
-                    provider_options=replace(
-                        self.provider_options,
-                        offer_id=offer.id,
-                    ),
+                    provider_options=replace(self.provider_options, offer_id=offer.id),
                 )
             )
         return quotes
@@ -289,10 +286,7 @@ def resolve_inference_plans(
             or plan.quote.availability == QuoteAvailability.UNAVAILABLE
         ):
             continue
-        plans[index] = replace(
-            plan,
-            recommendation_reason="Lowest estimated cost for this workload",
-        )
+        plans[index] = replace(plan, recommendation_reason="Lowest estimated cost for this workload")
         recommended_recipes.add(plan.recipe.id)
     return plans
 
@@ -507,9 +501,7 @@ def evaluate_quote_cost(
         basis = f"{billed_per_day:g}h up/day scheduled"
     monthly = quote.price_per_hour_usd * billed_per_day * 30.0
     continuous = continuous_monthly_compute_cost(quote)
-    per_million = _token_cost_from_monthly_spend(
-        quote, monthly, output_tokens_per_month=output_tokens_per_month
-    )
+    per_million = _token_cost_from_monthly_spend(quote, monthly, output_tokens_per_month=output_tokens_per_month)
     return CostEvaluation(
         scenario=resolved,
         billed_hours_per_day=billed_per_day,
@@ -549,9 +541,7 @@ def workload_profile_cost_evaluation(
     paid hours times utilization, with zero idle tails. Callers that want the
     canonical schedule should use :data:`COST_SCENARIO_WORKDAY` directly.
     """
-    active = min(24.0, max(0.0, workload.paid_hours_per_day)) * min(
-        1.0, max(0.0, workload.utilization)
-    )
+    active = min(24.0, max(0.0, workload.paid_hours_per_day)) * min(1.0, max(0.0, workload.utilization))
     scenario = CostScenario(
         id=f"workload:{workload.paid_hours_per_day:g}h@{workload.utilization:.0%}",
         display_name="Legacy workload",
@@ -564,11 +554,7 @@ def workload_profile_cost_evaluation(
             f"{workload.utilization:.0%} utilization, no idle tails."
         ),
     )
-    return evaluate_quote_cost(
-        quote,
-        scenario,
-        output_tokens_per_month=workload.output_tokens_per_month,
-    )
+    return evaluate_quote_cost(quote, scenario, output_tokens_per_month=workload.output_tokens_per_month)
 
 
 def _token_cost_from_monthly_spend(

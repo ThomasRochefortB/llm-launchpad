@@ -281,9 +281,7 @@ class SettingsScreen(CopyEnabledScreen):
                 apply_preferences(settings.tui_theme, settings.tui_density)
             self._apply_behavior_settings(settings)
         else:
-            self._announce(
-                f"[$error]{escape(result.error or 'Settings could not be saved.')}[/$error]"
-            )
+            self._announce(f"[$error]{escape(result.error or 'Settings could not be saved.')}[/$error]")
 
     def _apply_behavior_settings(self, settings: LaunchpadSettings) -> None:
         """Apply quit-confirmation and notification preferences to the running app."""
@@ -307,7 +305,5 @@ class SettingsScreen(CopyEnabledScreen):
         if now - self._unsaved_warning_at <= self._UNSAVED_DISCARD_WINDOW_SECONDS:
             return True
         self._unsaved_warning_at = now
-        self._announce(
-            "[$warning]Unsaved changes. Press esc again to discard, or ctrl+s to save.[/$warning]"
-        )
+        self._announce("[$warning]Unsaved changes. Press esc again to discard, or ctrl+s to save.[/$warning]")
         return False

@@ -235,9 +235,7 @@ class DeploymentProgress:
         gpu = f"{self.gpu_count} × {gpu_type}" if self.gpu_count and gpu_type else gpu_type
         unit = "GPU" if self.gpu_count == 1 else "GPUs"
         headline = f"Waiting for {gpu} {unit}" if gpu else "Waiting for GPUs"
-        self._activate(
-            Stage.GPU, at, headline=headline, detail="Modal is looking for capacity. No ETA yet."
-        )
+        self._activate(Stage.GPU, at, headline=headline, detail="Modal is looking for capacity. No ETA yet.")
 
     def on_cleanup(self, at: float) -> None:
         if self.headline != "Cleaning up deployment":

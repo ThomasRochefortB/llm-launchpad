@@ -101,9 +101,7 @@ _DEFAULT_CONTEXT_TOKENS = 8192
 # beyond the weights and the cache, as a fraction of both.
 _MEMORY_OVERHEAD_FRACTION = 0.20
 _CACHE: dict[tuple[str, str, int], tuple[float, list[ModelCandidate]]] = {}
-_GGUF_QUANT_METADATA_CACHE: dict[
-    tuple[str, str, str, bool, bool, bool], tuple[float, GgufQuantMetadata]
-] = {}
+_GGUF_QUANT_METADATA_CACHE: dict[tuple[str, str, str, bool, bool, bool], tuple[float, GgufQuantMetadata]] = {}
 _VLLM_MEMORY_CACHE: dict[tuple[int, str, str, int], tuple[float, VllmMemoryBreakdown]] = {}
 _HF_JSON_FILE_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any] | None]] = {}
 _SORT_BY_MODE: dict[ModelRankMode, str] = {
@@ -144,9 +142,7 @@ _PARAMS_PATTERN = re.compile(r"(?i)(\d+(?:\.\d+)?)\s*([bm])(?=$|[^a-z0-9])")
 # direction for a VRAM estimate. The product slightly overshoots the true
 # total (experts share attention and embeddings), and overshooting is the
 # direction that still fits.
-_EXPERT_PARAMS_PATTERN = re.compile(
-    r"(?i)(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*([bm])(?=$|[^a-z0-9])"
-)
+_EXPERT_PARAMS_PATTERN = re.compile(r"(?i)(\d+)\s*x\s*(\d+(?:\.\d+)?)\s*([bm])(?=$|[^a-z0-9])")
 _HF_PAGE_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -189,11 +185,7 @@ def fetch_vllm_memory_breakdown(
                 expand=["cardData", "config", "safetensors", "tags"],
             )
         except Exception:
-            info = _call_model_info(
-                api=api,
-                repo_id=normalized_repo,
-                revision=revision_key or None,
-            )
+            info = _call_model_info(api=api, repo_id=normalized_repo, revision=revision_key or None)
     except Exception:
         info = None
 
@@ -237,22 +229,8 @@ def fetch_vllm_memory_breakdown(
         "num_layers",
         "n_layers",
         "decoder_layers",
-    ) or _extract_int_config(
-        repo_config,
-        "num_hidden_layers",
-        "n_layer",
-        "num_layers",
-        "n_layers",
-        "decoder_layers",
-    )
-    hidden_size = _extract_int_config(
-        primary_config,
-        "hidden_size",
-        "d_model",
-        "n_embd",
-        "dim",
-        "model_dim",
-    )
+    ) or _extract_int_config(repo_config, "num_hidden_layers", "n_layer", "num_layers", "n_layers", "decoder_layers")
+    hidden_size = _extract_int_config(primary_config, "hidden_size", "d_model", "n_embd", "dim", "model_dim")
     if num_layers is None or hidden_size is None:
         if repo_config is None:
             repo_config = _load_repo_json_file(normalized_repo, revision_key or None, "config.json")
@@ -387,11 +365,7 @@ def _fetch_model_max_context(
                 expand=["cardData", "config", "tags"],
             )
         except Exception:
-            info = _call_model_info(
-                api=api,
-                repo_id=normalized_repo,
-                revision=revision_key or None,
-            )
+            info = _call_model_info(api=api, repo_id=normalized_repo, revision=revision_key or None)
     except Exception:
         info = None
 
@@ -403,11 +377,7 @@ def _fetch_model_max_context(
         return _pick_max_positive_int(*candidates)
 
     for base_repo_id in _extract_base_model_repo_ids(info):
-        base_context = _fetch_model_max_context(
-            repo_id=base_repo_id,
-            revision=None,
-            visited=visited,
-        )
+        base_context = _fetch_model_max_context(repo_id=base_repo_id, revision=None, visited=visited)
         if base_context is not None:
             return base_context
 
@@ -467,10 +437,7 @@ def _normalize_hf_repo_id(value: str) -> str | None:
         return None
     if any(char.isspace() for char in text):
         return None
-    if not re.fullmatch(
-        r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*",
-        text,
-    ):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", text):
         return None
     return text
 
@@ -606,21 +573,9 @@ def fetch_gguf_quant_metadata(
     quantizations = _extract_gguf_quantizations(siblings)
     gguf_payload = getattr(info, "gguf", None)
     architecture = _extract_gguf_architecture(gguf_payload)
-    context_length = _extract_gguf_positive_int(
-        gguf_payload,
-        "context_length",
-        "max_context_length",
-    )
-    block_count = _extract_gguf_positive_int(
-        gguf_payload,
-        "block_count",
-        "num_hidden_layers",
-    )
-    embedding_length = _extract_gguf_positive_int(
-        gguf_payload,
-        "embedding_length",
-        "hidden_size",
-    )
+    context_length = _extract_gguf_positive_int(gguf_payload, "context_length", "max_context_length")
+    block_count = _extract_gguf_positive_int(gguf_payload, "block_count", "num_hidden_layers")
+    embedding_length = _extract_gguf_positive_int(gguf_payload, "embedding_length", "hidden_size")
     attention_head_count = _extract_gguf_positive_int(
         gguf_payload,
         "attention.head_count",
@@ -716,9 +671,7 @@ def fetch_gguf_quant_metadata(
             nextn_predict_layers=layers, source_file=serving_metadata.source_file,
         )
     elif inspect_mtp:
-        mtp = fetch_gguf_mtp_capability(
-            normalized_repo, siblings, revision=revision_key or None, quant=mtp_quant,
-        )
+        mtp = fetch_gguf_mtp_capability(normalized_repo, siblings, revision=revision_key or None, quant=mtp_quant)
 
     metadata = GgufQuantMetadata(
         quantizations=list(quantizations),
@@ -793,9 +746,7 @@ def _gguf_artifacts(siblings: Any, revision: str | None) -> dict[str, GgufArtifa
         if any(not isinstance(size, int) or size <= 0 for _, size in files):
             continue
         try:
-            artifacts[quant] = GgufArtifact(
-                revision, tuple((name, size) for name, size in files if size is not None),
-            )
+            artifacts[quant] = GgufArtifact(revision, tuple((name, size) for name, size in files if size is not None))
         except ValueError:
             continue
     return artifacts
@@ -835,9 +786,7 @@ _PINNED_HEADER_MEMORY_MAX_ENTRIES = 1024
 _PINNED_HEADER_LOCK = Lock()
 _PINNED_HEADER_CACHE: dict[tuple[str, str, str], GgufServingMetadata] = {}
 _PINNED_HEADER_FLIGHTS: dict[tuple[str, str, str], tuple[Event, list[Any]]] = {}
-_ACTIVE_GGUF_HEADER_CACHE: ContextVar[GgufHeaderCache | None] = ContextVar(
-    "_ACTIVE_GGUF_HEADER_CACHE", default=None
-)
+_ACTIVE_GGUF_HEADER_CACHE: ContextVar[GgufHeaderCache | None] = ContextVar("_ACTIVE_GGUF_HEADER_CACHE", default=None)
 
 
 def _gguf_header_cache_path() -> Path:
@@ -1113,12 +1062,7 @@ def _extract_gguf_architecture(gguf_payload: Any) -> str | None:
     ]
     metadata = gguf_payload.get("metadata")
     if isinstance(metadata, dict):
-        candidates.extend(
-            [
-                metadata.get("architecture"),
-                metadata.get("general.architecture"),
-            ]
-        )
+        candidates.extend([metadata.get("architecture"), metadata.get("general.architecture")])
     for candidate in candidates:
         architecture = str(candidate or "").strip().casefold()
         if architecture:
@@ -1324,9 +1268,7 @@ def _fetch_gguf_quantization_data_from_model_page(repo_id: str, timeout: float =
     try:
         import requests
     except Exception as exc:  # pragma: no cover - requests is a hard dependency
-        raise HubModelPageUnavailable(
-            repo_id, "requests is required to read model weight sizes"
-        ) from exc
+        raise HubModelPageUnavailable(repo_id, "requests is required to read model weight sizes") from exc
 
     url = f"https://huggingface.co/{repo_id}"
     try:
@@ -1337,14 +1279,8 @@ def _fetch_gguf_quantization_data_from_model_page(repo_id: str, timeout: float =
         log_debug(f"Could not read the model page for {repo_id}: {exc}")
         raise HubModelPageUnavailable(repo_id, str(exc)) from exc
     if response.status_code >= 400:
-        log_debug(
-            f"Could not read the model page for {repo_id}: HTTP {response.status_code}"
-        )
-        raise HubModelPageUnavailable(
-            repo_id,
-            f"HTTP {response.status_code} from huggingface.co",
-            response=response,
-        )
+        log_debug(f"Could not read the model page for {repo_id}: HTTP {response.status_code}")
+        raise HubModelPageUnavailable(repo_id, f"HTTP {response.status_code} from huggingface.co", response=response)
     hardware_data = _extract_hardware_compatibility_quantization_data_from_model_page_html(response.text)
     if hardware_data is not None:
         return hardware_data
@@ -1390,12 +1326,7 @@ def _extract_hardware_compatibility_quantization_data_from_model_page_html(page_
             if not normalized_quant or normalized_quant in seen:
                 continue
             seen.add(normalized_quant)
-            variants.append(
-                {
-                    "label": normalized_quant,
-                    "size": int(round(required_vram_gb * 1_000_000_000)),
-                }
-            )
+            variants.append({"label": normalized_quant, "size": int(round(required_vram_gb * 1_000_000_000)),})
 
     if not variants:
         return None
@@ -1550,9 +1481,7 @@ def _safetensors_weight_bytes(payload: Any) -> float | None:
                 continue
             if numeric <= 0:
                 continue
-            width = _SAFETENSORS_DTYPE_BYTES.get(
-                str(dtype).strip().upper(), _DEFAULT_WEIGHT_DTYPE_BYTES
-            )
+            width = _SAFETENSORS_DTYPE_BYTES.get(str(dtype).strip().upper(), _DEFAULT_WEIGHT_DTYPE_BYTES)
             total_bytes += numeric * width
         if total_bytes > 0:
             return total_bytes
@@ -1579,21 +1508,15 @@ def _model_shape_config(config: Any) -> dict[str, Any] | None:
         text_config, "num_hidden_layers", "n_layer", "num_layers", "n_layers", "decoder_layers"
     ):
         return text_config
-    if _extract_int_config(
-        config, "num_hidden_layers", "n_layer", "num_layers", "n_layers", "decoder_layers"
-    ):
+    if _extract_int_config(config, "num_hidden_layers", "n_layer", "num_layers", "n_layers", "decoder_layers"):
         return config
     return None
 
 
 def _kv_cache_width(config: Any, hidden_size: int) -> int:
     """Return the per-layer K (or V) width one cached token occupies."""
-    kv_heads = _extract_int_config(
-        config, "num_key_value_heads", "num_kv_heads", "n_kv_heads"
-    )
-    query_heads = _extract_int_config(
-        config, "num_attention_heads", "n_head", "num_heads"
-    )
+    kv_heads = _extract_int_config(config, "num_key_value_heads", "num_kv_heads", "n_kv_heads")
+    query_heads = _extract_int_config(config, "num_attention_heads", "n_head", "num_heads")
     head_dim = _extract_int_config(config, "head_dim", "attention_head_dim", "v_head_dim")
     if head_dim is None and query_heads:
         head_dim = hidden_size // query_heads if hidden_size >= query_heads else None
@@ -1833,11 +1756,7 @@ def _load_repo_json_file(repo_id: str, revision: str | None, filename: str) -> d
                 etag_timeout=_HF_ETAG_TIMEOUT_SECONDS,
             )
         except TypeError:
-            path = hf_hub_download(
-                repo_id=normalized_repo,
-                filename=filename.strip(),
-                revision=revision_key or None,
-            )
+            path = hf_hub_download(repo_id=normalized_repo, filename=filename.strip(), revision=revision_key or None)
     except Exception:
         if is_shutting_down():
             return None

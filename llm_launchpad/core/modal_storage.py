@@ -109,9 +109,7 @@ def _is_missing_volume_path_error(err: Any) -> bool:
     if err is None or getattr(err, "timed_out", False):
         return False
     lower_msg = str(getattr(err, "message", "") or "").lower()
-    return "volume" not in lower_msg and any(
-        marker in lower_msg for marker in ("no such file", "path not found")
-    )
+    return "volume" not in lower_msg and any(marker in lower_msg for marker in ("no such file", "path not found"))
 
 
 def _should_skip_volume_dir(root: str, path: str) -> bool:
@@ -140,9 +138,7 @@ def _file_record_from_entry(parent: str, row: dict[str, Any], path: str) -> dict
     entry_type = str(entry_value(row, "type", "kind") or "").strip().lower()
     return {
         "path": path,
-        "size_bytes": parse_size_bytes(
-            entry_value(row, "size", "size_bytes", "bytes", "filesize")
-        ),
+        "size_bytes": parse_size_bytes(entry_value(row, "size", "size_bytes", "bytes", "filesize")),
         "is_file": True,
         "is_symlink": entry_type == "symlink",
     }
@@ -194,10 +190,7 @@ def walk_volume_files(
                         for remaining in in_flight:
                             remaining.cancel()
                         err_msg = err.message if err is not None else ""
-                        raise RuntimeError(
-                            err_msg
-                            or f"Failed to list Modal volume '{volume_name}' at {current}."
-                        )
+                        raise RuntimeError(err_msg or f"Failed to list Modal volume '{volume_name}' at {current}.")
                 for row in rows:
                     path = volume_entry_path(current, row)
                     if not path:
@@ -465,14 +458,9 @@ def stream_list_storage(
                 llamacpp_repos = _index_hub_repos(llamacpp_future.result())
                 vllm_repos = _index_hub_repos(vllm_future.result())
 
-        llamacpp_models, needs_refinement = _parse_llamacpp_models(
-            llamacpp_repos, llamacpp_volume=llamacpp_volume
-        )
+        llamacpp_models, needs_refinement = _parse_llamacpp_models(llamacpp_repos, llamacpp_volume=llamacpp_volume)
         vllm_models = _parse_vllm_models(vllm_repos, vllm_volume=vllm_volume)
-        snapshot = StorageSnapshot(
-            llamacpp_models=llamacpp_models,
-            vllm_models=vllm_models,
-        )
+        snapshot = StorageSnapshot(llamacpp_models=llamacpp_models, vllm_models=vllm_models)
         if needs_refinement:
             if on_partial is not None:
                 on_partial(snapshot)
@@ -483,11 +471,7 @@ def stream_list_storage(
                     vllm_models=vllm_models,
                 )
     except Exception as exc:
-        yield from fail_operation(
-            OperationType.STORAGE_LIST,
-            f"Failed to list storage: {exc}",
-            detail=str(exc),
-        )
+        yield from fail_operation(OperationType.STORAGE_LIST, f"Failed to list storage: {exc}", detail=str(exc))
         return
 
     scan_elapsed_ms = int((time.perf_counter() - scan_started) * 1000)
@@ -500,11 +484,7 @@ def stream_list_storage(
         ),
         operation=OperationType.STORAGE_LIST,
     )
-    yield OperationCompleteEvent(
-        operation=OperationType.STORAGE_LIST,
-        success=True,
-        data=snapshot,
-    )
+    yield OperationCompleteEvent(operation=OperationType.STORAGE_LIST, success=True, data=snapshot)
 
 
 def stream_predownload_model(
@@ -536,14 +516,9 @@ def stream_predownload_model(
         operation=OperationType.STORAGE_PREDOWNLOAD,
         detail=" ".join(cmd),
     )
-    yield LogEvent(
-        line=f"Running: {' '.join(cmd)}",
-        operation=OperationType.STORAGE_PREDOWNLOAD,
-    )
+    yield LogEvent(line=f"Running: {' '.join(cmd)}", operation=OperationType.STORAGE_PREDOWNLOAD)
 
-    for event in ModalBackend.run_modal_script_entrypoint(
-        script, entrypoint, args=args, env=env
-    ):
+    for event in ModalBackend.run_modal_script_entrypoint(script, entrypoint, args=args, env=env):
         if isinstance(event, OperationCompleteEvent):
             yield OperationCompleteEvent(
                 operation=OperationType.STORAGE_PREDOWNLOAD,
@@ -560,11 +535,7 @@ def stream_predownload_model(
                 recoverable=event.recoverable,
             )
         elif isinstance(event, LogEvent):
-            yield LogEvent(
-                line=event.line,
-                stream=event.stream,
-                operation=OperationType.STORAGE_PREDOWNLOAD,
-            )
+            yield LogEvent(line=event.line, stream=event.stream, operation=OperationType.STORAGE_PREDOWNLOAD)
         else:
             yield event
 
@@ -576,9 +547,7 @@ def stream_delete_stored_model(
     vllm_volume: str = VLLM_STORAGE_VOLUME,
 ) -> EventStream:
     """Delete cached storage artifacts for a selected model."""
-    targets = storage_delete_targets(
-        model, llamacpp_volume=llamacpp_volume, vllm_volume=vllm_volume
-    )
+    targets = storage_delete_targets(model, llamacpp_volume=llamacpp_volume, vllm_volume=vllm_volume)
     if not targets:
         yield from fail_operation(
             OperationType.STORAGE_DELETE,
@@ -593,13 +562,8 @@ def stream_delete_stored_model(
         detail=f"Deleting {model.model_id}",
     )
     for volume_name, remote_path, recursive in targets:
-        yield LogEvent(
-            line=f"Deleting {remote_path} from {volume_name}",
-            operation=OperationType.STORAGE_DELETE,
-        )
-        for event in ModalBackend.run_volume_remove(
-            volume_name, remote_path, recursive=recursive
-        ):
+        yield LogEvent(line=f"Deleting {remote_path} from {volume_name}", operation=OperationType.STORAGE_DELETE)
+        for event in ModalBackend.run_volume_remove(volume_name, remote_path, recursive=recursive):
             if isinstance(event, OperationCompleteEvent):
                 if not event.success:
                     yield OperationCompleteEvent(
@@ -620,11 +584,7 @@ def stream_delete_stored_model(
                 )
                 return
             if isinstance(event, LogEvent):
-                yield LogEvent(
-                    line=event.line,
-                    stream=event.stream,
-                    operation=OperationType.STORAGE_DELETE,
-                )
+                yield LogEvent(line=event.line, stream=event.stream, operation=OperationType.STORAGE_DELETE)
             else:
                 yield event
 

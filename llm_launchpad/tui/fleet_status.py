@@ -305,9 +305,7 @@ def fetch_serving_snapshot_detailed(
     if not can_report_traffic(row, explicit=explicit):
         if not explicit and is_passively_monitored(row):
             return MetricsFetchResult(error="passive scale-to-zero endpoint")
-        return MetricsFetchResult(
-            error=f"endpoint is not serving ({(row.state or 'unknown').strip().lower()})"
-        )
+        return MetricsFetchResult(error=f"endpoint is not serving ({(row.state or 'unknown').strip().lower()})")
     base_url, _was_derived = resolve_openai_base_url(row, username=username)
     if not base_url:
         return MetricsFetchResult(error="endpoint did not return metrics (no endpoint URL)")
@@ -330,22 +328,13 @@ def fetch_serving_snapshot_detailed(
     )
     timeout = _EXPLICIT_METRICS_TIMEOUT_SECONDS if explicit else _METRICS_TIMEOUT_SECONDS
     try:
-        response = _http_get_metrics(
-            requests,
-            host_root + METRICS_PATH,
-            headers=headers,
-            timeout=timeout,
-        )
+        response = _http_get_metrics(requests, host_root + METRICS_PATH, headers=headers, timeout=timeout)
     except Exception as exc:
         # A transport failure says nothing about whether metrics are served.
         detail = str(exc).strip()
         if "timed out" in detail.lower() or "timeout" in detail.lower():
-            return MetricsFetchResult(
-                error=f"endpoint did not return metrics (timed out after {int(timeout)}s)"
-            )
-        return MetricsFetchResult(
-            error=f"endpoint did not return metrics ({clip(detail, 48) or type(exc).__name__})"
-        )
+            return MetricsFetchResult(error=f"endpoint did not return metrics (timed out after {int(timeout)}s)")
+        return MetricsFetchResult(error=f"endpoint did not return metrics ({clip(detail, 48) or type(exc).__name__})")
 
     status = getattr(response, "status_code", 0)
     if not 200 <= status < 300:
@@ -357,10 +346,7 @@ def fetch_serving_snapshot_detailed(
             404: "HTTP 404 — /metrics unavailable",
             501: "HTTP 501 — /metrics disabled",
         }.get(status, f"HTTP {status}")
-        return MetricsFetchResult(
-            error=f"endpoint did not return metrics ({hint})",
-            status_code=status,
-        )
+        return MetricsFetchResult(error=f"endpoint did not return metrics ({hint})", status_code=status)
 
     stats = stats_from_metrics(getattr(response, "text", "") or "", row.backend)
     if not stats.has_readings:

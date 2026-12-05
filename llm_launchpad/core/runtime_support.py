@@ -22,13 +22,9 @@ LLAMACPP_SUPPORT_MANIFEST_FILENAME = "llamacpp_runtime_support.json"
 # one budget would deploy against another and invalidate its placement.
 DEFAULT_MTP_DRAFT_TOKENS = 3
 
-_ARCHITECTURE_ROW_RE = re.compile(
-    r'\{\s*(LLM_ARCH_[A-Z0-9_]+)\s*,\s*"([^"]+)"\s*\}'
-)
+_ARCHITECTURE_ROW_RE = re.compile(r'\{\s*(LLM_ARCH_[A-Z0-9_]+)\s*,\s*"([^"]+)"\s*\}')
 _IGNORED_ARCHITECTURE_ENUMS = {"LLM_ARCH_CLIP", "LLM_ARCH_UNKNOWN"}
-_MODEL_SYMBOL_RE = re.compile(
-    r"\b(?:llm|llama)_(?:model|build)_([a-z0-9_]+)\b"
-)
+_MODEL_SYMBOL_RE = re.compile(r"\b(?:llm|llama)_(?:model|build)_([a-z0-9_]+)\b")
 
 
 class RuntimeCompatibility(str, Enum):
@@ -101,17 +97,12 @@ def extract_llamacpp_mtp_architectures(
     for source in model_sources:
         # Newer releases read the NextN count centrally. A graph dispatch
         # that throws (as on DeepSeek 4.1) does not implement native MTP.
-        dispatches_mtp = re.search(
-            r"LLM_GRAPH_TYPE_DECODER_MTP\s*\)\s*\{\s*return std::make_unique<graph_mtp>",
-            source,
-        )
+        dispatches_mtp = re.search(r"LLM_GRAPH_TYPE_DECODER_MTP\s*\)\s*\{\s*return std::make_unique<graph_mtp>", source)
         legacy_mtp = "LLM_KV_NEXTN_PREDICT_LAYERS" in source and "LLM_GRAPH_TYPE_DECODER_MTP" in source
         if not (dispatches_mtp or legacy_mtp):
             continue
         for symbol in _MODEL_SYMBOL_RE.findall(source):
-            architecture = architecture_by_symbol.get(
-                re.sub(r"[^a-z0-9]+", "", symbol.casefold())
-            )
+            architecture = architecture_by_symbol.get(re.sub(r"[^a-z0-9]+", "", symbol.casefold()))
             if architecture:
                 supported.add(architecture)
     return sorted(supported)
@@ -133,9 +124,7 @@ def load_llamacpp_support_manifest(architecture: str | None = None) -> LlamaCppS
 
     schema_version = positive_int(payload.get("schema_version"))
     if schema_version not in {1, 2}:
-        raise RuntimeError(
-            f"Unsupported llama.cpp support manifest schema: {schema_version!r}"
-        )
+        raise RuntimeError(f"Unsupported llama.cpp support manifest schema: {schema_version!r}")
 
     runtime_id = _required_string(payload, "runtime_id")
     runtime_build = _required_string(payload, "runtime_build")
@@ -321,8 +310,4 @@ def _optional_string(value: Any) -> str | None:
 def _string_set(value: Any) -> frozenset[str]:
     if not isinstance(value, list):
         return frozenset()
-    return frozenset(
-        text
-        for item in value
-        if (text := _optional_string(item)) is not None
-    )
+    return frozenset(text for item in value if (text := _optional_string(item)) is not None)

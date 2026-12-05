@@ -247,9 +247,7 @@ class VastBackend:
             if response.status_code in {401, 403}:
                 raise VastApiError("Vast rejected the API key or its permissions.")
             if response.status_code == 429:
-                raise VastApiError(
-                    "Vast rate limit reached. Wait briefly and retry.", status_code=429
-                )
+                raise VastApiError("Vast rate limit reached. Wait briefly and retry.", status_code=429)
             if not 200 <= response.status_code < 300:
                 # Vast explains its rejections in the body, but a response can
                 # echo the request back -- environment and startup script
@@ -322,9 +320,7 @@ class VastBackend:
     def list_offers(self, query: VastOfferQuery | None = None) -> list[VastOffer]:
         """Fetch a bounded preview of eligible offers, with unknown prices last."""
         query = query or VastOfferQuery()
-        payload = self._request(
-            "POST", "/bundles/", vast_offer_search_payload(query), idempotent=True
-        )
+        payload = self._request("POST", "/bundles/", vast_offer_search_payload(query), idempotent=True)
         raw = payload.get("offers")
         if not isinstance(raw, list):
             raise VastApiError("Vast offer response must contain an offers list.")

@@ -103,10 +103,7 @@ def _summary_fragments(row: ProviderBilling) -> list[str]:
         # is why a healthy-looking credit figure will not start a rental.
         fragments.append(f"[$warning]owed {format_money(row.owed_usd)}[/$warning]")
 
-    fragments.extend(
-        f"{escape(charge.label)} {format_money(charge.amount_usd)}"
-        for charge in row.charges
-    )
+    fragments.extend(f"{escape(charge.label)} {format_money(charge.amount_usd)}" for charge in row.charges)
     return fragments
 
 
@@ -133,9 +130,7 @@ def _detail_lines(
         if row.credits_applied_usd is not None:
             lines.append(f"credits used this month {format_money(row.credits_applied_usd)}")
         if row.status is BillingStatus.READY:
-            lines.append(
-                f"[underline link='{_MODAL_USAGE_BILLING_URL}']Credit balance in Modal dashboard[/]"
-            )
+            lines.append(f"[underline link='{_MODAL_USAGE_BILLING_URL}']Credit balance in Modal dashboard[/]")
         lines.extend(storage_estimate)
     return lines
 
@@ -185,9 +180,7 @@ def render_provider_billing(
             continue
         lines.append(line)
 
-        lines.extend(
-            f"[dim]  {detail}[/dim]" for detail in _detail_lines(row, storage_estimate)
-        )
+        lines.extend(f"[dim]  {detail}[/dim]" for detail in _detail_lines(row, storage_estimate))
     return "\n".join(lines)
 
 
@@ -225,7 +218,5 @@ def render_provider_billing_inline(
     if storage_snapshot is not None:
         estimate = estimate_monthly_storage_cost(storage_snapshot)
         if estimate.estimated_monthly_cost_usd > 0:
-            parts.append(
-                f"[dim]cache {format_money(estimate.estimated_monthly_cost_usd)}/mo[/dim]"
-            )
+            parts.append(f"[dim]cache {format_money(estimate.estimated_monthly_cost_usd)}/mo[/dim]")
     return "  [dim]·[/dim]  ".join(parts)

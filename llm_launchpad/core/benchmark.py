@@ -448,9 +448,7 @@ def _extract_metrics_from_csv(csv_path: Path) -> dict[str, float | None]:
             if metric_name is None:
                 continue
             if metric_name in {"output_token_throughput", "request_throughput", "request_count"}:
-                metrics[metric_name] = _coerce_float(
-                    _first_present(row, ("avg", "value", "Value", "mean"))
-                )
+                metrics[metric_name] = _coerce_float(_first_present(row, ("avg", "value", "Value", "mean")))
                 continue
             for stat in ("avg", "p50", "p90", "p99"):
                 key = f"{metric_name}_{stat}"

@@ -1005,17 +1005,11 @@ class ComputeConfiguration:
 
     @property
     def gpu_count_min(self) -> int:
-        return min(
-            (row.gpu_count_min for row in self._fulfillable_placements()),
-            default=1,
-        )
+        return min((row.gpu_count_min for row in self._fulfillable_placements()), default=1)
 
     @property
     def gpu_count_max(self) -> int:
-        return max(
-            (row.gpu_count_max for row in self._fulfillable_placements()),
-            default=1,
-        )
+        return max((row.gpu_count_max for row in self._fulfillable_placements()), default=1)
 
     @property
     def total_vram_max_gb(self) -> float:
@@ -1023,17 +1017,11 @@ class ComputeConfiguration:
 
     @property
     def live_placement_count(self) -> int:
-        return sum(
-            row.availability == QuoteAvailability.AVAILABLE and not row.is_spot
-            for row in self.placements
-        )
+        return sum(row.availability == QuoteAvailability.AVAILABLE and not row.is_spot for row in self.placements)
 
     @property
     def has_on_demand_capacity(self) -> bool:
-        return any(
-            row.availability == QuoteAvailability.UNKNOWN and not row.is_spot
-            for row in self.placements
-        )
+        return any(row.availability == QuoteAvailability.UNKNOWN and not row.is_spot for row in self.placements)
 
     @property
     def spot_placement_count(self) -> int:
@@ -1236,9 +1224,7 @@ class MemoryUnits:
 VAST_RAW_MIB = MemoryUnits(id="vast-raw-mib", display_name="Vast raw MiB", gib_per_unit=1.0 / 1024.0)
 #: Vast marketplace browser labels divide those MiB by 1000, mirroring the
 #: official CLI display convention.
-VAST_DISPLAY_GB = MemoryUnits(
-    id="vast-display-gb", display_name="Vast display GB", gib_per_unit=1000.0 / 1024.0
-)
+VAST_DISPLAY_GB = MemoryUnits(id="vast-display-gb", display_name="Vast display GB", gib_per_unit=1000.0 / 1024.0)
 #: Hugging Face reports file bytes; transfer and file-size displays use decimal GB.
 DECIMAL_GB = MemoryUnits(id="gb", display_name="GB", gib_per_unit=1.0 / 1.073741824)
 #: Runtime measurements and planner reserves are binary GiB.

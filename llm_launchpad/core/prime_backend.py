@@ -187,18 +187,10 @@ def _parse_prime_tunnel(payload: Any, *, credentials_required: bool) -> PrimeTun
         "HTTPS URL": url,
     }
     if credentials_required:
-        required.update(
-            {
-                "frpc token": frp_token,
-                "binding secret": binding_secret,
-                "server host": server_host,
-            }
-        )
+        required.update({"frpc token": frp_token, "binding secret": binding_secret, "server host": server_host,})
     missing = [label for label, value in required.items() if not value]
     if missing:
-        raise PrimeApiError(
-            "Prime Tunnel response is missing " + ", ".join(missing) + "."
-        )
+        raise PrimeApiError("Prime Tunnel response is missing " + ", ".join(missing) + ".")
     if not url.startswith("https://"):
         raise PrimeApiError("Prime Tunnel did not return an HTTPS URL.")
     raw_labels = payload.get("labels")
@@ -302,10 +294,7 @@ class PrimeBackend:
                 raise RuntimeError("ssh-keygen is required for Prime portable launches.") from exc
             if result.returncode != 0 or not result.stdout.strip():
                 raise RuntimeError("Could not derive the Prime bootstrap public SSH key.")
-            public_path.write_text(
-                f"{result.stdout.strip()} {PRIME_BOOTSTRAP_SSH_KEY_NAME}\n",
-                encoding="utf-8",
-            )
+            public_path.write_text(f"{result.stdout.strip()} {PRIME_BOOTSTRAP_SSH_KEY_NAME}\n", encoding="utf-8")
 
         try:
             os.chmod(private_path, 0o600)
@@ -409,9 +398,7 @@ class PrimeBackend:
         page_size = 100
         page = 1
         while True:
-            payload = self._request(
-                "GET", path, params={**query, "page": page, "page_size": page_size},
-            )
+            payload = self._request("GET", path, params={**query, "page": page, "page_size": page_size})
             payload = _dict(payload)
             page_rows = payload.get("items", [])
             yield from (item for item in page_rows if isinstance(item, dict))
@@ -454,13 +441,9 @@ class PrimeBackend:
         if size_gb <= 0:
             raise ValueError("Prime disk size must be greater than zero.")
         if offer.minimum_size_gb is not None and size_gb < offer.minimum_size_gb:
-            raise ValueError(
-                f"Prime disk size must be at least {offer.minimum_size_gb} GB."
-            )
+            raise ValueError(f"Prime disk size must be at least {offer.minimum_size_gb} GB.")
         if offer.maximum_size_gb is not None and size_gb > offer.maximum_size_gb:
-            raise ValueError(
-                f"Prime disk size must be at most {offer.maximum_size_gb} GB."
-            )
+            raise ValueError(f"Prime disk size must be at most {offer.maximum_size_gb} GB.")
         payload: dict[str, Any] = {
             "disk": {
                 "size": size_gb,
@@ -498,9 +481,7 @@ class PrimeBackend:
             page_rows = payload.get("data", []) if isinstance(payload, dict) else []
             rows.extend(row for row in page_rows if isinstance(row, dict))
             total = (
-                optional_float(
-                    payload.get("total_count", payload.get("totalCount"))
-                )
+                optional_float(payload.get("total_count", payload.get("totalCount")))
                 if isinstance(payload, dict)
                 else None
             )
@@ -592,9 +573,7 @@ class PrimeBackend:
         options = prime_provider_options(config)
         launch = resolve_prime_launch_spec(config)
         if not supports_prime_image(offer, launch.offer_image):
-            raise ValueError(
-                f"Prime offer {offer.id} does not support runtime image {launch.offer_image}."
-            )
+            raise ValueError(f"Prime offer {offer.id} does not support runtime image {launch.offer_image}.")
         raw = offer.raw
         pod: dict[str, Any] = {
             "name": config.app_name,
@@ -648,9 +627,7 @@ class PrimeBackend:
 
     @staticmethod
     def _bootstrap_script(config: DeploymentConfig, launch: PrimeLaunchSpec) -> str:
-        return build_bootstrap_script(
-            config, launch, PrimeBackend._bootstrap_docker_command(config, launch)
-        )
+        return build_bootstrap_script(config, launch, PrimeBackend._bootstrap_docker_command(config, launch))
 
     @staticmethod
     def _tunnel_config(tunnel: PrimeTunnel, *, local_port: int = 8000) -> str:
@@ -714,9 +691,7 @@ class PrimeBackend:
 
     def _ssh_args(self, pod: dict[str, Any]) -> list[str]:
         if not self.ssh_private_key_path.exists():
-            raise ValueError(
-                "Launchpad's Prime bootstrap SSH key is missing; the pod cannot be managed."
-            )
+            raise ValueError("Launchpad's Prime bootstrap SSH key is missing; the pod cannot be managed.")
         target, port = self._ssh_connection(pod)
         pod_id = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(pod.get("id") or "pod"))
         PRIME_KNOWN_HOSTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -807,12 +782,7 @@ class PrimeBackend:
         input_text: str | None = None,
         timeout: float = 60.0,
     ) -> subprocess.CompletedProcess[str]:
-        return self._run_ssh(
-            pod,
-            self._privileged_shell_command(command),
-            input_text=input_text,
-            timeout=timeout,
-        )
+        return self._run_ssh(pod, self._privileged_shell_command(command), input_text=input_text, timeout=timeout)
 
     def _run_privileged_ssh_bytes(
         self,
@@ -822,19 +792,12 @@ class PrimeBackend:
         input_data: bytes | None = None,
         timeout: float = 60.0,
     ) -> subprocess.CompletedProcess[bytes]:
-        return self._run_ssh_bytes(
-            pod,
-            self._privileged_shell_command(command),
-            input_data=input_data,
-            timeout=timeout,
-        )
+        return self._run_ssh_bytes(pod, self._privileged_shell_command(command), input_data=input_data, timeout=timeout)
 
     def _prepare_remote_runtime_dir(self, pod: dict[str, Any], filename: str) -> str:
         if not re.fullmatch(r"[a-z][a-z0-9_.-]*", filename):
             raise ValueError(f"Invalid Prime runtime filename: {filename}")
-        directory = self._run_privileged_ssh(
-            pod, f"install -d -m 700 {PRIME_RUNTIME_ROOT}"
-        )
+        directory = self._run_privileged_ssh(pod, f"install -d -m 700 {PRIME_RUNTIME_ROOT}")
         if directory.returncode != 0:
             raise RuntimeError(
                 "Could not prepare the Prime runtime directory: "
@@ -851,9 +814,7 @@ class PrimeBackend:
         mode: str,
     ) -> None:
         path = self._prepare_remote_runtime_dir(pod, filename)
-        written = self._run_privileged_ssh(
-            pod, f"umask 077; cat > {path}", input_text=content
-        )
+        written = self._run_privileged_ssh(pod, f"umask 077; cat > {path}", input_text=content)
         if written.returncode != 0:
             raise RuntimeError(
                 f"Could not upload {filename} to the Prime pod: "
@@ -873,13 +834,9 @@ class PrimeBackend:
         timeout: float = 180.0,
     ) -> None:
         path = self._prepare_remote_runtime_dir(pod, filename)
-        written = self._run_privileged_ssh_bytes(
-            pod, f"umask 077; cat > {path}", input_data=content, timeout=timeout
-        )
+        written = self._run_privileged_ssh_bytes(pod, f"umask 077; cat > {path}", input_data=content, timeout=timeout)
         if written.returncode != 0:
-            detail = (written.stderr or written.stdout or b"").decode(
-                "utf-8", "replace"
-            ).strip()
+            detail = (written.stderr or written.stdout or b"").decode("utf-8", "replace").strip()
             raise RuntimeError(f"Could not upload {filename} to the Prime pod: {detail}")
         changed = self._run_privileged_ssh(pod, f"chmod {mode} {path}")
         if changed.returncode != 0:
@@ -894,21 +851,11 @@ class PrimeBackend:
         """Upload and asynchronously start a portable inference runtime."""
         launch = resolve_prime_launch_spec(config)
         if launch.build_recipe:
-            self._write_remote_runtime_file(
-                pod, "runtime.dockerfile", launch.build_recipe, mode="644"
-            )
-        self._write_remote_runtime_file(
-            pod, "runtime.env", self._docker_env_file(config), mode="600"
-        )
-        self._write_remote_runtime_file(
-            pod, "expected-bytes", f"{self._expected_model_bytes(config)}\n", mode="644"
-        )
-        self._write_remote_runtime_file(
-            pod, "probe.curl", self._probe_config(config), mode="600"
-        )
-        self._write_remote_runtime_file(
-            pod, "bootstrap.sh", self._bootstrap_script(config, launch), mode="700"
-        )
+            self._write_remote_runtime_file(pod, "runtime.dockerfile", launch.build_recipe, mode="644")
+        self._write_remote_runtime_file(pod, "runtime.env", self._docker_env_file(config), mode="600")
+        self._write_remote_runtime_file(pod, "expected-bytes", f"{self._expected_model_bytes(config)}\n", mode="644")
+        self._write_remote_runtime_file(pod, "probe.curl", self._probe_config(config), mode="600")
+        self._write_remote_runtime_file(pod, "bootstrap.sh", self._bootstrap_script(config, launch), mode="700")
         started = self._run_privileged_ssh(
             pod,
             (
@@ -940,9 +887,7 @@ class PrimeBackend:
         )
 
         key_path = f"{PRIME_RUNTIME_ROOT}/prime-api-key"
-        self._write_remote_runtime_file(
-            pod, "prime-api-key", f"{self.config.api_key}\n", mode="600"
-        )
+        self._write_remote_runtime_file(pod, "prime-api-key", f"{self.config.api_key}\n", mode="600")
         script = watchdog_script(
             WatchdogSpec(
                 metrics_url="http://127.0.0.1:8000/metrics",
@@ -960,10 +905,7 @@ class PrimeBackend:
         self._write_remote_runtime_file(pod, WATCHDOG_SCRIPT_NAME, script, mode="700")
         started = self._run_privileged_ssh(pod, start_command(PRIME_RUNTIME_ROOT))
         if started.returncode != 0:
-            raise RuntimeError(
-                "Could not start the idle watchdog: "
-                f"{(started.stderr or started.stdout).strip()}"
-            )
+            raise RuntimeError("Could not start the idle watchdog: " f"{(started.stderr or started.stdout).strip()}")
 
     def _pod_frpc_arch(self, pod: dict[str, Any]) -> str:
         from .prime_frpc import normalize_frpc_arch
@@ -1005,9 +947,7 @@ class PrimeBackend:
         if probe.returncode == 0 and "ready" in (probe.stdout or ""):
             return
         binary = ensure_cached_frpc(arch)
-        self._write_remote_runtime_bytes(
-            pod, "frpc", binary.read_bytes(), mode="755", timeout=180
-        )
+        self._write_remote_runtime_bytes(pod, "frpc", binary.read_bytes(), mode="755", timeout=180)
 
     def start_tunnel(
         self,
@@ -1023,9 +963,7 @@ class PrimeBackend:
             self._tunnel_config(tunnel, local_port=local_port),
             mode="600",
         )
-        self._write_remote_runtime_file(
-            pod, PRIME_TUNNEL_ID_NAME, f"{tunnel.tunnel_id}\n", mode="600"
-        )
+        self._write_remote_runtime_file(pod, PRIME_TUNNEL_ID_NAME, f"{tunnel.tunnel_id}\n", mode="600")
         arch = self._pod_frpc_arch(pod)
         cache_filename = self._frpc_cache_filename(arch)
         self._ensure_remote_frpc(pod, arch)
@@ -1035,21 +973,15 @@ class PrimeBackend:
             self._tunnel_start_script(cache_filename=cache_filename),
             mode="700",
         )
-        started = self._run_privileged_ssh(
-            pod, f"{PRIME_RUNTIME_ROOT}/tunnel-bootstrap.sh", timeout=60
-        )
+        started = self._run_privileged_ssh(pod, f"{PRIME_RUNTIME_ROOT}/tunnel-bootstrap.sh", timeout=60)
         if started.returncode != 0:
             detail = (started.stderr or started.stdout).strip()
-            raise RuntimeError(
-                "Could not start Prime Tunnel: " + self._redact_runtime_log(detail)
-            )
+            raise RuntimeError("Could not start Prime Tunnel: " + self._redact_runtime_log(detail))
 
     def tunnel_runtime_logs(self, pod: dict[str, Any], tail: int = 50) -> list[str]:
         """Return sanitized Prime Tunnel client logs from the pod."""
         count = min(500, max(1, int(tail)))
-        result = self._run_privileged_ssh(
-            pod, f"tail -n {count} {PRIME_TUNNEL_LOG_PATH}", timeout=20
-        )
+        result = self._run_privileged_ssh(pod, f"tail -n {count} {PRIME_TUNNEL_LOG_PATH}", timeout=20)
         lines = (result.stdout or result.stderr).splitlines()
         return [self._redact_runtime_log(line) for line in lines]
 
@@ -1120,10 +1052,7 @@ class PrimeBackend:
             )
         if container_state in {"exited", "dead", "removing"}:
             logs = self.bootstrap_runtime_logs(pod, tail=30)
-            detail = runtime_failure_detail(
-                logs,
-                f"runtime container is {container_state} (exit code {exit_code})",
-            )
+            detail = runtime_failure_detail(logs, f"runtime container is {container_state} (exit code {exit_code})")
             return False, True, detail
         if container_state == "running":
             network = ""
@@ -1149,9 +1078,7 @@ class PrimeBackend:
             except RuntimeError:
                 progress = None
             if progress is not None and progress.returncode == 0:
-                network, cache_bytes, expected_bytes = self._parse_runtime_progress_output(
-                    progress.stdout or ""
-                )
+                network, cache_bytes, expected_bytes = self._parse_runtime_progress_output(progress.stdout or "")
             return False, False, self._runtime_load_detail(
                 network=network,
                 cache_bytes=cache_bytes,
@@ -1171,9 +1098,7 @@ class PrimeBackend:
         )
         if bootstrap.returncode != 0:
             return False, False, "pulling the runtime image"
-        exit_status, building, percent = self._parse_runtime_image_progress(
-            bootstrap.stdout or ""
-        )
+        exit_status, building, percent = self._parse_runtime_image_progress(bootstrap.stdout or "")
         if exit_status not in {"", "0"}:
             logs = self.bootstrap_runtime_logs(pod, tail=30)
             detail = logs[-1] if logs else "runtime bootstrap failed"
@@ -1192,9 +1117,7 @@ class PrimeBackend:
     ) -> bool | None:
         observed = max(0, cache_bytes)
         if observed <= 0:
-            rx = PrimeBackend._parse_docker_byte_count(
-                (network or "").split("/", 1)[0].strip()
-            )
+            rx = PrimeBackend._parse_docker_byte_count((network or "").split("/", 1)[0].strip())
             observed = rx or 0
         key = str(pod.get("id") or pod.get("name") or "")
         previous = self._runtime_byte_samples.get(key)

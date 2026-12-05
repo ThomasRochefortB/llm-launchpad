@@ -117,9 +117,7 @@ def vast_plan_for_offer(row: VastModelOffer, profile: QuickDeployProfile) -> Inf
             if row.costs.download_per_gb_usd is not None else None
         ),
     )
-    evaluation = evaluate_quote_cost(
-        quote, COST_SCENARIO_WORKDAY, includes_storage=True
-    )
+    evaluation = evaluate_quote_cost(quote, COST_SCENARIO_WORKDAY, includes_storage=True)
     return InferencePlan(
         recipe=row.recipe, quote=quote, assessment=row.assessment,
         estimated_monthly_cost_usd=evaluation.estimated_monthly_cost_usd,

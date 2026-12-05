@@ -10,9 +10,7 @@ from __future__ import annotations
 
 # Terminal or winding-down states. A row in one of these will not start serving
 # again on its own, so nothing should be derived from it as though it might.
-TERMINAL_DEPLOYMENT_STATES = frozenset(
-    {"stopped", "stopping", "terminated", "archived"}
-)
+TERMINAL_DEPLOYMENT_STATES = frozenset({"stopped", "stopping", "terminated", "archived"})
 
 
 def is_terminal_deployment_state(state: str) -> bool:

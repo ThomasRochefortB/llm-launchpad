@@ -26,11 +26,7 @@ PRIME_VRAM_HEADROOM_FACTOR = 1.05
 
 def _runtime_catalog() -> dict[str, Any]:
     try:
-        payload = json.loads(
-            files("llm_launchpad.data")
-            .joinpath("prime_runtime.json")
-            .read_text(encoding="utf-8")
-        )
+        payload = json.loads(files("llm_launchpad.data") .joinpath("prime_runtime.json") .read_text(encoding="utf-8"))
     except Exception:
         return {}
     return payload if isinstance(payload, dict) else {}
@@ -131,14 +127,8 @@ def resolve_prime_launch_spec(config: DeploymentConfig) -> PrimeLaunchSpec:
             container_image = runtime.image_ref
             build_recipe = llamacpp_build_recipe(config.gguf_architecture)
     if not container_image:
-        raise ValueError(
-            f"Prime {config.backend.value} portable runtime image is not configured."
-        )
-    return PrimeLaunchSpec(
-        offer_image=offer_image,
-        container_image=container_image,
-        build_recipe=build_recipe,
-    )
+        raise ValueError(f"Prime {config.backend.value} portable runtime image is not configured.")
+    return PrimeLaunchSpec(offer_image=offer_image, container_image=container_image, build_recipe=build_recipe)
 
 
 def prime_offer_id(payload: dict[str, Any]) -> str:
@@ -333,9 +323,7 @@ def supports_prime_image(offer: ComputeOffer, image: str) -> bool:
     """Return whether an availability row advertises one Prime image type."""
 
     wanted = image.strip().casefold()
-    return bool(wanted) and any(
-        candidate.strip().casefold() == wanted for candidate in offer.images
-    )
+    return bool(wanted) and any(candidate.strip().casefold() == wanted for candidate in offer.images)
 
 
 def prime_offer_matches_location(offer: ComputeOffer, location: str | None) -> bool:
@@ -405,10 +393,7 @@ def select_prime_offer(
 
     rows = list(offers)
     if offer_id:
-        match = next(
-            (row for row in rows if row.id.casefold() == offer_id.strip().casefold()),
-            None,
-        )
+        match = next((row for row in rows if row.id.casefold() == offer_id.strip().casefold()), None)
         if match is None:
             raise ValueError(f"Prime offer not found: {offer_id}")
         if gpu_type and match.gpu_type.casefold() != gpu_type.casefold():
@@ -421,18 +406,14 @@ def select_prime_offer(
             raise ValueError(f"Prime offer {offer_id} is not a GPU instance.")
         if not prime_offer_satisfies_vram(match, required_vram_gb, per_device_required_gib=per_device_required_gib):
             if per_device_required_gib is not None:
-                raise ValueError(
-                    f"Prime offer {offer_id} cannot provide {per_device_required_gib:.1f} GiB per GPU."
-                )
+                raise ValueError(f"Prime offer {offer_id} cannot provide {per_device_required_gib:.1f} GiB per GPU.")
             required = float(required_vram_gb or 0) * PRIME_VRAM_HEADROOM_FACTOR
             raise ValueError(
                 f"Prime offer {offer_id} does not provide the required "
                 f"~{required:.1f} GB of GPU memory."
             )
         if not supports_prime_image(match, required_image):
-            raise ValueError(
-                f"Prime offer {offer_id} does not support runtime image {required_image}."
-            )
+            raise ValueError(f"Prime offer {offer_id} does not support runtime image {required_image}.")
         if match.is_spot:
             raise ValueError(f"Prime offer {offer_id} is a spot instance.")
         if match.is_variable_price:

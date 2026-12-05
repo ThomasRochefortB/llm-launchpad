@@ -87,17 +87,9 @@ def get_modal_auth_status() -> ModalAuthStatus:
     try:
         result = _run_modal_command("token", "info")
     except subprocess.TimeoutExpired:
-        return ModalAuthStatus(
-            authenticated=False,
-            profile=profile,
-            error="Timed out checking Modal authentication",
-        )
+        return ModalAuthStatus(authenticated=False, profile=profile, error="Timed out checking Modal authentication")
     except Exception as exc:
-        return ModalAuthStatus(
-            authenticated=False,
-            profile=profile,
-            error=str(exc),
-        )
+        return ModalAuthStatus(authenticated=False, profile=profile, error=str(exc))
 
     if result is None:
         return ModalAuthStatus(

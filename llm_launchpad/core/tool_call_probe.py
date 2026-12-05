@@ -81,18 +81,14 @@ def classify_tool_call_response(payload: Any) -> ToolCallProbeResult:
                 TOOL_CALLING_FAILED,
                 "the model wrote the tool call as text; the server did not parse it",
             )
-        return ToolCallProbeResult(
-            TOOL_CALLING_FAILED, "the model answered in text instead of calling the tool"
-        )
+        return ToolCallProbeResult(TOOL_CALLING_FAILED, "the model answered in text instead of calling the tool")
     if not isinstance(calls, list) or not isinstance(calls[0], dict):
         return ToolCallProbeResult(TOOL_CALLING_FAILED, "tool_calls entry was malformed")
     function = calls[0].get("function")
     if not isinstance(function, dict):
         return ToolCallProbeResult(TOOL_CALLING_FAILED, "tool call had no function object")
     if function.get("name") != _PROBE_TOOL:
-        return ToolCallProbeResult(
-            TOOL_CALLING_FAILED, f"the model called an unknown tool {function.get('name')!r}"
-        )
+        return ToolCallProbeResult(TOOL_CALLING_FAILED, f"the model called an unknown tool {function.get('name')!r}")
     arguments = function.get("arguments")
     try:
         parsed = json.loads(arguments) if isinstance(arguments, str) else arguments
@@ -135,9 +131,7 @@ def verify_tool_calling(
             if response.status_code >= 400:
                 body = (response.text or "").strip().replace("\n", " ")
                 # A rejected request is deterministic; asking again won't help.
-                return ToolCallProbeResult(
-                    TOOL_CALLING_FAILED, f"HTTP {response.status_code}: {body[:200]}"
-                )
+                return ToolCallProbeResult(TOOL_CALLING_FAILED, f"HTTP {response.status_code}: {body[:200]}")
             result = classify_tool_call_response(response.json())
             if result.passed:
                 return result

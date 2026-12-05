@@ -65,10 +65,7 @@ class VastPreviewScreen(CopyEnabledScreen):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="vast-scroll"):
-            yield Static(
-                screen_title("Vast.ai rentals", "Browse verified on-demand offers"),
-                id="vast-title",
-            )
+            yield Static(screen_title("Vast.ai rentals", "Browse verified on-demand offers"), id="vast-title")
             yield Static("API key [dim](blank uses configured key)[/dim]", classes="form-label")
             yield Input(password=True, placeholder="Paste Vast API key", id="vast-key")
             with Horizontal(classes="vast-actions"):

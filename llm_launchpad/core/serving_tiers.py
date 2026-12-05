@@ -129,13 +129,7 @@ def _single_stream_tps(plan: InferencePlan) -> float:
 
 
 def _aggregate_tps(plan: InferencePlan) -> float:
-    return max(
-        (
-            point.aggregate_output_tokens_per_second or 0.0
-            for point in _performance_points(plan)
-        ),
-        default=0.0,
-    )
+    return max((point.aggregate_output_tokens_per_second or 0.0 for point in _performance_points(plan)), default=0.0)
 
 
 def _throughput(plan: InferencePlan, objective: ServingObjective) -> float:
@@ -343,9 +337,7 @@ def _saver_tier(
     ]
     if not priced_lower or not priced_primary:
         return ()
-    cheapest_lower = min(
-        priced_lower, key=lambda plan: _comparison_price(plan) or 0.0
-    )
+    cheapest_lower = min(priced_lower, key=lambda plan: _comparison_price(plan) or 0.0)
     floor_price = min(_comparison_price(plan) or 0.0 for plan in priced_primary)
     saver_price = _comparison_price(cheapest_lower) or 0.0
     if not floor_price or saver_price > floor_price * (1.0 - SAVER_MIN_SAVING):
@@ -422,9 +414,7 @@ def _scoped_against_saver(
         scope = quant_quality_label(tier.plan.recipe.quant) or "this quality"
         detail = _describe_tradeoff(tier.plan, baseline, objective)
         parts = [text for text in (_also_clause(tier.also, scope), detail) if text]
-        rescoped.append(
-            replace(tier, tradeoff=" · ".join(parts) if parts else None)
-        )
+        rescoped.append(replace(tier, tradeoff=" · ".join(parts) if parts else None))
     return tuple(rescoped)
 
 
@@ -469,9 +459,7 @@ def reduced_quality_note(tiers: Sequence[ServingTier]) -> str | None:
     degradation is exactly as silent as the kind this module set out to avoid.
     """
 
-    return _quality_floor_note(
-        [tier.plan.recipe.quant for tier in tiers if tier.key != SAVER]
-    )
+    return _quality_floor_note([tier.plan.recipe.quant for tier in tiers if tier.key != SAVER])
 
 
 def reduced_quality_plan_note(plans: Sequence[InferencePlan]) -> str | None:

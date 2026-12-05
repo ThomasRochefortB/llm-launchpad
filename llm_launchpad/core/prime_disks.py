@@ -162,11 +162,7 @@ def disk_matches_gpu_offer(disk: StoredPrimeDisk | PrimeDiskOffer, offer: Comput
 
 
 def _disk_stock_unavailable(stock_status: str | None) -> bool:
-    normalized = re.sub(
-        r"[^a-z0-9]+",
-        "_",
-        (stock_status or "available").casefold(),
-    ).strip("_")
+    normalized = re.sub(r"[^a-z0-9]+", "_", (stock_status or "available").casefold()).strip("_")
     return normalized in {
         "unavailable",
         "out_of_stock",
@@ -223,10 +219,7 @@ def _required_cache_disk_gb(weights_gb: float) -> int:
     at, and what a remembered one has to clear to be reused.
     """
 
-    return max(
-        PRIME_CACHE_DISK_MIN_GB,
-        int(weights_gb * PRIME_CACHE_DISK_HEADROOM_FACTOR + 0.999),
-    )
+    return max(PRIME_CACHE_DISK_MIN_GB, int(weights_gb * PRIME_CACHE_DISK_HEADROOM_FACTOR + 0.999))
 
 
 def cache_disk_size_gb(
@@ -394,20 +387,13 @@ def _create_cache_disk(
     if disk_offer is None:
         any_offer = matching_disk_offer(all_offers, gpu_offer) if required_gb is not None else None
         if any_offer is not None and any_offer.maximum_size_gb is not None and required_gb is not None:
-            _record(
-                f"max disk size {any_offer.maximum_size_gb} GB is smaller than the "
-                f"{required_gb} GB required"
-            )
+            _record(f"max disk size {any_offer.maximum_size_gb} GB is smaller than the " f"{required_gb} GB required")
         else:
             _record(f"no disk product in {gpu_offer.data_center or gpu_offer.region or 'this location'}")
         return None
     size_gb = cache_disk_size_gb(disk_offer, config)
     try:
-        created = backend.create_disk(
-            disk_offer,
-            size_gb=size_gb,
-            name=PRIME_CACHE_DISK_NAME,
-        )
+        created = backend.create_disk(disk_offer, size_gb=size_gb, name=PRIME_CACHE_DISK_NAME)
     except Exception as exc:
         log_exception(f"Could not create a {size_gb} GB Prime cache disk")
         _record(f"creating a {size_gb} GB disk failed ({exc})")
@@ -467,28 +453,15 @@ def resolve_prime_offer_and_disk(
     if options.auto_disk:
         stored_disks = list(reversed(load_stored_prime_disks(store_path)))
         for stored in stored_disks:
-            offer = _try_offer_for_disk(
-                backend,
-                stored,
-                config,
-                options,
-                required_image,
-                store_path,
-            )
+            offer = _try_offer_for_disk(backend, stored, config, options, required_image, store_path)
             if offer is None:
                 continue
             remember_prime_disk(stored, store_path)
             location = stored.data_center or stored.region or stored.provider_name or "-"
-            messages.append(
-                f"Reusing Prime cache disk {stored.id} ({location})"
-            )
+            messages.append(f"Reusing Prime cache disk {stored.id} ({location})")
             return offer, stored.id, messages
 
-    offers = backend.list_offers(
-        gpu_type=config.gpu_type,
-        gpu_count=config.gpu_count,
-        region=options.region,
-    )
+    offers = backend.list_offers(gpu_type=config.gpu_type, gpu_count=config.gpu_count, region=options.region)
     offer = select_prime_offer(offers, **select_kw)
     if not options.auto_disk:
         return offer, None, messages
@@ -497,10 +470,7 @@ def resolve_prime_offer_and_disk(
     created = _create_cache_disk(backend, offer, config, disk_reasons)
     if created is None:
         reason = f": {disk_reasons[0]}" if disk_reasons else ""
-        messages.append(
-            "Prime cache disk unavailable; model weights will not persist "
-            f"across deploys{reason}"
-        )
+        messages.append("Prime cache disk unavailable; model weights will not persist " f"across deploys{reason}")
         return offer, None, messages
     try:
         disk_offers = backend.list_offers(
@@ -522,9 +492,7 @@ def resolve_prime_offer_and_disk(
         return offer, None, messages
     remember_prime_disk(created, store_path)
     location = created.data_center or created.region or created.provider_name or "-"
-    messages.append(
-        f"Created Prime cache disk {created.id} ({created.size_gb} GB, {location})"
-    )
+    messages.append(f"Created Prime cache disk {created.id} ({created.size_gb} GB, {location})")
     return offer, created.id, messages
 
 
@@ -620,13 +588,7 @@ def list_retained_prime_disks(
                 id=disk_id,
                 name=str(_disk_field(row, "name") or ""),
                 size_gb=size_gb,
-                location=str(
-                    _disk_field(
-                        row, "dataCenterId", "dataCenter", "data_center",
-                        "region", "country",
-                    )
-                    or ""
-                ),
+                location=str(_disk_field(row, "dataCenterId", "dataCenter", "data_center", "region", "country") or ""),
                 status=str(_disk_field(row, "status") or "").upper(),
                 managed=disk_id in managed,
                 price_per_hour_usd=_disk_price(row),

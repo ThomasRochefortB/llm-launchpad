@@ -49,9 +49,7 @@ class JobStatus:
     INTERRUPTED = "interrupted"
 
 
-TERMINAL_STATUSES = frozenset({
-    JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.INTERRUPTED,
-})
+TERMINAL_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.CANCELLED, JobStatus.INTERRUPTED,})
 ACTIVE_STATUSES = frozenset({JobStatus.PENDING, JobStatus.RUNNING})
 
 
@@ -284,9 +282,7 @@ class JobStore:
             conn = self._connect()
             try:
                 if include_terminal:
-                    rows = conn.execute(
-                        "SELECT id FROM jobs ORDER BY updated_at DESC LIMIT ?;", (limit,)
-                    ).fetchall()
+                    rows = conn.execute("SELECT id FROM jobs ORDER BY updated_at DESC LIMIT ?;", (limit,)).fetchall()
                 else:
                     rows = conn.execute(
                         "SELECT id FROM jobs WHERE status IN ('pending','running') ORDER BY updated_at DESC LIMIT ?;",
@@ -388,10 +384,7 @@ class JobStore:
         with self._lock:
             conn = self._connect()
             try:
-                conn.execute(
-                    "UPDATE jobs SET resource_app_id=NULL, updated_at=? WHERE id=?;",
-                    (time.time(), job_id),
-                )
+                conn.execute("UPDATE jobs SET resource_app_id=NULL, updated_at=? WHERE id=?;", (time.time(), job_id))
                 conn.commit()
             finally:
                 conn.close()

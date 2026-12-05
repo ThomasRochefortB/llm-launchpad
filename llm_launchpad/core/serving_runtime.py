@@ -359,9 +359,7 @@ def gguf_exec_command(
     quoted_path = shlex.quote(weights_args_path)
     arg_list = list(arguments)
     joined = shlex.join(arg_list)
-    pinned = joined.replace(
-        shlex.quote(GGUF_FILE_PLACEHOLDER), f'"${GGUF_FILE_VARIABLE}"'
-    )
+    pinned = joined.replace(shlex.quote(GGUF_FILE_PLACEHOLDER), f'"${GGUF_FILE_VARIABLE}"')
     # Dropping the value alone would leave a dangling flag for llama.cpp to
     # read the next argument as, so the pair goes together regardless of position.
     unpinned_args: list[str] = []
@@ -437,9 +435,7 @@ def _gguf_sidecar_setup(
 ) -> tuple[str, str]:
     from huggingface_hub import hf_hub_url
 
-    identity = hashlib.sha256(
-        f"{artifact.repo_id}@{artifact.revision}/{artifact.filename}".encode()
-    ).hexdigest()
+    identity = hashlib.sha256(f"{artifact.repo_id}@{artifact.revision}/{artifact.filename}".encode()).hexdigest()
     path = f"{directory}/{identity}{extension}"
     quoted = shlex.quote(path)
     url = hf_hub_url(artifact.repo_id, artifact.filename, revision=artifact.revision)

@@ -51,9 +51,7 @@ class FittedOptionList(OptionList):
             return
         # A narrow, short viewport pins the list to a few rows in the
         # stylesheet; an inline cap would override that, so leave it be.
-        if self.screen.has_class("viewport-minimal") and self.screen.has_class(
-            "viewport-short"
-        ):
+        if self.screen.has_class("viewport-minimal") and self.screen.has_class("viewport-short"):
             cap = None
         else:
             cap = min(max(self.option_count, 1) + _CHROME_ROWS, _DEFAULT_MAX_ROWS)

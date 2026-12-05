@@ -122,10 +122,7 @@ def runtime_props_evidence(payload: Any) -> LlamacppRuntimeEvidence:
     effective = extract_effective_context(payload)
     if effective is None:
         return LlamacppRuntimeEvidence(detail="/props reported no context size")
-    return LlamacppRuntimeEvidence(
-        effective_context_tokens=effective,
-        context_evidence=EvidenceLevel.OBSERVED,
-    )
+    return LlamacppRuntimeEvidence(effective_context_tokens=effective, context_evidence=EvidenceLevel.OBSERVED)
 
 
 def runtime_log_evidence(text: str) -> LlamacppRuntimeEvidence:

@@ -91,10 +91,7 @@ VOLUME_WARM_LOG_INTERVAL_SECONDS = _read_int_env("LLAMACPP_VOLUME_WARM_LOG_INTER
 HF_HUB_DISABLE_XET_DEFAULT = _read_bool_env("HF_HUB_DISABLE_XET", False)
 HF_XET_HIGH_PERFORMANCE_DEFAULT = _read_bool_env("HF_XET_HIGH_PERFORMANCE", True)
 LLAMA_CPP_IMAGE_REF = (
-    os.environ.get(
-        "LLAMA_CPP_IMAGE_REF",
-        "ghcr.io/ggml-org/llama.cpp:server-cuda-b12464",
-    ).strip()
+    os.environ.get("LLAMA_CPP_IMAGE_REF", "ghcr.io/ggml-org/llama.cpp:server-cuda-b12464").strip()
     or "ghcr.io/ggml-org/llama.cpp:server-cuda-b12464"
 )
 LLAMA_CPP_IMAGE_NO_CACHE = _read_optional_bool_env("LLAMA_CPP_IMAGE_NO_CACHE")
@@ -300,12 +297,7 @@ def _validate_cached_gguf_matches(
             return [], [f"incomplete split groups: {_describe_incomplete_split_groups(incomplete_groups)}"]
         return [], []
 
-    expected_sizes = _fetch_expected_gguf_sizes(
-        repo_id,
-        revision,
-        allow_patterns,
-        exclude_files=exclude_files,
-    )
+    expected_sizes = _fetch_expected_gguf_sizes(repo_id, revision, allow_patterns, exclude_files=exclude_files)
     if not expected_sizes:
         return [], [f"could not resolve expected GGUF sizes for repo {repo_id!r}"]
 
@@ -626,9 +618,7 @@ HYDRATION_MARKER_DIRNAME = ".llm-launchpad-hydrated"
 # ``or "marker"`` here would fold an explicit empty value back into the default,
 # making the documented skip mode unreachable while the error below went on
 # advertising it. Only an unset variable takes the default.
-LLAMACPP_HYDRATION_MODE = os.environ.get(
-    "LLAMACPP_HYDRATION_MODE", "marker"
-).strip().casefold()
+LLAMACPP_HYDRATION_MODE = os.environ.get("LLAMACPP_HYDRATION_MODE", "marker").strip().casefold()
 if LLAMACPP_HYDRATION_MODE not in {"", "marker", "always"}:
     raise RuntimeError(
         f"Environment variable LLAMACPP_HYDRATION_MODE must be one of "
@@ -653,9 +643,7 @@ def _hydration_marker_path(repo_id: str | None, snapshot: str | None) -> Path:
     """Location of the marker proving one snapshot's weights were hydrated."""
     repo_slug = _hub_repo_slug((repo_id or "").strip() or "unknown")
     snap = (snapshot or "").strip() or "unknown"
-    safe_snap = "".join(
-        ch if ch.isalnum() or ch in {"-", "_", "."} else "-" for ch in snap
-    ).strip("-.") or "unknown"
+    safe_snap = "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "-" for ch in snap).strip("-.") or "unknown"
     return (
         Path(HF_CACHE_DIR) / HYDRATION_MARKER_DIRNAME / repo_slug / f"{safe_snap}.json"
     )
@@ -713,9 +701,7 @@ def _write_hydration_marker(
             encoding="utf-8",
         )
         try:
-            if not modal.is_local() and str(marker_path.resolve()).startswith(
-                str(Path(HF_CACHE_DIR).resolve())
-            ):
+            if not modal.is_local() and str(marker_path.resolve()).startswith(str(Path(HF_CACHE_DIR).resolve())):
                 model_cache.commit()
         except Exception as exc:
             print(f"🦙 hydration marker commit skipped: {exc}")
@@ -758,10 +744,7 @@ def _warm_volume_paths(
     if not files:
         return
 
-    print(
-        f"🦙 warming {len(files)} volume file(s) ({total / (1024 ** 3):.2f}GiB) "
-        "before llama-server starts"
-    )
+    print(f"🦙 warming {len(files)} volume file(s) ({total / (1024 ** 3):.2f}GiB) " "before llama-server starts")
     started = time.time()
     done = 0
     last_log = started
@@ -785,10 +768,7 @@ def _warm_volume_paths(
                     last_log = now
     elapsed = max(time.time() - started, 1e-6)
     rate = (done / (1024 ** 2)) / elapsed
-    print(
-        f"🦙 volume warm complete: {done / (1024 ** 3):.2f}GiB in {elapsed:.1f}s "
-        f"({rate:.2f}MiB/s)"
-    )
+    print(f"🦙 volume warm complete: {done / (1024 ** 3):.2f}GiB in {elapsed:.1f}s " f"({rate:.2f}MiB/s)")
     if record_marker is not None:
         _write_hydration_marker(record_marker, files)
 
@@ -1033,10 +1013,7 @@ def _download_model_files(
             print(f"🦙 cached GGUF validation still failing for {repo_id}: {'; '.join(validation_errors)}")
             print(f"🦙 retrying download with force_download=True for {repo_id}")
 
-        print(
-            f"🦙 downloading {repo_id} (patterns: {allow_patterns}, revision: {revision}) "
-            f"into {HF_HUB_DIR}"
-        )
+        print(f"🦙 downloading {repo_id} (patterns: {allow_patterns}, revision: {revision}) " f"into {HF_HUB_DIR}")
 
         _snapshot_download_with_keepalive(
             repo_id=repo_id,
@@ -1142,12 +1119,7 @@ def _snapshot_download_with_keepalive(
     """
     if expected_sizes is None:
         try:
-            expected_sizes = _fetch_expected_gguf_sizes(
-                repo_id,
-                revision,
-                allow_patterns,
-                exclude_files=exclude_files,
-            )
+            expected_sizes = _fetch_expected_gguf_sizes(repo_id, revision, allow_patterns, exclude_files=exclude_files)
         except Exception:
             expected_sizes = {}
     total_expected_bytes = sum(expected_sizes.values())
@@ -1265,16 +1237,8 @@ def _estimate_completed_expected_gguf_size_fallback(
     allow_patterns: list[str],
 ) -> tuple[int, int]:
     if expected_sizes:
-        return _estimate_completed_expected_gguf_size(
-            repo_id=repo_id,
-            revision=revision,
-            expected_sizes=expected_sizes,
-        )
-    return _estimate_matched_snapshot_size(
-        repo_id=repo_id,
-        revision=revision,
-        allow_patterns=allow_patterns,
-    )
+        return _estimate_completed_expected_gguf_size(repo_id=repo_id, revision=revision, expected_sizes=expected_sizes)
+    return _estimate_matched_snapshot_size(repo_id=repo_id, revision=revision, allow_patterns=allow_patterns)
 
 
 def _estimate_matched_snapshot_size(
@@ -1353,12 +1317,7 @@ def _download_exact_gguf(
 
     def _run(env: dict[str, str]) -> tuple[int, str, str]:
         if heartbeat is None:
-            completed = subprocess.run(
-                [sys.executable, "-c", worker_code],
-                env=env,
-                capture_output=True,
-                text=True,
-            )
+            completed = subprocess.run([sys.executable, "-c", worker_code], env=env, capture_output=True, text=True)
             return completed.returncode, (completed.stdout or "").strip(), completed.stderr or ""
         keepalive = heartbeat
 
@@ -1467,10 +1426,7 @@ def predownload_model(
     return _download_model_files(repo_id, allow_patterns, revision)
 
 
-@app.function(
-    image=download_image,
-    volumes={cache_dir: model_cache},
-)
+@app.function(image=download_image, volumes={cache_dir: model_cache})
 def list_downloaded_models() -> list[dict[str, Any]]:
     """List cached llama.cpp GGUF entries from Hugging Face Hub cache layout."""
     grouped: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
@@ -1674,9 +1630,7 @@ def _resolve_model_entrypoint(
     if repo_id:
         snapshot_dir = _resolve_hub_snapshot_dir(repo_id, revision)
         if snapshot_dir is None:
-            raise RuntimeError(
-                f"No cached snapshot found for repo {repo_id!r} in HF cache {HF_HUB_DIR}"
-            )
+            raise RuntimeError(f"No cached snapshot found for repo {repo_id!r} in HF cache {HF_HUB_DIR}")
         scoped_candidates = _snapshot_gguf_candidates(snapshot_dir, quant)
         complete_candidates, incomplete_groups = _partition_complete_gguf_candidates(
             scoped_candidates,
@@ -1694,9 +1648,7 @@ def _resolve_model_entrypoint(
                 f"No GGUF files matching '*{quant}*.gguf' found for repo {repo_id!r} "
                 f"in cached snapshot {snapshot_dir}"
             )
-        raise RuntimeError(
-            f"No GGUF files found for repo {repo_id!r} in cached snapshot {snapshot_dir}"
-        )
+        raise RuntimeError(f"No GGUF files found for repo {repo_id!r} in cached snapshot {snapshot_dir}")
 
     candidates: list[Path] = []
     for snapshot_dir in HF_HUB_DIR.glob("models--*/snapshots/*"):
@@ -1704,9 +1656,7 @@ def _resolve_model_entrypoint(
             candidates.extend(_snapshot_gguf_candidates(snapshot_dir, quant))
     if not candidates:
         if quant:
-            raise RuntimeError(
-                f"No GGUF files matching '*{quant}*.gguf' in HF cache {HF_HUB_DIR}"
-            )
+            raise RuntimeError(f"No GGUF files matching '*{quant}*.gguf' in HF cache {HF_HUB_DIR}")
         raise RuntimeError(f"No GGUF files found in HF cache {HF_HUB_DIR}")
     return _pick_preferred_gguf_entrypoint(candidates)
 
@@ -1727,11 +1677,7 @@ except Exception:
     scaledown_window=SCALEDOWN_WINDOW,  # keep container warm after requests (overridable via env)
     max_containers=1,  # cap number of containers (replicas) to 1
 )
-@modal.web_server(
-    SERVE_PORT,
-    startup_timeout=SERVE_STARTUP_TIMEOUT_MINUTES * MINUTES,
-    label=WEB_LABEL,
-)
+@modal.web_server(SERVE_PORT, startup_timeout=SERVE_STARTUP_TIMEOUT_MINUTES * MINUTES, label=WEB_LABEL)
 def serve():
     """Run llama.cpp's HTTP server for the specified model.
 
@@ -1769,12 +1715,7 @@ def serve():
             raise RuntimeError(f"Pinned GGUF shards for {model_repo_id}@{revision} are missing or invalid.")
         model_path = Path(cache_dir) / matches[0]
     elif exclude_files:
-        model_path = _resolve_or_download_model_entrypoint(
-            model_repo_id,
-            revision,
-            quant,
-            exclude_files=exclude_files,
-        )
+        model_path = _resolve_or_download_model_entrypoint(model_repo_id, revision, quant, exclude_files=exclude_files)
     else:
         model_path = _resolve_or_download_model_entrypoint(model_repo_id, revision, quant)
     print(f"🦙 using model file: {model_path}")
@@ -1824,9 +1765,7 @@ def serve():
             warm_paths.append(draft_path)
         marker_path: Path | None = None
         if _hub_snapshot_name(model_path) is not None or model_repo_id:
-            marker_path = _hydration_marker_path(
-                model_repo_id, _hub_snapshot_name(model_path)
-            )
+            marker_path = _hydration_marker_path(model_repo_id, _hub_snapshot_name(model_path))
         hydrate = _should_hydrate_volume(marker_path, warm_paths)
     else:
         warm_paths = []
@@ -1858,12 +1797,7 @@ def serve():
         if stderr:
             print(stderr.rstrip())
         if returncode != 0:
-            raise RuntimeError(
-                _fit_rejection_message(
-                    f"{stdout}\n{stderr}",
-                    returncode=returncode,
-                )
-            )
+            raise RuntimeError(_fit_rejection_message(f"{stdout}\n{stderr}", returncode=returncode))
 
     def _run_fit_command(command: list[str]) -> None:
         result = subprocess.run(
@@ -1963,10 +1897,7 @@ def serve():
     subprocess.Popen(command, env=server_env, cwd=server_cwd)
 
 
-@app.function(
-    image=download_image,
-    volumes={cache_dir: model_cache},
-)
+@app.function(image=download_image, volumes={cache_dir: model_cache})
 def save_config_remote(config: dict[str, Any]) -> None:
     """Persist configuration inside the Modal Volume so web server can read it.
 
@@ -2012,9 +1943,7 @@ def main(
     cfg: dict[str, Any] = {}
     if preset:
         if preset not in PRESETS:
-            raise ValueError(
-                f"Unknown preset {preset!r}. Available: {', '.join(PRESETS.keys())}"
-            )
+            raise ValueError(f"Unknown preset {preset!r}. Available: {', '.join(PRESETS.keys())}")
         cfg.update(PRESETS[preset])
 
     if repo_id is not None:
@@ -2028,10 +1957,7 @@ def main(
     cfg.setdefault("repo_id", REPO_ID)
     cfg.setdefault("quant", QUANT)
     cfg.setdefault("revision", None)
-    cfg["served_model_name"] = _default_llamacpp_served_model_name(
-        cfg.get("repo_id"),
-        cfg.get("quant"),
-    )
+    cfg["served_model_name"] = _default_llamacpp_served_model_name(cfg.get("repo_id"), cfg.get("quant"))
     cfg["vision"] = json.loads(vision_json) if vision_json else None
     cfg["dspark"] = json.loads(dspark_json) if dspark_json else None
     cfg["engram"] = json.loads(engram_json) if engram_json else None
@@ -2113,9 +2039,7 @@ def main(
     if deploy:
         try:
             import subprocess
-            print(
-                "\nℹ️ `--deploy` runs `modal deploy` after this `modal run`, so a second image build is expected."
-            )
+            print("\nℹ️ `--deploy` runs `modal deploy` after this `modal run`, so a second image build is expected.")
             print("\n🚀 Deploying...")
             subprocess.run(["modal", "deploy", "-m", module_ref], check=True)
             print("✅ Deploy triggered. Check the Modal dashboard for status.")

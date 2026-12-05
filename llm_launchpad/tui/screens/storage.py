@@ -131,14 +131,7 @@ def _short_revision(row: StoredModelInfo) -> str:
 
 def _storage_row_key(row: StoredModelInfo) -> str:
     """Build a stable identity that survives table presentation changes."""
-    return ":".join(
-        (
-            row.backend.value,
-            row.model_id,
-            row.revision or "",
-            row.quant or "",
-        )
-    )
+    return ":".join((row.backend.value, row.model_id, row.revision or "", row.quant or ""))
 
 
 _WIDE = WidthMode.WIDE
@@ -152,15 +145,9 @@ _STORAGE_COLUMNS = (
         "model", "model", lambda row: Content.from_markup(f"[bold]{escape(_model_label(row))}[/bold]"),
         _WIDE, _STANDARD, _COMPACT, _MINIMAL,
     ),
-    AdaptiveColumn.visible(
-        "revision", "revision", lambda row: _dim_or_value(_short_revision(row)), _WIDE,
-    ),
-    AdaptiveColumn.visible(
-        "quant", "quant", lambda row: _dim_or_value(row.quant or "-"), _WIDE, _STANDARD,
-    ),
-    AdaptiveColumn.visible(
-        "files", "files", lambda row: str(row.file_count), _WIDE, justify="right",
-    ),
+    AdaptiveColumn.visible("revision", "revision", lambda row: _dim_or_value(_short_revision(row)), _WIDE),
+    AdaptiveColumn.visible("quant", "quant", lambda row: _dim_or_value(row.quant or "-"), _WIDE, _STANDARD),
+    AdaptiveColumn.visible("files", "files", lambda row: str(row.file_count), _WIDE, justify="right"),
     AdaptiveColumn.visible(
         "size", "size", lambda row: _human_bytes(row.size_bytes),
         _WIDE, _STANDARD, _COMPACT, justify="right",
@@ -220,9 +207,7 @@ def _current_row_key(table: AdaptiveDataTable) -> str | None:
     try:
         from textual.coordinate import Coordinate
 
-        return str(
-            table.coordinate_to_cell_key(Coordinate(table.cursor_row, 0)).row_key.value
-        )
+        return str(table.coordinate_to_cell_key(Coordinate(table.cursor_row, 0)).row_key.value)
     except Exception:
         return None
 
@@ -328,16 +313,10 @@ class StorageScreen(RefreshingScreen):
                         )
                     with Vertical(classes="storage-predownload-col"):
                         yield Static("[bold]Quant[/bold] [dim](llama.cpp)[/dim]", classes="form-label")
-                        yield Input(
-                            placeholder="e.g. Q4_K_M (optional)",
-                            id="storage-model-quant",
-                        )
+                        yield Input(placeholder="e.g. Q4_K_M (optional)", id="storage-model-quant")
                     with Vertical(classes="storage-predownload-col"):
                         yield Static("[bold]Revision[/bold]", classes="form-label")
-                        yield Input(
-                            placeholder="branch or commit (optional)",
-                            id="storage-model-revision",
-                        )
+                        yield Input(placeholder="branch or commit (optional)", id="storage-model-revision")
                 with Horizontal(id="storage-predownload-actions"):
                     yield Button("Pre-download", id="storage-predownload-btn", variant="primary")
                     yield Button("Hide", id="storage-predownload-cancel")
@@ -414,9 +393,7 @@ class StorageScreen(RefreshingScreen):
             return
         if self._selected_provider == ComputeProvider.PRIME:
             if self._refresh_inflight and not self._prime_has_snapshot:
-                status.update(
-                    f"[bold $primary]{frame}[/] [bold]Refreshing Prime disks…[/bold]"
-                )
+                status.update(f"[bold $primary]{frame}[/] [bold]Refreshing Prime disks…[/bold]")
                 return
             from ...core.prime_disks import RetainedPrimeDisk
 
@@ -877,12 +854,7 @@ class StorageScreen(RefreshingScreen):
         backend = BackendType(backend_raw)
         if backend == BackendType.VLLM:
             quant = None
-        self.app.begin_storage_predownload(
-            backend=backend,
-            model_id=model_id,
-            quant=quant,
-            revision=revision,
-        )
+        self.app.begin_storage_predownload(backend=backend, model_id=model_id, quant=quant, revision=revision)
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "storage-predownload-btn":
@@ -931,10 +903,7 @@ class StorageScreen(RefreshingScreen):
             self._notify("Select a model row first to delete.")
             return
         self.app.push_screen(
-            StorageDeleteConfirmScreen(
-                self._selected_model,
-                also_removed=self._rows_removed_with(self._selected_model),
-            )
+            StorageDeleteConfirmScreen(self._selected_model, also_removed=self._rows_removed_with(self._selected_model))
         )
 
     def _rows_removed_with(self, model: StoredModelInfo) -> tuple[StoredModelInfo, ...]:
@@ -1027,9 +996,7 @@ class StorageDeleteConfirmScreen(_StorageDeleteScreen):
         """
         if not self.also_removed:
             return "[$warning]This will remove the cached model files from provider storage.[/$warning]"
-        quants = ", ".join(
-            escape((row.quant or "unquantized").strip()) for row in self.also_removed
-        )
+        quants = ", ".join(escape((row.quant or "unquantized").strip()) for row in self.also_removed)
         total = self.model.size_bytes + sum(row.size_bytes for row in self.also_removed)
         noun = "quant" if len(self.also_removed) == 1 else "quants"
         return (
@@ -1045,10 +1012,7 @@ class StorageDeleteConfirmScreen(_StorageDeleteScreen):
             detail.append(escape(quant))
         detail.append(_human_bytes(self.model.size_bytes))
         yield Static("[bold $primary]Delete Cached Model[/]", classes="dialog-title")
-        yield Static(
-            f"Delete [bold]{escape(self.model.model_id)}[/bold]?\n"
-            f"[dim]{' · '.join(detail)}[/dim]"
-        )
+        yield Static(f"Delete [bold]{escape(self.model.model_id)}[/bold]?\n" f"[dim]{' · '.join(detail)}[/dim]")
         yield Static(self._warning(), id="delete-warning")
 
     def action_confirm(self) -> None:
@@ -1068,10 +1032,7 @@ class PrimeDiskDeleteConfirmScreen(_StorageDeleteScreen):
 
     def _compose_prompt(self) -> ComposeResult:
         yield Static("[bold $primary]Delete Prime Disk[/]", classes="dialog-title")
-        yield Static(
-            f"Permanently delete Prime disk [bold]{escape(self.disk_id)}[/bold] "
-            "and its cached weights?"
-        )
+        yield Static(f"Permanently delete Prime disk [bold]{escape(self.disk_id)}[/bold] " "and its cached weights?")
         yield Static(
             "[$warning]The disk keeps billing until deleted. Deleting it means "
             "the next deploy re-downloads the weights.[/$warning]"

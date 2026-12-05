@@ -310,10 +310,7 @@ class DeploymentJobsPanel(VerticalScroll):
                 except Exception:
                     record = None
                 if record is not None and record.terminal:
-                    self.app.notify(
-                        f"Job is already {record.status}; nothing to cancel.",
-                        timeout=3,
-                    )
+                    self.app.notify(f"Job is already {record.status}; nothing to cancel.", timeout=3)
                     return
             self.app.push_screen(PersistentCancelDeploymentScreen(persistent_id))
             return
@@ -407,10 +404,7 @@ class PersistentCancelDeploymentScreen(_DeploymentCancellationScreen):
             except Exception:
                 cancelled = False
         if cancelled:
-            self.app.notify(
-                "Cancellation requested; the worker cleans up after its current call.",
-                timeout=6,
-            )
+            self.app.notify("Cancellation requested; the worker cleans up after its current call.", timeout=6)
         else:
             self.app.notify("Job is no longer active; nothing to cancel.", timeout=4)
         self.app.pop_screen()

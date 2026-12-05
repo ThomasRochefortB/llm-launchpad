@@ -180,11 +180,7 @@ def _run_claimed_job(job_id: str, store: JobStore) -> int:
     from .deployment_preflight import lifecycle_attempts_for_configs
 
     attempts = [
-        LifecycleAttempt(
-            config=spec.config,
-            retry_allowed=spec.retry_allowed,
-            plan=spec.plan,
-        )
+        LifecycleAttempt(config=spec.config, retry_allowed=spec.retry_allowed, plan=spec.plan)
         for spec in lifecycle_attempts_for_configs(attempt_configs)
     ]
     try:
@@ -262,9 +258,7 @@ def _run_claimed_job(job_id: str, store: JobStore) -> int:
         outcome_text = f"Failed — resource stopped. {failure_detail}".strip()
     else:
         outcome_text = f"Failed — check resource in Manage. {failure_detail}".strip()
-    store.finish_job(
-        job_id, JobStatus.FAILED, outcome_text,
-    )
+    store.finish_job(job_id, JobStatus.FAILED, outcome_text)
     if not retained and (not resource_app_id or stopped):
         _clear_journal(current)
     return 0
@@ -314,9 +308,7 @@ def _cancel_with_cleanup(
 ) -> None:
     from .job_store import JobStatus
 
-    resource_app_id, stoppable = _stop_target(
-        store, job_id, config, resource_app_id, allocated=allocated
-    )
+    resource_app_id, stoppable = _stop_target(store, job_id, config, resource_app_id, allocated=allocated)
     # A Modal deploy never emits an allocation event -- its app is addressed by
     # name -- so requiring an id here skipped teardown entirely and told the
     # reader nothing had been allocated while the app stayed published.
@@ -364,10 +356,7 @@ def _finish_cancelled_from_lifecycle(
     elif not config.do_deploy or outcome.cleanup == CleanupDisposition.NOTHING_TO_CLEAN:
         _finish_cancellation(job_id, store, _CANCELLED_BEFORE_ALLOCATION if detail == "Cancelled." else detail)
     else:
-        _finish_cancellation(
-            job_id, store, _CANCELLATION_CLEANUP_FAILED,
-            cleanup_error=outcome.cleanup_error or detail,
-        )
+        _finish_cancellation(job_id, store, _CANCELLATION_CLEANUP_FAILED, cleanup_error=outcome.cleanup_error or detail)
 
 
 def _finish_cancellation(
@@ -376,10 +365,7 @@ def _finish_cancellation(
     from .job_store import JobStatus
 
     try:
-        store.append_event(
-            job_id,
-            OperationCompleteEvent(operation=OperationType.DEPLOY, success=False, detail=detail),
-        )
+        store.append_event(job_id, OperationCompleteEvent(operation=OperationType.DEPLOY, success=False, detail=detail))
     except Exception:
         pass
     store.finish_job(job_id, JobStatus.CANCELLED, detail, cleanup_error=cleanup_error)

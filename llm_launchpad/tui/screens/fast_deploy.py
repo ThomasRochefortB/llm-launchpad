@@ -373,9 +373,7 @@ def infra_rows_for_model(
     for configuration in snapshot.configurations:
         for profile in profiles_for_context:
             grouped: dict[tuple[str, int], list[InferencePlan]] = {}
-            plans, _ = assessed_plans_for_compute_profile(
-                configuration, profile, rejected=rejected
-            )
+            plans, _ = assessed_plans_for_compute_profile(configuration, profile, rejected=rejected)
             for plan in plans:
                 # An unpublished hourly rate cannot be approved or revalidated.
                 if plan.quote.price_per_hour_usd is None:
@@ -487,9 +485,7 @@ def _tier_option(tier: ServingTier, width_mode: WidthMode = WidthMode.WIDE, qual
     short_provider = escape(_provider_badge(quote.provider, short=True))
     # A merged role now occupies the tradeoff column on the recommended row,
     # where the bare word "recommended" used to sit alone. Both belong there.
-    note = " · ".join(
-        text for text in (_one_time_label(tier.plan.quote), tier.tradeoff or "") if text
-    )
+    note = " · ".join(text for text in (_one_time_label(tier.plan.quote), tier.tradeoff or "") if text)
     if tier.is_recommended:
         note = f"{note} · recommended" if note else "recommended"
     # The tradeoff clause is the first thing a narrow terminal drops, and it is
@@ -563,8 +559,7 @@ def _infra_detail(row: _InfraRow) -> str:
     performance = ""
     if row.plan.assessment is not None:
         points = row.plan.assessment.performance
-        single = max((point.output_tokens_per_second or 0.0 for point in points
-                      if point.concurrency == 1), default=0.0)
+        single = max((point.output_tokens_per_second or 0.0 for point in points if point.concurrency == 1), default=0.0)
         aggregate = max((point.aggregate_output_tokens_per_second or 0.0 for point in points), default=0.0)
         if single > 0:
             evidence = "measured" if any(point.measured for point in points) else "estimated"
@@ -630,11 +625,7 @@ def _names_match(names: Sequence[str] | set[str], terms: Sequence[str]) -> bool:
 def _filter_infra_rows(rows: tuple[_InfraRow, ...], gpu_type: str) -> tuple[_InfraRow, ...]:
     if not gpu_type or gpu_type == "any":
         return rows
-    return tuple(
-        row
-        for row in rows
-        if row.configuration.gpu_type == gpu_type or row.plan.quote.gpu_type == gpu_type
-    )
+    return tuple(row for row in rows if row.configuration.gpu_type == gpu_type or row.plan.quote.gpu_type == gpu_type)
 
 
 class CatalogExclusionsScreen(CopyEnabledScreen):
@@ -649,10 +640,7 @@ class CatalogExclusionsScreen(CopyEnabledScreen):
     def compose(self) -> ComposeResult:
         with Vertical(id="fast-deploy-container"):
             yield Static(screen_title("Excluded models"), id="fast-deploy-title")
-            yield Static(
-                "Model availability from the latest catalog check.",
-                id="fast-deploy-subtitle",
-            )
+            yield Static("Model availability from the latest catalog check.", id="fast-deploy-subtitle")
             yield FittedOptionList(
                 *(Option(escape(row.display_name), id=str(i)) for i, row in enumerate(self.exclusions)),
                 id="fast-deploy-list",
@@ -799,16 +787,9 @@ class FastDeployScreen(CopyEnabledScreen):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="fast-deploy-container"):
-            yield Static(
-                screen_title("Deploy", steps=DEPLOY_STEPS, current=0),
-                id="fast-deploy-title",
-            )
+            yield Static(screen_title("Deploy", steps=DEPLOY_STEPS, current=0), id="fast-deploy-title")
             subtitle = _subtitle(self._catalog_info)
-            yield Static(
-                subtitle,
-                id="fast-deploy-subtitle",
-                classes="" if subtitle else "hidden",
-            )
+            yield Static(subtitle, id="fast-deploy-subtitle", classes="" if subtitle else "hidden")
             # Search stays visible at every supported size: it is the primary
             # way to reach a model, while the GPU filter narrows what is
             # already listed. Both ride one row where they fit; the filter
@@ -816,10 +797,7 @@ class FastDeployScreen(CopyEnabledScreen):
             with Horizontal(id="fast-deploy-filter-row"):
                 with Vertical(id="fast-deploy-search-group"):
                     yield Static("[dim]Search  /[/dim]", id="fast-deploy-search-label")
-                    yield Input(
-                        placeholder="Model name or repository",
-                        id="fast-deploy-model-search",
-                    )
+                    yield Input(placeholder="Model name or repository", id="fast-deploy-model-search")
                     yield Select([("Full context", 0)], value=0, allow_blank=False, classes="hidden", id="fast-deploy-context")
                 with Vertical(id="fast-deploy-gpu-group"):
                     yield Static("[dim]GPU filter  g[/dim]", id="fast-deploy-gpu-label")
@@ -1028,11 +1006,7 @@ class FastDeployScreen(CopyEnabledScreen):
                         first_hour_cost_usd(plan.quote) or float("inf"),
                     )
                 )
-                self.app.push_quick_deploy(
-                    row.plan,
-                    alternative_plans=tuple(alternatives),
-                    catalog_profile=row.profile,
-                )
+                self.app.push_quick_deploy(row.plan, alternative_plans=tuple(alternatives), catalog_profile=row.profile)
             return
     def _open_model(self, option_id: str) -> None:
         model = self._model_by_id.get(option_id)
@@ -1297,10 +1271,7 @@ class FastDeployScreen(CopyEnabledScreen):
             recommended = next((index for index, tier in enumerate(tiers) if tier.is_recommended), 0)
             plans = [tier.plan for tier in tiers]
         else:
-            replace_options(option_list, [
-                Option(_infra_option(row, width_mode), id=row.plan.quote.id)
-                for row in rows
-            ])
+            replace_options(option_list, [Option(_infra_option(row, width_mode), id=row.plan.quote.id) for row in rows])
             plans = [row.plan for row in rows]
             best = economy_plan(plans)
             recommended = plans.index(best) if best else -1
@@ -1343,9 +1314,7 @@ class FastDeployScreen(CopyEnabledScreen):
         ):
             status += "\n[dim]No Vast offer can serve this model.[/dim]"
         if snapshot is not None and snapshot.errors:
-            status += "\n[$warning]Partial results:[/$warning] " + escape(
-                "; ".join(snapshot.errors)
-            )
+            status += "\n[$warning]Partial results:[/$warning] " + escape("; ".join(snapshot.errors))
         self._set_status(status)
 
     def _take_preferred_index(self, plans: Sequence[InferencePlan], *, default: int) -> int:
@@ -1652,9 +1621,7 @@ class FastDeployScreen(CopyEnabledScreen):
             # counts here, not just the exhausted request budget: Hugging Face
             # throttling leaves the same gap and used to say nothing at all.
             + (f"\n[dim]{unchecked} more still to check · reopen Deploy to continue[/dim]"
-               if (unchecked := sum(
-                   1 for exclusion in self._catalog_info.exclusions
-                   if exclusion.unchecked)) else "")
+               if (unchecked := sum(1 for exclusion in self._catalog_info.exclusions if exclusion.unchecked)) else "")
         )
         self._set_status(status)
 

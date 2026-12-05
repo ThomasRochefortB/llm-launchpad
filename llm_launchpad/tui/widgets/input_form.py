@@ -170,9 +170,7 @@ class ToggleField(Horizontal):
         if event.switch.id != self._field_id:
             return
         self.set_class(event.value, "-on")
-        self.query_one(".toggle-state", Static).update(
-            _toggle_state_label(event.value)
-        )
+        self.query_one(".toggle-state", Static).update(_toggle_state_label(event.value))
 
     @property
     def value(self) -> bool:

@@ -427,18 +427,12 @@ class QuickDeployScreen(CopyEnabledScreen):
     def compose(self) -> ComposeResult:
         # Model and Placement are the pickers this screen is reached from;
         # naming them keeps the flow's count complete.
-        yield Static(
-            screen_title("Deploy", steps=DEPLOY_STEPS, current=2),
-            id="quick-deploy-title",
-        )
+        yield Static(screen_title("Deploy", steps=DEPLOY_STEPS, current=2), id="quick-deploy-title")
         # The decision and the button that commits it sit together above the
         # scroll container, so neither can scroll away on a short terminal.
         # The model names the card rather than opening its first line.
         with Vertical(id="quick-deploy-summary"):
-            facts = Static(
-                _render_decision_facts(self.profile, self.plan),
-                id="quick-deploy-facts",
-            )
+            facts = Static(_render_decision_facts(self.profile, self.plan), id="quick-deploy-facts")
             facts.border_title = _render_profile_label(self.profile)
             yield facts
             caution = Static(_fulfillment_caution(self.plan), id="quick-vast-note")
@@ -448,9 +442,7 @@ class QuickDeployScreen(CopyEnabledScreen):
                 yield Button("▸ Deploy", id="quick-deploy-btn", variant="primary")
                 yield Button("More options...", id="toggle-advanced-quick", variant="default")
             hint = self._deploy_key_hint()
-            yield Static(
-                hint, id="quick-deploy-feedback", classes="" if hint else "hidden"
-            )
+            yield Static(hint, id="quick-deploy-feedback", classes="" if hint else "hidden")
         with VerticalScroll(id="quick-deploy-layout"):
             with Vertical(id="quick-deploy-form"):
                 # Everything past the decision: tuning knobs first so expanding
@@ -514,22 +506,9 @@ class QuickDeployScreen(CopyEnabledScreen):
                     classes="quick-advanced",
                 )
                 if self.plan.recipe.serving_requirements is None:
-                    yield ToggleField(
-                        "Warm up after deploy",
-                        "quick-warmup",
-                        default=True,
-                        classes="quick-advanced",
-                    )
-                yield ToggleField(
-                    "Show debug logs",
-                    "quick-debug-logs",
-                    default=False,
-                    classes="quick-advanced",
-                )
-                if any(
-                    plan.quote.provider == ComputeProvider.PRIME
-                    for plan in self._alternative_plans
-                ):
+                    yield ToggleField("Warm up after deploy", "quick-warmup", default=True, classes="quick-advanced")
+                yield ToggleField("Show debug logs", "quick-debug-logs", default=False, classes="quick-advanced")
+                if any(plan.quote.provider == ComputeProvider.PRIME for plan in self._alternative_plans):
                     yield Static(
                         "[dim]Prime Tunnel provides the endpoint over HTTPS by default.[/dim]",
                         classes="quick-advanced quick-prime-only",
@@ -693,11 +672,7 @@ class QuickDeployScreen(CopyEnabledScreen):
             for widget in self.query(".quick-advanced")
         )
         for widget in self.query(".quick-prime-only"):
-            widget.set_class(
-                self.plan.quote.provider != ComputeProvider.PRIME
-                or not advanced_visible,
-                "hidden",
-            )
+            widget.set_class(self.plan.quote.provider != ComputeProvider.PRIME or not advanced_visible, "hidden")
 
     def _deploy_key_hint(self) -> str:
         return deploy_key_hint(narrow=self.viewport_profile.compact)

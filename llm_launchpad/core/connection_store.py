@@ -255,11 +255,7 @@ def _backfill_legacy_reasoning(
         ):
             continue
         try:
-            capabilities = discover_reasoning_capabilities(
-                backend,
-                repo_id,
-                revision,
-            )
+            capabilities = discover_reasoning_capabilities(backend, repo_id, revision)
         except Exception:
             continue
         if capabilities is None:

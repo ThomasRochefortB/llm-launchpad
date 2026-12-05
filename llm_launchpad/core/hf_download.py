@@ -83,9 +83,7 @@ def resolve_xet_transport(
     only emitted when Xet stays enabled.
     """
     source = os.environ if environ is None else environ
-    disable = _resolve_bool(
-        disable_xet, source.get("HF_HUB_DISABLE_XET"), default=False
-    )
+    disable = _resolve_bool(disable_xet, source.get("HF_HUB_DISABLE_XET"), default=False)
     if disable:
         return {"HF_HUB_DISABLE_XET": "1"}
     perf = _resolve_bool(
@@ -125,11 +123,7 @@ def hf_download_env(
         or (source.get("HF_HUB_DOWNLOAD_TIMEOUT") or "").strip()
         or HF_HUB_DOWNLOAD_TIMEOUT_DEFAULT
     )
-    transport = resolve_xet_transport(
-        disable_xet=disable_xet,
-        high_performance=high_performance,
-        environ=source,
-    )
+    transport = resolve_xet_transport(disable_xet=disable_xet, high_performance=high_performance, environ=source)
     if transport.get("HF_HUB_DISABLE_XET"):
         env["HF_HUB_DISABLE_XET"] = "1"
         env.pop("HF_XET_HIGH_PERFORMANCE", None)

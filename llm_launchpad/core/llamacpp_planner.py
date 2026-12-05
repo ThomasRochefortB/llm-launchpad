@@ -339,9 +339,7 @@ def with_cache_type(tuning: RuntimeTuning, cache_type: str) -> RuntimeTuning:
         supported = ", ".join(KV_CACHE_TYPES)
         raise ValueError(f"Unsupported KV cache type {cache_type!r}; expected one of {supported}.")
     if kind != "f16" and not tuning.flash_attention:
-        raise ValueError(
-            "A quantized KV cache requires flash attention in the pinned runtime."
-        )
+        raise ValueError("A quantized KV cache requires flash attention in the pinned runtime.")
     return replace(tuning, cache_type_k=kind, cache_type_v=kind)
 
 
@@ -459,10 +457,7 @@ def _distribute_uniform_bytes(
     count = max(1, gpu_count)
     layers = max(count, layer_count or 0)
     base, extra = divmod(layers, count)
-    return tuple(
-        _ceil_div(shardable_bytes * (base + (index < extra)), layers) + fixed_bytes
-        for index in range(count)
-    )
+    return tuple(_ceil_div(shardable_bytes * (base + (index < extra)), layers) + fixed_bytes for index in range(count))
 
 
 def _estimate_device_requirements(
@@ -521,12 +516,7 @@ def estimate_memory(
 
     weights = gib_to_bytes(weights_gb)
     context = _align(max(1, requirements.context_tokens), 256)
-    allocation = _cache_allocation(
-        metadata,
-        context,
-        tuning,
-        weights_bytes=weights,
-    )
+    allocation = _cache_allocation(metadata, context, tuning, weights_bytes=weights)
 
     # Compute graphs, CUDA workspaces, and allocations outside the model/KV
     # tensors are deliberately conservative until an exact runtime certificate
@@ -636,11 +626,7 @@ def serving_variants(
     for batch in BATCH_ALTERNATIVES:
         if batch >= base_tuning.batch_size:
             continue
-        tuned = replace(
-            base_tuning,
-            batch_size=batch,
-            ubatch_size=min(base_tuning.ubatch_size, batch),
-        )
+        tuned = replace(base_tuning, batch_size=batch, ubatch_size=min(base_tuning.ubatch_size, batch))
         candidates.append((base_requirements, tuned, f"batch {batch}"))
     variants: list[ServingVariant] = []
     seen: set[tuple[ServingRequirements, RuntimeTuning]] = set()
@@ -673,13 +659,7 @@ def serving_variants(
             price_per_hour_usd=price_per_hour_usd,
         )
         variants.append(
-            ServingVariant(
-                requirements=requirements,
-                tuning=tuning,
-                memory=memory,
-                assessment=assessment,
-                label=label,
-            )
+            ServingVariant(requirements=requirements, tuning=tuning, memory=memory, assessment=assessment, label=label)
         )
         if len(variants) >= max(1, max_variants):
             break
@@ -1053,18 +1033,9 @@ def assessment_score(
     ]
     if not points:
         return 0.0
-    single = max(
-        (point.output_tokens_per_second or 0.0 for point in points if point.concurrency == 1),
-        default=0.0,
-    )
-    aggregate = max(
-        (point.aggregate_output_tokens_per_second or 0.0 for point in points),
-        default=single,
-    )
-    efficiency = max(
-        (point.output_tokens_per_dollar or 0.0 for point in points),
-        default=0.0,
-    )
+    single = max((point.output_tokens_per_second or 0.0 for point in points if point.concurrency == 1), default=0.0)
+    aggregate = max((point.aggregate_output_tokens_per_second or 0.0 for point in points), default=single)
+    efficiency = max((point.output_tokens_per_dollar or 0.0 for point in points), default=0.0)
     prompt = max((point.prompt_tokens_per_second or 0.0 for point in points), default=0.0)
     if objective == ServingObjective.INTERACTIVE:
         return math.sqrt(max(0.001, single) * max(0.001, prompt))
@@ -1295,9 +1266,7 @@ def _cache_allocation(
         return fallback
 
     if metadata.architecture in _SSM_HYBRID_ARCHITECTURES and layout is not None:
-        recurrent = _ssm_hybrid_cache(
-            layout, heads_by_layer, key_length, value_length, context_tokens, tuning,
-        )
+        recurrent = _ssm_hybrid_cache(layout, heads_by_layer, key_length, value_length, context_tokens, tuning)
         if recurrent is not None:
             return recurrent
     window = None
@@ -1615,9 +1584,7 @@ def _attestation_from_dict(raw: Any) -> RuntimeAttestation | None:
                 speculative_gb=float(memory_raw["speculative_gb"]),
                 reserve_gb=float(memory_raw["reserve_gb"]),
                 total_gb=float(memory_raw["total_gb"]),
-                per_device_required_gb=tuple(
-                    float(value) for value in memory_raw.get("per_device_required_gb", ())
-                ),
+                per_device_required_gb=tuple(float(value) for value in memory_raw.get("per_device_required_gb", ())),
                 confidence=float(memory_raw.get("confidence", 0.0)),
                 source=str(memory_raw.get("source") or "runtime"),
                 recurrent_gb=float(memory_raw.get("recurrent_gb", 0.0)),
@@ -1712,9 +1679,7 @@ def _performance_from_dict(raw: Any) -> PerformancePoint:
         concurrency=max(1, int(raw.get("concurrency", 1))),
         prompt_tokens_per_second=optional_float(raw.get("prompt_tokens_per_second")),
         output_tokens_per_second=optional_float(raw.get("output_tokens_per_second")),
-        aggregate_output_tokens_per_second=optional_float(
-            raw.get("aggregate_output_tokens_per_second")
-        ),
+        aggregate_output_tokens_per_second=optional_float(raw.get("aggregate_output_tokens_per_second")),
         time_to_first_token_seconds=optional_float(raw.get("time_to_first_token_seconds")),
         p95_latency_seconds=p95,
         error_rate=float(raw.get("error_rate", 0.0)),

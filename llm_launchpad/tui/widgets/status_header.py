@@ -49,9 +49,7 @@ class StatusHeader(Static):
         state_markup = (
             tag(state, style) if style.startswith("$") else f"[bold]{escape(state)}[/]"
         )
-        backend_label = {"llamacpp": "llama.cpp", "vllm": "vLLM"}.get(
-            self.backend, self.backend
-        )
+        backend_label = {"llamacpp": "llama.cpp", "vllm": "vLLM"}.get(self.backend, self.backend)
         # Operation and detail are the progress panel's to say; repeating them
         # here put "Warming up" on screen three times, and the operation name
         # went stale when a deploy's warmup phase finished.

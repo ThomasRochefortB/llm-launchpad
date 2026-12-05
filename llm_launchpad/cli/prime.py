@@ -50,10 +50,7 @@ def delete_disk(
 
     backend = _backend()
     try:
-        match = next(
-            (disk for disk in list_retained_prime_disks(backend) if disk.id == disk_id),
-            None,
-        )
+        match = next((disk for disk in list_retained_prime_disks(backend) if disk.id == disk_id), None)
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None

@@ -50,10 +50,7 @@ class ConfigStore:
         if self.path.exists():
             try:
                 raw: dict[str, Any] = json.loads(self.path.read_text())
-                return ConfigLoadResult(
-                    settings=LaunchpadSettings.from_dict(raw),
-                    path=self.path,
-                )
+                return ConfigLoadResult(settings=LaunchpadSettings.from_dict(raw), path=self.path)
             except Exception as exc:
                 return ConfigLoadResult(
                     settings=LaunchpadSettings(),

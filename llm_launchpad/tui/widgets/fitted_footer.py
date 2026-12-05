@@ -130,12 +130,7 @@ class FittedFooter(Footer):
 
     def _compute_layout(
         self,
-    ) -> tuple[
-        list[tuple[Binding, bool, str]],
-        int,
-        tuple[Binding, bool, str] | None,
-        tuple[object, ...],
-    ]:
+    ) -> tuple[list[tuple[Binding, bool, str]], int, tuple[Binding, bool, str] | None, tuple[object, ...]]:
         action_to_bindings: defaultdict[str, list[tuple[Binding, bool, str]]]
         action_to_bindings = defaultdict(list)
         for _, binding, enabled, tooltip in self.screen.active_bindings.values():
@@ -149,16 +144,11 @@ class FittedFooter(Footer):
             # its width is unavailable to everything else.
             binding, _enabled, _tooltip = palette_binding
             budget -= (
-                _hint_width(
-                    self.app.get_key_display(binding),
-                    _sentence_case(binding.description),
-                )
+                _hint_width(self.app.get_key_display(binding), _sentence_case(binding.description))
                 + 1
             )
 
-        shown, hidden = self._fit(
-            self._prioritize(list(action_to_bindings.values())), budget
-        )
+        shown, hidden = self._fit(self._prioritize(list(action_to_bindings.values())), budget)
         shown_sig = tuple(
             (
                 binding.key,
@@ -195,15 +185,7 @@ class FittedFooter(Footer):
         disabled: bool = False,
         tooltip: str = "",
     ) -> FooterKey:
-        widget = FooterKey(
-            key,
-            key_display,
-            description,
-            action,
-            classes=classes,
-            disabled=disabled,
-            tooltip=tooltip,
-        )
+        widget = FooterKey(key, key_display, description, action, classes=classes, disabled=disabled, tooltip=tooltip)
         # FooterKey defaults compact=True while Footer defaults compact=False,
         # which otherwise toggles -compact twice (and reapplies CSS twice) per
         # key on every mount.
@@ -255,9 +237,7 @@ class FittedFooter(Footer):
         if not (self.show_command_palette and self.app.ENABLE_COMMAND_PALETTE):
             return None
         try:
-            _node, binding, enabled, tooltip = self.screen.active_bindings[
-                self.app.COMMAND_PALETTE_BINDING
-            ]
+            _node, binding, enabled, tooltip = self.screen.active_bindings[self.app.COMMAND_PALETTE_BINDING]
         except KeyError:
             return None
         return binding, enabled, binding.tooltip or binding.description

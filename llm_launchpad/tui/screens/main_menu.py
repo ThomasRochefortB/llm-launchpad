@@ -97,10 +97,7 @@ _BANNER_ROWS: tuple[tuple[str, str], ...] = (
     (r"|___||___||_|  |_|", r"|___|/_/ \_\ \___/|_|\_|\___||_||_|_| /_/ \_\___/ "),
 )
 
-BANNER = "\n".join(
-    f"[bold $primary]{escape(left)}[/]  [bold]{escape(right)}[/bold]"
-    for left, right in _BANNER_ROWS
-)
+BANNER = "\n".join(f"[bold $primary]{escape(left)}[/]  [bold]{escape(right)}[/bold]" for left, right in _BANNER_ROWS)
 
 
 def _render_compact_header(version: str = "", *, minimal: bool = False) -> str:
@@ -650,9 +647,7 @@ def _render_deployment_status(
             f"{deployment_and_health_line(row)}"
         )
 
-        resource_label = _PROVIDER_RESOURCE_LABELS.get(
-            row.provider, f"{row.provider.display_name} deployment"
-        )
+        resource_label = _PROVIDER_RESOURCE_LABELS.get(row.provider, f"{row.provider.display_name} deployment")
         modal_app_line = f"  [dim]{resource_label}:[/dim] {escape(row.name or '')}"
         if (row.app_id or "").strip():
             modal_app_line += f" [dim]({escape(row.app_id)})[/dim]"
@@ -678,10 +673,7 @@ def _render_deployment_status(
             host_url = base_root.removesuffix("/v1") or base_root
             if show_connection:
                 key_status = "stored locally" if row.endpoint_api_key else "none"
-                app_lines.append(
-                    f"  [dim]Base URL:[/dim] {escape(host_url)}  "
-                    f"[dim]API key:[/dim] {key_status}"
-                )
+                app_lines.append(f"  [dim]Base URL:[/dim] {escape(host_url)}  " f"[dim]API key:[/dim] {key_status}")
             else:
                 app_lines.append("  [dim]OpenAI URL available once serving.[/dim]")
         elif _state_bucket(row.state) in {"deploying", "queued"}:
@@ -749,9 +741,7 @@ def _format_action_prompt(option_id: str, label: str, *, show_key: bool) -> Cont
         )
     if desc:
         pad = " " * max(2, 19 - len(title))
-        return Content.from_markup(
-            f"  [bold]{escape(title)}[/bold]{pad}[dim]{escape(desc)}[/dim]"
-        )
+        return Content.from_markup(f"  [bold]{escape(title)}[/bold]{pad}[dim]{escape(desc)}[/dim]")
     return Content.from_markup(f"  [bold]{escape(title)}[/bold]")
 
 
@@ -1051,11 +1041,7 @@ class MainMenuScreen(CopyEnabledScreen):
                 if callable(notifier):
                     notifier()
         worker = self._run_refresh_quick_deploy_catalog if force else self._run_load_quick_deploy_catalog
-        self.run_worker(
-            worker,
-            name="main-menu-quick-deploy-catalog-worker",
-            thread=True,
-        )
+        self.run_worker(worker, name="main-menu-quick-deploy-catalog-worker", thread=True)
 
     def ensure_quick_deploy_catalog_refresh(self, *, force: bool = False) -> None:
         """Start the live model-catalog refresh before opening the picker."""
@@ -1075,14 +1061,7 @@ class MainMenuScreen(CopyEnabledScreen):
             info, profiles = cached
             if profiles or info.exclusions:
                 fresh = self._can_reuse_catalog(info)
-                self.post_message(
-                    QuickDeployCatalogLoaded(
-                        info,
-                        profiles,
-                        from_cache=True,
-                        refresh_complete=fresh,
-                    )
-                )
+                self.post_message(QuickDeployCatalogLoaded(info, profiles, from_cache=True, refresh_complete=fresh))
                 if fresh:
                     return
         self._run_refresh_quick_deploy_catalog()
@@ -1092,9 +1071,7 @@ class MainMenuScreen(CopyEnabledScreen):
             partial_info: QuickDeployCatalogInfo, partial_profiles: tuple[QuickDeployProfile, ...]
         ) -> None:
             self.post_message(
-                QuickDeployCatalogLoaded(
-                    info=partial_info, profiles=partial_profiles, refresh_complete=False
-                )
+                QuickDeployCatalogLoaded(info=partial_info, profiles=partial_profiles, refresh_complete=False)
             )
 
         try:

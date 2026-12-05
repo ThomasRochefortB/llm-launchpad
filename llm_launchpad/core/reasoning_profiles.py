@@ -22,16 +22,12 @@ _SUPPORTED_REQUEST_OPTION_PATHS = {
 }
 _REQUEST_OPTION_PATH = "chat_template_kwargs.reasoning_effort"
 _REVISION_RE = re.compile(r"^[0-9a-f]{40}$")
-_REPO_ID_RE = re.compile(
-    r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$"
-)
+_REPO_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _EFFORT_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _REASONING_EFFORT_IDENTIFIER = (
     r"(?:reasoning_effort|[A-Za-z_]\w*reasoning_effort\w*)"
 )
-_QUOTED_TOKEN_RE = re.compile(
-    r"(?P<quote>['\"])(?P<value>[A-Za-z][A-Za-z0-9_-]{0,31})(?P=quote)"
-)
+_QUOTED_TOKEN_RE = re.compile(r"(?P<quote>['\"])(?P<value>[A-Za-z][A-Za-z0-9_-]{0,31})(?P=quote)")
 _MEMBERSHIP_RE = re.compile(
     rf"\b{_REASONING_EFFORT_IDENTIFIER}\s+(?:not\s+)?in\s*"
     r"[([{](?P<values>[^\])}]{1,500})[\])}]",
@@ -47,10 +43,7 @@ _REVERSED_EQUALITY_RE = re.compile(
     rf"\s*==\s*\b{_REASONING_EFFORT_IDENTIFIER}",
     flags=re.IGNORECASE,
 )
-_VARIABLE_EFFORT_RE = re.compile(
-    r"\breasoning_effort_(?P<value>[A-Za-z][A-Za-z0-9_-]{0,31})\s*=",
-    flags=re.IGNORECASE,
-)
+_VARIABLE_EFFORT_RE = re.compile(r"\breasoning_effort_(?P<value>[A-Za-z][A-Za-z0-9_-]{0,31})\s*=", flags=re.IGNORECASE)
 _JINJA_DEFAULT_RE = re.compile(
     r"\breasoning_effort\s*\|\s*default\(\s*"
     r"(?P<quote>['\"])(?P<value>[A-Za-z][A-Za-z0-9_-]{0,31})(?P=quote)",
@@ -100,10 +93,7 @@ _RESERVED_EFFORT_TOKENS = {
     "reasoning",
     "true",
 }
-_DISCOVERY_CACHE: dict[
-    tuple[BackendType, str, str],
-    tuple[float, ReasoningCapabilities | None],
-] = {}
+_DISCOVERY_CACHE: dict[tuple[BackendType, str, str], tuple[float, ReasoningCapabilities | None]] = {}
 _DISCOVERY_CACHE_LOCK = threading.Lock()
 
 
@@ -159,11 +149,7 @@ def discover_reasoning_capabilities(
         if cached is not None and now - cached[0] < _DISCOVERY_CACHE_TTL_SECONDS:
             return cached[1]
 
-    capabilities = _discover_reasoning_capabilities(
-        backend,
-        normalized_repo,
-        normalized_revision,
-    )
+    capabilities = _discover_reasoning_capabilities(backend, normalized_repo, normalized_revision)
     with _DISCOVERY_CACHE_LOCK:
         _DISCOVERY_CACHE[cache_key] = (now, capabilities)
     return capabilities
@@ -262,18 +248,13 @@ def reasoning_request_options(
     """Build the OpenCode variant options for one repository-verified effort."""
 
     if effort not in capabilities.efforts:
-        raise ValueError(
-            f"Unsupported reasoning effort {effort!r} for "
-            f"{capabilities.canonical_model_id}"
-        )
+        raise ValueError(f"Unsupported reasoning effort {effort!r} for " f"{capabilities.canonical_model_id}")
     if capabilities.request_option_path == _REQUEST_OPTION_PATH:
         template_options: dict[str, Any] = {"reasoning_effort": effort}
         if capabilities.enable_thinking:
             template_options["enable_thinking"] = True
         return {"chat_template_kwargs": template_options}
-    raise ValueError(
-        f"Unsupported reasoning option path: {capabilities.request_option_path!r}"
-    )
+    raise ValueError(f"Unsupported reasoning option path: {capabilities.request_option_path!r}")
 
 
 def reasoning_variants(
@@ -282,17 +263,9 @@ def reasoning_variants(
     """Build OpenCode's default plus every repository-verified variant."""
 
     variants = {
-        "default": reasoning_request_options(
-            capabilities,
-            capabilities.default_effort,
-        )
+        "default": reasoning_request_options(capabilities, capabilities.default_effort)
     }
-    variants.update(
-        {
-            effort: reasoning_request_options(capabilities, effort)
-            for effort in capabilities.efforts
-        }
-    )
+    variants.update({effort: reasoning_request_options(capabilities, effort) for effort in capabilities.efforts})
     return variants
 
 
@@ -327,34 +300,14 @@ def reasoning_capabilities_from_dict(
         return None
     try:
         profile_id = _required_string(payload, "profile_id", "capability snapshot")
-        canonical_model_id = _required_string(
-            payload,
-            "canonical_model_id",
-            "capability snapshot",
-        )
-        model_revision = _required_string(
-            payload,
-            "model_revision",
-            "capability snapshot",
-        ).casefold()
+        canonical_model_id = _required_string(payload, "canonical_model_id", "capability snapshot")
+        model_revision = _required_string(payload, "model_revision", "capability snapshot").casefold()
         efforts = _string_tuple(payload.get("efforts"), "capability snapshot efforts")
-        default_effort = _required_string(
-            payload,
-            "default_effort",
-            "capability snapshot",
-        )
+        default_effort = _required_string(payload, "default_effort", "capability snapshot")
         source_repo = _required_string(payload, "source_repo", "capability snapshot")
-        source_revision = _required_string(
-            payload,
-            "source_revision",
-            "capability snapshot",
-        ).casefold()
+        source_revision = _required_string(payload, "source_revision", "capability snapshot").casefold()
         source_path = _required_string(payload, "source_path", "capability snapshot")
-        request_option_path = _required_string(
-            payload,
-            "request_option_path",
-            "capability snapshot",
-        )
+        request_option_path = _required_string(payload, "request_option_path", "capability snapshot")
         enable_thinking = payload.get("enable_thinking", False)
         interleaved_value = payload.get("interleaved_field")
         interleaved_field = (
@@ -364,10 +317,7 @@ def reasoning_capabilities_from_dict(
         )
         if not efforts or len(set(efforts)) != len(efforts):
             return None
-        if any(
-            not _EFFORT_RE.fullmatch(effort) or effort == "default"
-            for effort in efforts
-        ):
+        if any(not _EFFORT_RE.fullmatch(effort) or effort == "default" for effort in efforts):
             return None
         if default_effort not in efforts:
             return None
@@ -405,26 +355,12 @@ def _inspect_hf_repository(
     try:
         from huggingface_hub import HfApi, hf_hub_download
     except Exception as exc:
-        raise RuntimeError(
-            "huggingface_hub is required for reasoning capability discovery"
-        ) from exc
+        raise RuntimeError("huggingface_hub is required for reasoning capability discovery") from exc
 
     api = HfApi()
-    rich_info = _call_model_info(
-        api,
-        repo_id,
-        revision,
-        expand=["baseModels", "cardData", "gguf", "sha", "siblings"],
-    )
-    file_info = _call_model_info(
-        api,
-        repo_id,
-        revision,
-        files_metadata=True,
-    )
-    resolved_revision = str(
-        getattr(rich_info, "sha", None) or getattr(file_info, "sha", None) or ""
-    ).strip().casefold()
+    rich_info = _call_model_info(api, repo_id, revision, expand=["baseModels", "cardData", "gguf", "sha", "siblings"])
+    file_info = _call_model_info(api, repo_id, revision, files_metadata=True)
+    resolved_revision = str(getattr(rich_info, "sha", None) or getattr(file_info, "sha", None) or "").strip().casefold()
     if not _REVISION_RE.fullmatch(resolved_revision):
         raise RuntimeError(f"Hugging Face did not return a commit SHA for {repo_id}")
 
@@ -469,11 +405,7 @@ def _inspect_hf_repository(
                     etag_timeout=_HF_ETAG_TIMEOUT_SECONDS,
                 )
             except TypeError:
-                downloaded = hf_hub_download(
-                    repo_id=repo_id,
-                    filename=source_path,
-                    revision=resolved_revision,
-                )
+                downloaded = hf_hub_download(repo_id=repo_id, filename=source_path, revision=resolved_revision)
             path = Path(downloaded)
             if path.stat().st_size > _MAX_REASONING_SOURCE_BYTES:
                 continue
@@ -482,14 +414,7 @@ def _inspect_hf_repository(
             continue
         if "reasoning_effort" not in text.casefold():
             continue
-        sources.append(
-            _ReasoningSource(
-                repo_id=repo_id,
-                revision=resolved_revision,
-                path=source_path,
-                text=text,
-            )
-        )
+        sources.append(_ReasoningSource(repo_id=repo_id, revision=resolved_revision, path=source_path, text=text))
 
     return _RepositoryInspection(
         repo_id=repo_id,
@@ -626,11 +551,7 @@ def _parse_repository_reasoning(
     inspection: _RepositoryInspection,
 ) -> _ParsedReasoning:
     parsed_sources = tuple(_parse_reasoning_source(source) for source in inspection.sources)
-    all_sources = tuple(
-        parsed
-        for parsed in parsed_sources
-        if parsed.efforts or parsed.default_effort
-    )
+    all_sources = tuple(parsed for parsed in parsed_sources if parsed.efforts or parsed.default_effort)
     code_sources = tuple(
         parsed
         for source, parsed in zip(inspection.sources, parsed_sources, strict=False)
@@ -691,9 +612,7 @@ def _parse_reasoning_source(source: _ReasoningSource) -> _ParsedReasoning:
         efforts=_ordered_efforts(efforts),
         default_effort=default_effort,
         source_path=source.path,
-        enable_thinking=bool(
-            re.search(r"\benable_thinking\b", text, flags=re.IGNORECASE)
-        ),
+        enable_thinking=bool(re.search(r"\benable_thinking\b", text, flags=re.IGNORECASE)),
         interleaved_field=(
             "reasoning_content"
             if re.search(r"['\"]reasoning_content['\"]", text)
@@ -812,13 +731,7 @@ def _normalize_effort(value: object) -> str | None:
 def _ordered_efforts(values: list[str]) -> tuple[str, ...]:
     source_order = {value: index for index, value in enumerate(values)}
     return tuple(
-        sorted(
-            source_order,
-            key=lambda value: (
-                _EFFORT_ORDER.get(value, len(_EFFORT_ORDER)),
-                source_order[value],
-            ),
-        )
+        sorted(source_order, key=lambda value: (_EFFORT_ORDER.get(value, len(_EFFORT_ORDER)), source_order[value]))
     )
 
 

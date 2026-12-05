@@ -125,11 +125,7 @@ def build_demo_endpoints(*, now: float | None = None) -> list[EndpointInfo]:
             provider=ComputeProvider.MODAL,
             endpoint_api_key="lp-demo-modal-key-3b8d1e",
             max_context_tokens=65536,
-            vision=VisionCapabilities(
-                supported=False,
-                enabled=False,
-                message="Text-only GGUF model.",
-            ),
+            vision=VisionCapabilities(supported=False, enabled=False, message="Text-only GGUF model."),
             serving=ServingSnapshot(
                 total_prompt_tokens=48_200.0,
                 total_generation_tokens=14_800.0,
@@ -368,9 +364,7 @@ class _DemoJobStore:
                     line="[demo] Reused cached GGUF unsloth/GLM-4.7-Flash-GGUF (Q4_K_M).",
                     operation=deploy, is_milestone=True,
                 )),
-                (14_355, LogEvent(
-                    line=f"[demo] Endpoint live at {modal_url}", operation=warmup, is_milestone=True,
-                )),
+                (14_355, LogEvent(line=f"[demo] Endpoint live at {modal_url}", operation=warmup, is_milestone=True)),
                 (14_350, ready),
             ],
             resource_id="ap-demo-modal-1", url=modal_url,
@@ -513,11 +507,7 @@ class DemoTuiApp(TuiApp):
             for row in self._demo_endpoints:
                 rows_by_provider[row.provider].append(self._clone_endpoint(row))
             listings = tuple(
-                ProviderListing(
-                    provider=provider,
-                    rows=tuple(rows_by_provider[provider]),
-                    retrieved_at_epoch=now,
-                )
+                ProviderListing(provider=provider, rows=tuple(rows_by_provider[provider]), retrieved_at_epoch=now)
                 for provider in ComputeProvider
             )
             discovery = FleetDiscovery(listings=listings)
@@ -746,11 +736,7 @@ class DemoTuiApp(TuiApp):
             _dispatch_event(monitor, LogEvent(line=line, operation=OperationType.LOGS))
         _dispatch_event(
             monitor,
-            OperationCompleteEvent(
-                operation=OperationType.LOGS,
-                success=True,
-                detail="End of demo log stream.",
-            ),
+            OperationCompleteEvent(operation=OperationType.LOGS, success=True, detail="End of demo log stream."),
         )
 
     def _run_stop(
@@ -800,11 +786,7 @@ class DemoTuiApp(TuiApp):
         )
         _dispatch_event(
             monitor,
-            OperationCompleteEvent(
-                operation=OperationType.STOP,
-                success=True,
-                detail=f"Stopped {app_name} (demo).",
-            ),
+            OperationCompleteEvent(operation=OperationType.STOP, success=True, detail=f"Stopped {app_name} (demo)."),
         )
 
     # -- Offline storage & guarded mutations ------------------------------
@@ -848,11 +830,7 @@ class DemoTuiApp(TuiApp):
 
     def begin_deploy(self, config: DeploymentConfig) -> None:
         _ = config
-        self.notify(
-            "Demo mode does not start real cloud deployments.",
-            severity="warning",
-            timeout=5,
-        )
+        self.notify("Demo mode does not start real cloud deployments.", severity="warning", timeout=5)
 
     def begin_storage_predownload(
         self,

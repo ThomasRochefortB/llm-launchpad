@@ -787,10 +787,7 @@ class _BaseDeployScreen(
             id=self.PRIME_STATUS_ID, classes="prime-only",
         )
         yield Static("Vast.ai rental", classes="form-label vast-only")
-        yield Select(
-            options=[], prompt="Select a live Vast.ai rental",
-            id=self.VAST_OFFER_ID, classes="vast-only",
-        )
+        yield Select(options=[], prompt="Select a live Vast.ai rental", id=self.VAST_OFFER_ID, classes="vast-only")
         yield Static(
             "[dim]Vast.ai rentals are priced including disk.[/dim]",
             id=self.VAST_STATUS_ID, classes="vast-only",
@@ -968,9 +965,7 @@ class _BaseDeployScreen(
         if select_id == self.RANK_MODE_ID:
             if not isinstance(event.value, str) or getattr(self, "_updating_rank_mode", False):
                 return True
-            if event.value == getattr(self, "_rank_mode", None) and not getattr(
-                self, "_rank_mode_initialized", False
-            ):
+            if event.value == getattr(self, "_rank_mode", None) and not getattr(self, "_rank_mode_initialized", False):
                 self._rank_mode_initialized = True
                 return True
             self._rank_mode_initialized = True

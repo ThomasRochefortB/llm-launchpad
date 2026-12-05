@@ -34,9 +34,7 @@ _GPU_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
     r"(?::\d+)?"
     r"(?![A-Za-z0-9_-])"
 )
-_VALID_GPU_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?=.*\d)[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:[+!])?"
-)
+_VALID_GPU_RE: Final[re.Pattern[str]] = re.compile(r"(?=.*\d)[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*(?:[+!])?")
 _HTML_TAG_RE: Final[re.Pattern[str]] = re.compile(r"<[^>]+>")
 _PRICING_ROW_RE: Final[re.Pattern[str]] = re.compile(
     r"(NVIDIA\s+[A-Z0-9 ,+!-]+?)\s+\$\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*(SEC(?:OND)?|HR|HOUR)\b",
@@ -132,10 +130,7 @@ class _CatalogFlight:
     error: BaseException | None = None
 
 
-_CATALOG_CACHE: dict[
-    tuple[str, str],
-    tuple[float, tuple[ModalGpuSpec, ...]],
-] = {}
+_CATALOG_CACHE: dict[tuple[str, str], tuple[float, tuple[ModalGpuSpec, ...]]] = {}
 _CATALOG_FLIGHTS: dict[tuple[str, str], _CatalogFlight] = {}
 _CATALOG_LOCK = threading.Lock()
 _ORIGINAL_REQUESTS_GET = _requests_mod.get
@@ -163,9 +158,7 @@ def fetch_modal_gpu_types(
     page_text = _fetch_modal_page_text(url=url, timeout=timeout)
     gpu_types = _parse_modal_gpu_types(page_text)
     if not gpu_types:
-        raise RuntimeError(
-            "Could not parse GPU types from Modal docs page. The page format may have changed."
-        )
+        raise RuntimeError("Could not parse GPU types from Modal docs page. The page format may have changed.")
     return gpu_types
 
 
@@ -207,11 +200,7 @@ def fetch_modal_gpu_catalog(
     cache_timestamp: float | None = None
     try:
         catalog = tuple(
-            _fetch_modal_gpu_catalog_uncached(
-                gpu_guide_url=gpu_guide_url,
-                pricing_url=pricing_url,
-                timeout=timeout,
-            )
+            _fetch_modal_gpu_catalog_uncached(gpu_guide_url=gpu_guide_url, pricing_url=pricing_url, timeout=timeout)
         )
         cache_timestamp = time.monotonic()
         if cached is not None:
@@ -257,22 +246,12 @@ def _fetch_modal_gpu_catalog_uncached(
     """Fetch and combine the public GPU guide and pricing pages."""
 
     with ThreadPoolExecutor(max_workers=2) as executor:
-        guide_future = executor.submit(
-            _fetch_modal_page_text,
-            url=gpu_guide_url,
-            timeout=timeout,
-        )
-        pricing_future = executor.submit(
-            _fetch_modal_page_text,
-            url=pricing_url,
-            timeout=timeout,
-        )
+        guide_future = executor.submit(_fetch_modal_page_text, url=gpu_guide_url, timeout=timeout)
+        pricing_future = executor.submit(_fetch_modal_page_text, url=pricing_url, timeout=timeout)
         guide_page_text = guide_future.result()
         gpu_types = _parse_modal_gpu_types(guide_page_text)
         if not gpu_types:
-            raise RuntimeError(
-                "Could not parse GPU types from Modal docs page. The page format may have changed."
-            )
+            raise RuntimeError("Could not parse GPU types from Modal docs page. The page format may have changed.")
 
         pricing_by_gpu: dict[str, float] = {}
         try:
@@ -284,10 +263,7 @@ def _fetch_modal_gpu_catalog_uncached(
             pricing_by_gpu = _parse_modal_gpu_pricing(pricing_page_text)
 
     return [
-        ModalGpuSpec(
-            value=gpu_type,
-            price_per_hour_usd=pricing_by_gpu.get(gpu_type),
-        )
+        ModalGpuSpec(value=gpu_type, price_per_hour_usd=pricing_by_gpu.get(gpu_type))
         for gpu_type in gpu_types
     ]
 

@@ -28,9 +28,7 @@ from ..visual import DEFAULT_TUI_DENSITY, DEFAULT_TUI_THEME, TUI_THEME_OPTIONS
 if TYPE_CHECKING:
     from ..app import TuiApp
 
-_VISUAL_CLASS_NAMES = frozenset(
-    {*(f"theme-{theme_name}" for _, theme_name in TUI_THEME_OPTIONS), "density-compact"}
-)
+_VISUAL_CLASS_NAMES = frozenset({*(f"theme-{theme_name}" for _, theme_name in TUI_THEME_OPTIONS), "density-compact"})
 _MANAGED_VIEWPORT_CLASSES = frozenset(RESPONSIVE_CLASS_NAMES) | _VISUAL_CLASS_NAMES
 
 
@@ -40,12 +38,7 @@ class CopyEnabledScreen(Screen):
     BINDINGS = [
         Binding("?", "show_help", "Help", show=True),
         Binding("y", "copy_text", "Copy", key_display="y", show=False),
-        Binding(
-            "ctrl+shift+c,super+c,meta+c,cmd+c,command+c",
-            "copy_text",
-            "Copy",
-            show=False,
-        ),
+        Binding("ctrl+shift+c,super+c,meta+c,cmd+c,command+c", "copy_text", "Copy", show=False),
     ]
 
     if TYPE_CHECKING:
@@ -242,9 +235,7 @@ class CopyEnabledScreen(Screen):
         self.call_after_refresh(self._sync_selection_to_clipboard)
 
     def _copyable_text(self) -> str | None:
-        return self._normalize_text(
-            self._selected_text_for_copy() or self._focused_text_fallback()
-        )
+        return self._normalize_text(self._selected_text_for_copy() or self._focused_text_fallback())
 
     def _sync_selection_to_clipboard(self) -> None:
         self._selection_sync_scheduled = False

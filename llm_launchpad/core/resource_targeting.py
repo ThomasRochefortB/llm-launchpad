@@ -48,15 +48,11 @@ def resolve_stop_target(
     if identifier:
         return StopTarget(resource_id=identifier, stoppable=True)
     if not allocated:
-        return StopTarget(
-            resource_id=None, stoppable=False, reason="nothing allocated"
-        )
+        return StopTarget(resource_id=None, stoppable=False, reason="nothing allocated")
     name = (app_name or "").strip()
     if provider in NAME_ADDRESSABLE_PROVIDERS and name:
         return StopTarget(resource_id=None, stoppable=True, reason="by-name")
-    return StopTarget(
-        resource_id=None, stoppable=False, reason="no addressable handle"
-    )
+    return StopTarget(resource_id=None, stoppable=False, reason="no addressable handle")
 
 
 __all__ = ["NAME_ADDRESSABLE_PROVIDERS", "StopTarget", "resolve_stop_target"]

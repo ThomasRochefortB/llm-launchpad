@@ -90,9 +90,7 @@ def ensure_cached_frpc(
         payload = (fetch or _default_fetch)(frpc_archive_url(version, resolved_arch))
         digest = hashlib.sha256(payload).hexdigest()
         if digest != expected_sha:
-            raise RuntimeError(
-                "Prime Tunnel client download failed checksum verification."
-            )
+            raise RuntimeError("Prime Tunnel client download failed checksum verification.")
         fd, raw_tmp = tempfile.mkstemp(prefix=".frp-tar-", suffix=".tmp", dir=root)
         tmp = Path(raw_tmp)
         try:

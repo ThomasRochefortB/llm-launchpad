@@ -69,10 +69,7 @@ from .jobs import jobs_app
 from .prime import prime_disks_app
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
-app = typer.Typer(
-    help="llm-launchpad CLI - configure and deploy LLM backends on Modal.",
-    invoke_without_command=True,
-)
+app = typer.Typer(help="llm-launchpad CLI - configure and deploy LLM backends on Modal.", invoke_without_command=True)
 opencode_app = typer.Typer(help="OpenCode integration commands.")
 app.add_typer(opencode_app, name="opencode")
 aai_auth_app = typer.Typer(help="Manage the stored Artificial Analysis API key.")
@@ -131,12 +128,7 @@ def _print_event(
             if event.success:
                 typer.echo(beautify_summary_line(f"Done ({event.operation.value})."))
             else:
-                typer.echo(
-                    beautify_summary_line(
-                        f"Failed ({event.operation.value}): {event.detail}"
-                    ),
-                    err=True,
-                )
+                typer.echo(beautify_summary_line(f"Failed ({event.operation.value}): {event.detail}"), err=True)
             return
     if isinstance(event, LogEvent):
         typer.echo(event.line)
@@ -175,10 +167,7 @@ def _preflight(
 def _ensure_tui_runtime() -> None:
     """Require a terminal before handing off to Textual."""
     if not sys.stdin.isatty() or not sys.stdout.isatty():
-        typer.echo(
-            "Error: llm-launchpad TUI requires an interactive terminal (TTY).",
-            err=True,
-        )
+        typer.echo("Error: llm-launchpad TUI requires an interactive terminal (TTY).", err=True)
         raise typer.Exit(code=1)
 
 
@@ -384,27 +373,18 @@ def _load_rows_for_opencode_sync(
             continue
         cached_rows = [
             row
-            for row in rows_from_connection_cache(
-                persist_backfill=persist_backfill,
-            )
+            for row in rows_from_connection_cache(persist_backfill=persist_backfill)
             if row.provider == compute_provider
         ]
         if cached_rows:
             collected.extend(cached_rows)
             notes.append(f"{compute_provider.value.title()} listing failed; using cached connection summaries.")
         else:
-            notes.append(
-                f"{compute_provider.value.title()} listing failed and no cached connections are available."
-            )
+            notes.append(f"{compute_provider.value.title()} listing failed and no cached connections are available.")
     if not listed and not collected:
         return None, (), notes
     return (
-        visible_launchpad_rows(
-            merge_connections(
-                collected,
-                persist_backfill=persist_backfill,
-            )
-        ),
+        visible_launchpad_rows(merge_connections(collected, persist_backfill=persist_backfill)),
         tuple(listed),
         notes,
     )
@@ -564,11 +544,7 @@ def _deploy_and_maybe_warmup(
             warmup_enabled=do_warmup,
             modal_username=username,
         ),
-        callbacks=LifecycleCallbacks(
-            on_event=_on_event,
-            on_connection=_publish,
-            on_credentials=_save_credentials,
-        ),
+        callbacks=LifecycleCallbacks(on_event=_on_event, on_connection=_publish, on_credentials=_save_credentials),
     )
     outcome = result.attempts[0] if result.attempts else None
     if outcome is not None and outcome.endpoint_url:
@@ -637,10 +613,7 @@ def tui(
 
             app_cls = TuiApp
     except ImportError as exc:
-        typer.echo(
-            f"Error: Textual is required for the TUI. Install with: pip install textual\n({exc})",
-            err=True,
-        )
+        typer.echo(f"Error: Textual is required for the TUI. Install with: pip install textual\n({exc})", err=True)
         raise typer.Exit(code=1) from exc
 
     _ensure_tui_runtime()
@@ -682,10 +655,7 @@ def doctor() -> None:
             typer.echo(f"       fix: {check.hint}")
     failed = [check for check in checks if not check.ok and check.required]
     if failed:
-        typer.echo(
-            f"{len(failed)} required check(s) failed; see hints above.",
-            err=True,
-        )
+        typer.echo(f"{len(failed)} required check(s) failed; see hints above.", err=True)
         raise typer.Exit(code=doctor_exit_code(checks))
 
 
@@ -795,12 +765,7 @@ def offers(
         raise typer.BadParameter("--disk-gb, --min-reliability, and --limit require --provider vast.")
     orch, _ = _preflight(ComputeProvider.PRIME)
     try:
-        rows = orch.prime_backend.list_offers(
-            gpu_type=gpu_type,
-            gpu_count=gpu_count,
-            region=region,
-            disk_id=disk_id,
-        )
+        rows = orch.prime_backend.list_offers(gpu_type=gpu_type, gpu_count=gpu_count, region=region, disk_id=disk_id)
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -911,11 +876,7 @@ def _build_cli_deployment_config(
             auto_disk=prime_disk,
         )
     elif provider == ComputeProvider.VAST:
-        provider_options = VastProviderOptions(
-            vast_offer_id or "",
-            vast_disk_gb,
-            max_hourly_cost or 0,
-        )
+        provider_options = VastProviderOptions(vast_offer_id or "", vast_disk_gb, max_hourly_cost or 0)
     config = DeploymentConfig(
         vision_mode=vision,
         projector_repo=projector_repo,
@@ -1191,17 +1152,11 @@ def list_apps(
             and event.success
             and isinstance(event.data, list)
         ):
-            visible_rows = merge_connections(
-                [row for row in event.data if isinstance(row, EndpointInfo)]
-            )
+            visible_rows = merge_connections([row for row in event.data if isinstance(row, EndpointInfo)])
         _print_event(event)
         _raise_on_failed_completion(event)
     if visible_rows is not None:
-        _sync_opencode_cli(
-            current_rows=visible_rows,
-            username=username,
-            prune_providers=(compute_provider,),
-        )
+        _sync_opencode_cli(current_rows=visible_rows, username=username, prune_providers=(compute_provider,))
 
 
 @app.command()
@@ -1273,13 +1228,7 @@ def logs(
     log_events = (
         orch.tail_logs(bt, follow, app_name=target.name)
         if compute_provider == ComputeProvider.MODAL
-        else orch.tail_logs(
-            bt,
-            follow,
-            app_name=target.name,
-            provider=compute_provider,
-            app_id=target.app_id,
-        )
+        else orch.tail_logs(bt, follow, app_name=target.name, provider=compute_provider, app_id=target.app_id)
     )
     for event in log_events:
         _print_event(event)
@@ -1313,12 +1262,7 @@ def stop(
     stop_events = (
         orch.stop_app(bt, app_name=target_app_name)
         if compute_provider == ComputeProvider.MODAL
-        else orch.stop_app(
-            bt,
-            app_name=target_app_name,
-            provider=compute_provider,
-            app_id=target.app_id,
-        )
+        else orch.stop_app(bt, app_name=target_app_name, provider=compute_provider, app_id=target.app_id)
     )
     for event in stop_events:
         if isinstance(event, OperationCompleteEvent) and event.operation == OperationType.STOP:
@@ -1393,9 +1337,7 @@ def _redeploy_modal_llamacpp(
     settings = ConfigStore().load()
     deploy_config.app_name = resolved_app_name
     env = ModalBackend.build_full_env(settings, deploy_config)
-    code = ModalBackend.run_blocking(
-        ModalBackend.build_deploy_command(bt, app_name=resolved_app_name), env=env
-    )
+    code = ModalBackend.run_blocking(ModalBackend.build_deploy_command(bt, app_name=resolved_app_name), env=env)
     if code != 0:
         raise typer.Exit(code=code)
     final_sync_url = server_url or ModalBackend.default_server_url(
@@ -1634,9 +1576,7 @@ def opencode_sync(
         backend_type = BackendType(backend)
         wanted_instance = instance_name.strip()
         if compute_provider is not None:
-            target_app_name = _resolve_manage_app_name(
-                backend_type, None, wanted_instance, compute_provider
-            )
+            target_app_name = _resolve_manage_app_name(backend_type, None, wanted_instance, compute_provider)
         else:
             matches = [
                 row
@@ -1647,16 +1587,10 @@ def opencode_sync(
             if len(matches) == 1:
                 target_app_name = matches[0].name
             elif len(matches) > 1:
-                typer.echo(
-                    "Multiple matching instances found. Specify --provider or --app-name.",
-                    err=True,
-                )
+                typer.echo("Multiple matching instances found. Specify --provider or --app-name.", err=True)
                 raise typer.Exit(code=1)
             else:
-                typer.echo(
-                    f"OpenCode sync target instance '{wanted_instance}' was not found.",
-                    err=True,
-                )
+                typer.echo(f"OpenCode sync target instance '{wanted_instance}' was not found.", err=True)
                 raise typer.Exit(code=1)
 
     if target_app_name:
@@ -1691,9 +1625,7 @@ def opencode_sync(
 
 @aai_auth_app.command("login")
 def aai_auth_login(
-    api_key: str | None = typer.Argument(
-        None, help="Artificial Analysis API key (prompts when omitted)"
-    ),
+    api_key: str | None = typer.Argument(None, help="Artificial Analysis API key (prompts when omitted)"),
     no_verify: Annotated[bool, typer.Option("--no-verify", help="Store the key without validating it")] = False,
 ) -> None:
     """Store an Artificial Analysis API key for llm-launchpad."""
@@ -1710,10 +1642,7 @@ def aai_auth_login(
     if not no_verify:
         status = get_artificial_analysis_auth_status(api_key=key)
         if not status.authenticated:
-            typer.echo(
-                f"Error: {status.error or 'Artificial Analysis auth check failed'}",
-                err=True,
-            )
+            typer.echo(f"Error: {status.error or 'Artificial Analysis auth check failed'}", err=True)
             raise typer.Exit(code=1)
     try:
         save_artificial_analysis_api_key(key)

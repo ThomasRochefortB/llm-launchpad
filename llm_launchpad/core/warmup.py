@@ -154,9 +154,7 @@ class StartupPhaseTimer:
             return None
         seconds = time.monotonic() - self._calibration_started
         line = startup_phase_summary_line("calibration", seconds)
-        return LogEvent(
-            line=line, operation=OperationType.WARMUP, is_milestone=True
-        )
+        return LogEvent(line=line, operation=OperationType.WARMUP, is_milestone=True)
 
     def finish_events(self) -> list[LogEvent]:
         """Return warmup-wait/total lines when warmup completes."""
@@ -166,9 +164,7 @@ class StartupPhaseTimer:
         ready_at = self._ready_at if self._ready_at is not None else now
         return [
             LogEvent(
-                line=startup_phase_summary_line(
-                    "warmup-wait", ready_at - self._warmup_started
-                ),
+                line=startup_phase_summary_line("warmup-wait", ready_at - self._warmup_started),
                 operation=OperationType.WARMUP,
                 is_milestone=True,
             ),
@@ -473,9 +469,7 @@ class _ModalLogTail:
         # flush each write immediately when stdout is a pipe.
         unbuf_env = {**os.environ, "PYTHONUNBUFFERED": "1"}
         proc = subprocess.Popen(
-            ModalBackend._resolve_command(
-                ["modal", "app", "logs", *follow, self.app_name]
-            ),
+            ModalBackend._resolve_command(["modal", "app", "logs", *follow, self.app_name]),
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             text=True,
@@ -516,16 +510,9 @@ def _verify_runtime_context(
 
     props_url = endpoint_root_url(server_url) + "/props"
     try:
-        props_response = requests_module.get(
-            props_url,
-            headers=headers,
-            timeout=15,
-        )
+        props_response = requests_module.get(props_url, headers=headers, timeout=15)
         props_response.raise_for_status()
-        runtime_evidence = combine_runtime_evidence(
-            runtime_evidence,
-            runtime_props_evidence(props_response.json()),
-        )
+        runtime_evidence = combine_runtime_evidence(runtime_evidence, runtime_props_evidence(props_response.json()))
         return runtime_evidence, runtime_evidence.effective_context_tokens or 0
     except Exception as exc:
         last_err = f"runtime property verification failed: {exc}"
@@ -559,10 +546,7 @@ def _verify_gpu_residency(
     )
 
     if backend == BackendType.LLAMACPP and runtime_log_text.strip():
-        runtime_evidence = combine_runtime_evidence(
-            runtime_evidence,
-            runtime_log_evidence(runtime_log_text),
-        )
+        runtime_evidence = combine_runtime_evidence(runtime_evidence, runtime_log_evidence(runtime_log_text))
     observed_residency = runtime_evidence.gpu_resident
     residency_evidence: EvidenceLevel | None = (
         runtime_evidence.offload_evidence if observed_residency is not None else None
@@ -581,17 +565,12 @@ def _verify_gpu_residency(
                 except Exception:
                     log_exception(f"Failed to re-read Prime pod logs for {pod_id}")
             if recovered.gpu_resident is None:
-                recovered = remembered_attestation_evidence(
-                    load_runtime_attestation(placement_assessment.fingerprint)
-                )
+                recovered = remembered_attestation_evidence(load_runtime_attestation(placement_assessment.fingerprint))
             if recovered.gpu_resident is not None:
                 runtime_evidence = combine_runtime_evidence(runtime_evidence, recovered)
                 observed_residency = runtime_evidence.gpu_resident
                 residency_evidence = runtime_evidence.offload_evidence
-                yield LogEvent(
-                    line=f"GPU residency: {recovered.detail}.",
-                    operation=OperationType.WARMUP,
-                )
+                yield LogEvent(line=f"GPU residency: {recovered.detail}.", operation=OperationType.WARMUP)
         if observed_residency is False:
             # Fail when the runtime explicitly placed layers off GPU.
             detail = (
@@ -620,10 +599,7 @@ def _verify_gpu_residency(
         gpu_resident = (
             bool(observed_residency)
             if observed_residency is not None
-            else bool(
-                placement_assessment.gpu_resident
-                and placement_assessment.tuning.gpu_layers.casefold() == "all"
-            )
+            else bool(placement_assessment.gpu_resident and placement_assessment.tuning.gpu_layers.casefold() == "all")
         )
     else:
         gpu_resident = bool(
@@ -738,10 +714,7 @@ def _certify_serving_requirements(
         calibration_line = phase_timer.calibration_event()
         if calibration_line is not None:
             yield calibration_line
-    accepted, calibration_detail = _calibration_is_acceptable(
-        performance,
-        serving_requirements.objective,
-    )
+    accepted, calibration_detail = _calibration_is_acceptable(performance, serving_requirements.objective)
     if not accepted:
         yield from fail_operation(
             OperationType.WARMUP,
@@ -803,18 +776,12 @@ def _record_certified_attestation(
         try:
             save_runtime_attestation(attestation)
         except Exception as exc:
-            yield LogEvent(
-                line=f"Warning: could not cache serving certificate: {exc}",
-                operation=OperationType.WARMUP,
-            )
+            yield LogEvent(line=f"Warning: could not cache serving certificate: {exc}", operation=OperationType.WARMUP)
     best_single = max(
         (point.output_tokens_per_second or 0.0 for point in performance if point.concurrency == 1),
         default=0.0,
     )
-    best_aggregate = max(
-        (point.aggregate_output_tokens_per_second or 0.0 for point in performance),
-        default=0.0,
-    )
+    best_aggregate = max((point.aggregate_output_tokens_per_second or 0.0 for point in performance), default=0.0)
     metric = ""
     if best_single > 0:
         metric = f" · {best_single:.1f} tok/s single, {best_aggregate:.1f} tok/s aggregate"
@@ -865,9 +832,7 @@ class _WarmupSession:
     def __init__(self, request: WarmupRequest) -> None:
         self.req = request
         self.start = time.time()
-        self.probe = ReadinessProbe(
-            request.backend, request.server_url, request.served_model_name, request.api_key,
-        )
+        self.probe = ReadinessProbe(request.backend, request.server_url, request.served_model_name, request.api_key)
         self.target_app_name = request.app_name or legacy_app_name(request.backend)
         self.tail_modal_logs = request.tail_logs and request.provider == ComputeProvider.MODAL
         self.calibration = FitCalibrationRecorder(request.placement_assessment)
@@ -897,11 +862,7 @@ class _WarmupSession:
     def _report_scheduling(self, hint: str | None) -> EventStream:
         if hint and hint != self.last_scheduling_hint:
             self.last_scheduling_hint = hint
-            yield StateChangeEvent(
-                current=DeploymentState.QUEUED,
-                operation=OperationType.WARMUP,
-                detail=hint,
-            )
+            yield StateChangeEvent(current=DeploymentState.QUEUED, operation=OperationType.WARMUP, detail=hint)
             yield LogEvent(line=hint, operation=OperationType.WARMUP)
 
     def _drain_live_logs(self, events: Iterable[BaseEvent] | None = None) -> EventStream:
@@ -945,9 +906,7 @@ class _WarmupSession:
         if self.tail_modal_logs and self.log_tail.may_attach():
             # Historical-fetch fallback: the live stream may miss the final
             # output of a crashing container while Modal's persisted logs keep it.
-            yield from self._drain_live_logs(
-                fetch_historical_logs(self.target_app_name, self.log_tail.seen_lines)
-            )
+            yield from self._drain_live_logs(fetch_historical_logs(self.target_app_name, self.log_tail.seen_lines))
             self._log_tail_stopped = False
             yield from self.log_tail.attach()
 
@@ -963,12 +922,7 @@ class _WarmupSession:
                 "on its busiest GPU to retain the requested headroom."
             )
         self._stop_log_tail("on unrecoverable startup failure")
-        yield from fail_operation(
-            OperationType.WARMUP,
-            detail or "",
-            recoverable=False,
-            detail=detail,
-        )
+        yield from fail_operation(OperationType.WARMUP, detail or "", recoverable=False, detail=detail)
         return True
 
     def _read_retained_fit_logs(self) -> list[str]:
@@ -998,9 +952,7 @@ class _WarmupSession:
             and self.last_scheduling_hint is None
             and now >= self.next_system_log_check
         ):
-            yield from self._report_scheduling(
-                _recent_modal_scheduling_hint(self.target_app_name, self.start)
-            )
+            yield from self._report_scheduling(_recent_modal_scheduling_hint(self.target_app_name, self.start))
             self.next_system_log_check = now + 30
 
     def _execute_probe(
@@ -1013,9 +965,7 @@ class _WarmupSession:
             except Exception as exc:
                 return None, exc, False
 
-        probe_queue = _start_probe_thread(
-            lambda t: self.probe.send(requests_module, t), probe_timeout
-        )
+        probe_queue = _start_probe_thread(lambda t: self.probe.send(requests_module, t), probe_timeout)
         while True:
             try:
                 probe_resp, probe_exc = probe_queue.get(timeout=0.5)
@@ -1030,9 +980,7 @@ class _WarmupSession:
                     return None, None, True
                 now = time.time()
                 if now - self.start > self.req.timeout:
-                    yield from self._report_timeout(
-                        self.last_err or f"Read timed out while probing {self.probe.url}",
-                    )
+                    yield from self._report_timeout(self.last_err or f"Read timed out while probing {self.probe.url}")
                     return None, None, True
                 yield from self._maybe_check_system_scheduling(now)
 
@@ -1081,17 +1029,9 @@ class _WarmupSession:
                 return
 
         if self.req.vision is not None and self.req.vision.enabled:
-            yield LogEvent(
-                line="Verifying image input with a bundled PNG.",
-                operation=OperationType.WARMUP,
-            )
+            yield LogEvent(line="Verifying image input with a bundled PNG.", operation=OperationType.WARMUP)
             try:
-                verify_image_request(
-                    self.req.server_url,
-                    self.req.served_model_name,
-                    self.req.api_key,
-                    self.req.vision,
-                )
+                verify_image_request(self.req.server_url, self.req.served_model_name, self.req.api_key, self.req.vision)
             except Exception as exc:
                 yield from fail_operation(
                     OperationType.WARMUP,
@@ -1107,9 +1047,7 @@ class _WarmupSession:
         if self.req.phase_timer is not None:
             yield from self.req.phase_timer.finish_events()
         yield LogEvent(line=f"Test command:\n{self.probe.test_command()}")
-        yield StateChangeEvent(
-            current=DeploymentState.HEALTHY, operation=OperationType.WARMUP
-        )
+        yield StateChangeEvent(current=DeploymentState.HEALTHY, operation=OperationType.WARMUP)
         yield OperationCompleteEvent(
             operation=OperationType.WARMUP,
             success=True,
@@ -1206,12 +1144,8 @@ class _WarmupSession:
                     yield from self._report_timeout(self.last_err)
                     return
 
-                probe_timeout = _probe_timeout_seconds(
-                    self.req.provider, self.req.timeout, elapsed
-                )
-                probe_resp, probe_exc, aborted = yield from self._execute_probe(
-                    requests, probe_timeout
-                )
+                probe_timeout = _probe_timeout_seconds(self.req.provider, self.req.timeout, elapsed)
+                probe_resp, probe_exc, aborted = yield from self._execute_probe(requests, probe_timeout)
                 if aborted:
                     return
 
@@ -1226,9 +1160,7 @@ class _WarmupSession:
                         if ready_ok:
                             yield from self._handle_ready_endpoint(requests)
                             return
-                        yield from self._handle_non_ready_response(
-                            probe_resp.status_code, body, readiness_reason
-                        )
+                        yield from self._handle_non_ready_response(probe_resp.status_code, body, readiness_reason)
                     except Exception as exc:
                         self.last_err = str(exc)
 
@@ -1338,10 +1270,7 @@ def _calibrate_endpoint(
             headers=headers,
             prompt_tokens=256,
             output_tokens=64,
-            timeout=min(
-                _CALIBRATION_WARMUP_TIMEOUT_SECONDS,
-                max(60.0, budget_seconds),
-            ),
+            timeout=min(_CALIBRATION_WARMUP_TIMEOUT_SECONDS, max(60.0, budget_seconds)),
             prompt_seed=-1,
         )
     except Exception:
@@ -1469,13 +1398,7 @@ def _streaming_calibration_request(
         "stream_options": {"include_usage": True},
     }
     started = time.monotonic()
-    response = requests_module.post(
-        endpoint,
-        headers=headers,
-        data=json.dumps(payload),
-        timeout=timeout,
-        stream=True,
-    )
+    response = requests_module.post(endpoint, headers=headers, data=json.dumps(payload), timeout=timeout, stream=True)
     status_code = int(getattr(response, "status_code", 0))
     if not 200 <= status_code < 300:
         raise RuntimeError(f"calibration returned HTTP {status_code}")
@@ -1499,14 +1422,8 @@ def _streaming_calibration_request(
             usage = chunk.get("usage") if isinstance(chunk, dict) else None
             if isinstance(usage, dict):
                 try:
-                    usage_completion_tokens = max(
-                        usage_completion_tokens,
-                        int(usage.get("completion_tokens") or 0),
-                    )
-                    usage_prompt_tokens = max(
-                        usage_prompt_tokens,
-                        int(usage.get("prompt_tokens") or 0),
-                    )
+                    usage_completion_tokens = max(usage_completion_tokens, int(usage.get("completion_tokens") or 0))
+                    usage_prompt_tokens = max(usage_prompt_tokens, int(usage.get("prompt_tokens") or 0))
                 except (TypeError, ValueError):
                     pass
             choices = chunk.get("choices") if isinstance(chunk, dict) else None
@@ -1536,9 +1453,7 @@ def _streaming_calibration_request(
 
     finished = time.monotonic()
     if usage_completion_tokens <= 0:
-        raise RuntimeError(
-            "calibration response carried no usable completion-token count"
-        )
+        raise RuntimeError("calibration response carried no usable completion-token count")
     first = first_token_at or finished
     completion_tokens = float(usage_completion_tokens)
     latency = max(0.001, finished - started)
@@ -1581,22 +1496,13 @@ def _calibration_is_acceptable(
     healthy = [point for point in performance if point.error_rate <= 0.05]
     if not healthy:
         return False, "the bounded calibration produced no stable requests"
-    if any(
-        (point.actual_output_tokens or 0) <= 0 or (point.sample_count or 0) <= 0
-        for point in healthy
-    ):
+    if any((point.actual_output_tokens or 0) <= 0 or (point.sample_count or 0) <= 0 for point in healthy):
         return False, "the bounded calibration produced no counted completions"
     if objective in {ServingObjective.GENERAL_PURPOSE, ServingObjective.INTERACTIVE}:
         # Per-stream decode speed across all healthy scenarios: a server cannot
         # legitimately decode faster per stream at higher concurrency than at
         # c=1 unless earlier c=1 probes were still warming lazy mmap pages.
-        single = max(
-            (
-                point.output_tokens_per_second or 0.0
-                for point in healthy
-            ),
-            default=0.0,
-        )
+        single = max((point.output_tokens_per_second or 0.0 for point in healthy), default=0.0)
         if single < _GENERAL_PURPOSE_MIN_OUTPUT_TPS:
             return (
                 False,
@@ -1669,9 +1575,6 @@ def fetch_historical_logs(
             seen.add(line)
 
     if new_lines:
-        yield LogEvent(
-            line="── Fetched historical container logs ──",
-            operation=OperationType.WARMUP,
-        )
+        yield LogEvent(line="── Fetched historical container logs ──", operation=OperationType.WARMUP)
         for line in new_lines:
             yield LogEvent(line=line, operation=OperationType.WARMUP)

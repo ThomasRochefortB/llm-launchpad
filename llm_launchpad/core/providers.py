@@ -36,9 +36,7 @@ class DeploymentCapabilities:
     # Prime and Vast rent a specific marketplace offer, so GPU type and count
     # are read from it rather than chosen.
     gpu_shape_from_offer: bool = False
-    extra_refusal: Callable[[DeploymentConfig], str | None] | None = field(
-        default=None, compare=False, repr=False
-    )
+    extra_refusal: Callable[[DeploymentConfig], str | None] | None = field(default=None, compare=False, repr=False)
 
 
 def _vast_extra_refusal(config: DeploymentConfig) -> str | None:
