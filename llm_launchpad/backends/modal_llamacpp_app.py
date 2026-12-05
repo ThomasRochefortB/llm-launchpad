@@ -134,9 +134,7 @@ _GGUF_SPLIT_RE = re.compile(r"-(\d+)-of-(\d+)\.gguf$", flags=re.IGNORECASE)
 
 def _download_image_env() -> dict[str, str]:
     return hf_download_env(
-        disable_xet=HF_HUB_DISABLE_XET_DEFAULT,
-        high_performance=HF_XET_HIGH_PERFORMANCE_DEFAULT,
-        environ={},
+        disable_xet=HF_HUB_DISABLE_XET_DEFAULT, high_performance=HF_XET_HIGH_PERFORMANCE_DEFAULT, environ={},
     )
 
 
@@ -250,10 +248,7 @@ def _excluded_split_keys(exclude_files: Sequence[str] | None) -> set[tuple[str, 
 
 
 def _fetch_expected_gguf_sizes(
-    repo_id: str,
-    revision: str | None,
-    allow_patterns: list[str],
-    exclude_files: Sequence[str] | None = None,
+    repo_id: str, revision: str | None, allow_patterns: list[str], exclude_files: Sequence[str] | None = None,
 ) -> dict[str, int]:
     from huggingface_hub import HfApi
 
@@ -266,10 +261,7 @@ def _fetch_expected_gguf_sizes(
             continue
         if _is_excluded_gguf_path(repo_path, excluded):
             continue
-        if allow_patterns and not (
-            _matches_any_pattern(repo_path, allow_patterns)
-            or _matches_any_pattern(Path(repo_path).name, allow_patterns)
-        ):
+        if not _matches_gguf_patterns(repo_path, Path(repo_path).name, allow_patterns):
             continue
         size = getattr(sibling, "size", None)
         if isinstance(size, int) and size > 0:
@@ -278,10 +270,7 @@ def _fetch_expected_gguf_sizes(
 
 
 def _validate_cached_gguf_matches(
-    repo_id: str,
-    revision: str | None,
-    allow_patterns: list[str],
-    exclude_files: Sequence[str] | None = None,
+    repo_id: str, revision: str | None, allow_patterns: list[str], exclude_files: Sequence[str] | None = None,
 ) -> tuple[list[str], list[str]]:
     snapshot_dir = _resolve_hub_snapshot_dir(repo_id, revision)
     if snapshot_dir is None:
@@ -330,9 +319,7 @@ def _validate_cached_gguf_matches(
 
 
 def _estimate_completed_expected_gguf_size(
-    repo_id: str,
-    revision: str | None,
-    expected_sizes: dict[str, int],
+    repo_id: str, revision: str | None, expected_sizes: dict[str, int],
 ) -> tuple[int, int]:
     snapshot_dir = _resolve_hub_snapshot_dir(repo_id, revision)
     if snapshot_dir is None:
@@ -389,19 +376,14 @@ def _matched_snapshot_gguf_candidates(snapshot_dir: Path, allow_patterns: list[s
         rel_path = path.relative_to(snapshot_dir).as_posix()
         if not is_target_gguf(rel_path):
             continue
-        if allow_patterns and not (
-            _matches_any_pattern(rel_path, allow_patterns)
-            or _matches_any_pattern(path.name, allow_patterns)
-        ):
+        if not _matches_gguf_patterns(rel_path, path.name, allow_patterns):
             continue
         candidates.append(path)
     return candidates
 
 
 def _partition_complete_gguf_candidates(
-    candidates: list[Path],
-    *,
-    exclude_files: Sequence[str] | None = None,
+    candidates: list[Path], *, exclude_files: Sequence[str] | None = None,
 ) -> tuple[list[Path], list[dict[str, Any]]]:
     complete: list[Path] = []
     split_groups: dict[tuple[str, str], dict[str, Any]] = {}
@@ -476,6 +458,13 @@ def _matches_any_pattern(name: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatch(folded, pat.casefold()) for pat in patterns)
 
 
+def _matches_gguf_patterns(rel_path: str, name: str, allow_patterns: list[str]) -> bool:
+    """True when ``allow_patterns`` is empty or matches the snapshot-relative path or file name."""
+    if not allow_patterns:
+        return True
+    return _matches_any_pattern(rel_path, allow_patterns) or _matches_any_pattern(name, allow_patterns)
+
+
 def _gguf_allow_patterns(quant: str | None) -> list[str]:
     """Build HF allow_patterns that tolerate common case variants."""
     if not quant:
@@ -500,9 +489,7 @@ def _snapshot_gguf_candidates(snapshot_dir: Path, quant: str | None) -> list[Pat
 
 
 def _raise_missing_gguf_match(
-    repo_id: str,
-    allow_patterns: list[str],
-    revision: str | None,
+    repo_id: str, allow_patterns: list[str], revision: str | None,
 ) -> None:
     patterns = ", ".join(repr(pat) for pat in allow_patterns) if allow_patterns else "'*.gguf'"
     revision_text = f", revision={revision}" if revision else ""
@@ -514,10 +501,7 @@ def _raise_missing_gguf_match(
 
 
 def _resolve_or_download_model_entrypoint(
-    repo_id: str,
-    revision: str | None,
-    quant: str | None,
-    exclude_files: Sequence[str] | None = None,
+    repo_id: str, revision: str | None, quant: str | None, exclude_files: Sequence[str] | None = None,
 ) -> Path:
     """Resolve a cached GGUF path first; download only on cache miss."""
     try:
@@ -644,9 +628,7 @@ def _hydration_marker_path(repo_id: str | None, snapshot: str | None) -> Path:
     repo_slug = _hub_repo_slug((repo_id or "").strip() or "unknown")
     snap = (snapshot or "").strip() or "unknown"
     safe_snap = "".join(ch if ch.isalnum() or ch in {"-", "_", "."} else "-" for ch in snap).strip("-.") or "unknown"
-    return (
-        Path(HF_CACHE_DIR) / HYDRATION_MARKER_DIRNAME / repo_slug / f"{safe_snap}.json"
-    )
+    return Path(HF_CACHE_DIR) / HYDRATION_MARKER_DIRNAME / repo_slug / f"{safe_snap}.json"
 
 
 def _hydration_fingerprint(paths: Sequence[Path | str]) -> list[dict[str, Any]]:
@@ -666,9 +648,7 @@ def _hydration_fingerprint(paths: Sequence[Path | str]) -> list[dict[str, Any]]:
     return entries
 
 
-def _hydration_marker_matches(
-    marker_path: Path, paths: Sequence[Path | str]
-) -> bool:
+def _hydration_marker_matches(marker_path: Path, paths: Sequence[Path | str]) -> bool:
     """Check whether the marker proves these exact weight files were hydrated."""
     try:
         payload = json.loads(marker_path.read_text(encoding="utf-8"))
@@ -682,9 +662,7 @@ def _hydration_marker_matches(
     return recorded == _hydration_fingerprint(paths)
 
 
-def _write_hydration_marker(
-    marker_path: Path, paths: Sequence[Path | str]
-) -> None:
+def _write_hydration_marker(marker_path: Path, paths: Sequence[Path | str]) -> None:
     """Record that these exact weight files were read end to end."""
     try:
         marker_path.parent.mkdir(parents=True, exist_ok=True)
@@ -712,10 +690,7 @@ def _write_hydration_marker(
 
 
 def _warm_volume_paths(
-    paths: Sequence[Path | str],
-    *,
-    chunk_bytes: int | None = None,
-    record_marker: Path | None = None,
+    paths: Sequence[Path | str], *, chunk_bytes: int | None = None, record_marker: Path | None = None,
 ) -> None:
     """Read weight files sequentially so the first GPU mmap is not a cold volume fault."""
     chunk = VOLUME_WARM_CHUNK_BYTES if chunk_bytes is None else chunk_bytes
@@ -773,9 +748,7 @@ def _warm_volume_paths(
         _write_hydration_marker(record_marker, files)
 
 
-def _should_hydrate_volume(
-    marker_path: Path | None, warm_paths: list[Path | str]
-) -> bool:
+def _should_hydrate_volume(marker_path: Path | None, warm_paths: list[Path | str]) -> bool:
     """Decide whether the expensive pre-bind sequential read can be skipped."""
     if LLAMACPP_HYDRATION_MODE == "":
         return False
@@ -795,28 +768,16 @@ def _download_lease_key(repo_id: str, revision: str | None) -> str:
 
 
 def _download_lease_payload(
-    owner_id: str,
-    repo_id: str,
-    revision: str | None,
-    allow_patterns: list[str],
-    timestamp: float,
+    owner_id: str, repo_id: str, revision: str | None, allow_patterns: list[str], timestamp: float,
 ) -> dict[str, Any]:
     return {
-        "owner_id": owner_id,
-        "repo_id": repo_id,
-        "revision": revision,
-        "allow_patterns": list(allow_patterns),
-        "acquired_at": timestamp,
-        "heartbeat_at": timestamp,
+        "owner_id": owner_id, "repo_id": repo_id, "revision": revision, "allow_patterns": list(allow_patterns),
+        "acquired_at": timestamp, "heartbeat_at": timestamp,
     }
 
 
 def _refresh_download_lease(
-    lease_key: str,
-    owner_id: str,
-    repo_id: str,
-    revision: str | None,
-    allow_patterns: list[str],
+    lease_key: str, owner_id: str, repo_id: str, revision: str | None, allow_patterns: list[str],
 ) -> None:
     current = download_leases.get(lease_key, None)
     if not isinstance(current, dict) or current.get("owner_id") != owner_id:
@@ -843,9 +804,7 @@ def _release_download_lease(lease_key: str, owner_id: str) -> None:
 
 @contextmanager
 def _acquire_download_lease(
-    repo_id: str,
-    revision: str | None,
-    allow_patterns: list[str],
+    repo_id: str, revision: str | None, allow_patterns: list[str],
 ) -> Iterator[Callable[[], None]]:
     lease_key = _download_lease_key(repo_id, revision)
     owner_id = f"{FUNCTION_SLUG}:{os.getpid()}:{uuid4().hex[:8]}"
@@ -953,17 +912,11 @@ download_image = (
 
 
 @app.function(
-    image=download_image,
-    volumes={cache_dir: model_cache},
-    timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES,
-    cpu=DOWNLOAD_CPU,
+    image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
 )
 def download_model(
-    repo_id: str = REPO_ID,
-    allow_patterns: list[str] | None = None,
-    revision: str | None = None,
-    exclude_files: list[str] | None = None,
-    expected_sizes: dict[str, int] | None = None,
+    repo_id: str = REPO_ID, allow_patterns: list[str] | None = None, revision: str | None = None,
+    exclude_files: list[str] | None = None, expected_sizes: dict[str, int] | None = None,
 ) -> list[str]:
     """Download model files from Hugging Face into a persistent Modal Volume.
 
@@ -975,12 +928,8 @@ def download_model(
 
 
 def _download_model_files(
-    repo_id: str,
-    allow_patterns: list[str] | None,
-    revision: str | None,
-    *,
-    exclude_files: Sequence[str] | None = None,
-    expected_sizes: dict[str, int] | None = None,
+    repo_id: str, allow_patterns: list[str] | None, revision: str | None, *,
+    exclude_files: Sequence[str] | None = None, expected_sizes: dict[str, int] | None = None,
 ) -> list[str]:
     if allow_patterns is None:
         allow_patterns = _gguf_allow_patterns(QUANT)
@@ -1016,14 +965,9 @@ def _download_model_files(
         print(f"🦙 downloading {repo_id} (patterns: {allow_patterns}, revision: {revision}) " f"into {HF_HUB_DIR}")
 
         _snapshot_download_with_keepalive(
-            repo_id=repo_id,
-            revision=revision,
-            cache_dir=str(HF_HUB_DIR),
-            allow_patterns=allow_patterns,
-            force_download=force_download,
-            heartbeat=heartbeat_download_lease,
-            exclude_files=exclude_files,
-            expected_sizes=expected_sizes,
+            repo_id=repo_id, revision=revision, cache_dir=str(HF_HUB_DIR), allow_patterns=allow_patterns,
+            force_download=force_download, heartbeat=heartbeat_download_lease,
+            exclude_files=exclude_files, expected_sizes=expected_sizes,
         )
 
         matches, validation_errors = validate_cache()
@@ -1062,11 +1006,7 @@ def _download_attempt_env(
 
 
 def _run_download_with_keepalive(
-    worker_code: str,
-    env: dict[str, str],
-    report: Callable[[int, str], None],
-    *,
-    capture_stdout: bool = False,
+    worker_code: str, env: dict[str, str], report: Callable[[int, str], None], *, capture_stdout: bool = False,
 ) -> tuple[int, str, str]:
     """Poll a fresh Hub process and retain its output without filling a pipe."""
     def output_file():
@@ -1102,14 +1042,9 @@ def _run_download_with_keepalive(
 
 
 def _snapshot_download_with_keepalive(
-    repo_id: str,
-    revision: str | None,
-    cache_dir: str,
-    allow_patterns: list[str],
-    max_workers: int = SNAPSHOT_MAX_WORKERS,
-    force_download: bool = False,
-    heartbeat: Callable[[], None] | None = None,
-    exclude_files: Sequence[str] | None = None,
+    repo_id: str, revision: str | None, cache_dir: str, allow_patterns: list[str],
+    max_workers: int = SNAPSHOT_MAX_WORKERS, force_download: bool = False,
+    heartbeat: Callable[[], None] | None = None, exclude_files: Sequence[str] | None = None,
     expected_sizes: dict[str, int] | None = None,
 ) -> None:
     """Run snapshot_download in a subprocess and print periodic keepalives.
@@ -1134,13 +1069,8 @@ def _snapshot_download_with_keepalive(
         if basename and basename not in ignore_patterns:
             ignore_patterns.append(f"*{basename}")
     payload = {
-        "repo_id": repo_id,
-        "revision": revision,
-        "cache_dir": cache_dir,
-        "allow_patterns": allow_patterns,
-        "ignore_patterns": ignore_patterns,
-        "max_workers": max_workers,
-        "force_download": force_download,
+        "repo_id": repo_id, "revision": revision, "cache_dir": cache_dir, "allow_patterns": allow_patterns,
+        "ignore_patterns": ignore_patterns, "max_workers": max_workers, "force_download": force_download,
     }
     worker_code = download_worker_code("snapshot_download", "LLM_LAUNCHPAD_SNAPSHOT_CFG", print_path=False)
 
@@ -1159,12 +1089,10 @@ def _snapshot_download_with_keepalive(
             try:
                 if expected_sizes:
                     complete_bytes, complete_files = _estimate_completed_expected_gguf_size(
-                        repo_id=repo_id, revision=revision, expected_sizes=expected_sizes,
-                    )
+                        repo_id=repo_id, revision=revision, expected_sizes=expected_sizes)
                 else:
                     complete_bytes, complete_files = _estimate_matched_snapshot_size(
-                        repo_id=repo_id, revision=revision, allow_patterns=allow_patterns,
-                    )
+                        repo_id=repo_id, revision=revision, allow_patterns=allow_patterns)
                 inflight_bytes, inflight_files = _estimate_incomplete_blob_size(repo_id=repo_id)
             except OSError:
                 complete_bytes, complete_files = 0, 0
@@ -1230,11 +1158,7 @@ def _snapshot_download_with_keepalive(
 
 
 def _estimate_completed_expected_gguf_size_fallback(
-    *,
-    repo_id: str,
-    revision: str | None,
-    expected_sizes: dict[str, int],
-    allow_patterns: list[str],
+    *, repo_id: str, revision: str | None, expected_sizes: dict[str, int], allow_patterns: list[str],
 ) -> tuple[int, int]:
     if expected_sizes:
         return _estimate_completed_expected_gguf_size(repo_id=repo_id, revision=revision, expected_sizes=expected_sizes)
@@ -1242,9 +1166,7 @@ def _estimate_completed_expected_gguf_size_fallback(
 
 
 def _estimate_matched_snapshot_size(
-    repo_id: str,
-    revision: str | None,
-    allow_patterns: list[str],
+    repo_id: str, revision: str | None, allow_patterns: list[str],
 ) -> tuple[int, int]:
     """Estimate size of files matching allow_patterns in the resolved snapshot."""
     snapshot_dir = _resolve_hub_snapshot_dir(repo_id, revision)
@@ -1257,10 +1179,7 @@ def _estimate_matched_snapshot_size(
         if not path.is_file():
             continue
         rel_path = path.relative_to(snapshot_dir).as_posix()
-        if allow_patterns and not (
-            _matches_any_pattern(rel_path, allow_patterns)
-            or _matches_any_pattern(path.name, allow_patterns)
-        ):
+        if not _matches_gguf_patterns(rel_path, path.name, allow_patterns):
             continue
         file_count += 1
         try:
@@ -1291,14 +1210,8 @@ def _estimate_incomplete_blob_size(repo_id: str) -> tuple[int, int]:
 
 
 def _download_exact_gguf(
-    *,
-    repo_id: str,
-    revision: str | None,
-    filename: str,
-    label: str,
-    force_download: bool = False,
-    heartbeat: Callable[[], None] | None = None,
-    expected_bytes: int | None = None,
+    *, repo_id: str, revision: str | None, filename: str, label: str, force_download: bool = False,
+    heartbeat: Callable[[], None] | None = None, expected_bytes: int | None = None,
 ) -> str:
     """Download one file in a fresh process so transport env applies.
 
@@ -1307,11 +1220,8 @@ def _download_exact_gguf(
     first and plain HTTP as the bounded fallback.
     """
     payload = {
-        "repo_id": repo_id,
-        "revision": revision,
-        "filename": filename,
-        "cache_dir": str(HF_HUB_DIR),
-        "force_download": force_download,
+        "repo_id": repo_id, "revision": revision, "filename": filename,
+        "cache_dir": str(HF_HUB_DIR), "force_download": force_download,
     }
     worker_code = download_worker_code("hf_hub_download", "LLM_LAUNCHPAD_EXACT_GGUF_CFG")
 
@@ -1341,37 +1251,23 @@ def _download_exact_gguf(
 
 
 def _cache_exact_gguf(
-    artifact: dict[str, Any],
-    label: str,
-    *,
-    with_keepalive: bool = False,
+    artifact: dict[str, Any], label: str, *, with_keepalive: bool = False,
 ) -> str:
     repo, revision, filename = artifact["repo_id"], artifact["revision"], artifact["filename"]
     expected = artifact.get("size_bytes")
+    expected_bytes = expected if isinstance(expected, int) else None
     with _acquire_download_lease(repo, revision, [filename]) as heartbeat_download_lease:
         hb = heartbeat_download_lease if with_keepalive else None
-        path = Path(
-            _download_exact_gguf(
-                repo_id=repo,
-                revision=revision,
-                filename=filename,
-                label=label,
-                heartbeat=hb,
-                expected_bytes=expected if isinstance(expected, int) else None,
+
+        def fetch(force_download: bool = False) -> str:
+            return _download_exact_gguf(
+                repo_id=repo, revision=revision, filename=filename, label=label,
+                force_download=force_download, heartbeat=hb, expected_bytes=expected_bytes,
             )
-        )
+
+        path = Path(fetch())
         if expected and path.stat().st_size != expected:
-            path = Path(
-                _download_exact_gguf(
-                    repo_id=repo,
-                    revision=revision,
-                    filename=filename,
-                    label=label,
-                    force_download=True,
-                    heartbeat=hb,
-                    expected_bytes=expected if isinstance(expected, int) else None,
-                )
-            )
+            path = Path(fetch(force_download=True))
         if path.stat().st_size == 0 or (expected and path.stat().st_size != expected):
             raise RuntimeError(f"{label} download has an unexpected size.")
         with path.open("rb") as handle:
@@ -1397,10 +1293,7 @@ def download_dspark(artifact: dict[str, Any]) -> str:
 
 
 @app.function(
-    image=download_image,
-    volumes={cache_dir: model_cache},
-    timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES,
-    cpu=DOWNLOAD_CPU,
+    image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
 )
 def download_engram(artifact: dict[str, Any]) -> str:
     """Cache a pinned external Engram (--ple) GGUF table in the shared volume."""
@@ -1411,16 +1304,9 @@ def download_engram(artifact: dict[str, Any]) -> str:
 
 
 @app.function(
-    image=download_image,
-    volumes={cache_dir: model_cache},
-    timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES,
-    cpu=DOWNLOAD_CPU,
+    image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
 )
-def predownload_model(
-    repo_id: str,
-    quant: str | None = None,
-    revision: str | None = None,
-) -> list[str]:
+def predownload_model(repo_id: str, quant: str | None = None, revision: str | None = None) -> list[str]:
     """Pre-download model files for storage management workflows."""
     allow_patterns = _gguf_allow_patterns(quant)
     return _download_model_files(repo_id, allow_patterns, revision)
@@ -1484,12 +1370,7 @@ def list_downloaded_models_json() -> None:
     print("LLM_LAUNCHPAD_STORAGE_JSON_END")
 
 
-DEFAULT_SERVER_ARGS = [
-    "--ctx-size",
-    "32768",
-    "--threads",
-    "16",
-]
+DEFAULT_SERVER_ARGS = ["--ctx-size", "32768", "--threads", "16"]
 
 
 def _resolve_llama_server_binary() -> str:
@@ -1621,10 +1502,7 @@ def _llama_server_runtime_env(server_bin: str) -> tuple[dict[str, str], str | No
 
 
 def _resolve_model_entrypoint(
-    repo_id: str | None,
-    revision: str | None,
-    quant: str | None,
-    exclude_files: Sequence[str] | None = None,
+    repo_id: str | None, revision: str | None, quant: str | None, exclude_files: Sequence[str] | None = None,
 ) -> Path:
     """Pick a GGUF file from HF hub cache."""
     if repo_id:
@@ -1757,12 +1635,7 @@ def serve():
             for path in _gguf_weight_paths(model_path)
             if not _is_excluded_gguf_path(path, excluded_warm)
         ]
-        if engram_path:
-            warm_paths.append(engram_path)
-        if projector_path:
-            warm_paths.append(projector_path)
-        if draft_path:
-            warm_paths.append(draft_path)
+        warm_paths += [path for path in (engram_path, projector_path, draft_path) if path]
         marker_path: Path | None = None
         if _hub_snapshot_name(model_path) is not None or model_repo_id:
             marker_path = _hydration_marker_path(model_repo_id, _hub_snapshot_name(model_path))
@@ -1801,12 +1674,7 @@ def serve():
 
     def _run_fit_command(command: list[str]) -> None:
         result = subprocess.run(
-            command,
-            env=server_env,
-            cwd=server_cwd,
-            capture_output=True,
-            text=True,
-            timeout=15 * 60,
+            command, env=server_env, cwd=server_cwd, capture_output=True, text=True, timeout=15 * 60,
         )
         _print_fit_output(result.stdout or "", result.stderr or "", result.returncode)
 
@@ -1912,20 +1780,10 @@ def save_config_remote(config: dict[str, Any]) -> None:
 
 @app.local_entrypoint()
 def main(
-    preload: bool = True,
-    preset: str | None = None,
-    repo_id: str | None = None,
-    quant: str | None = None,
-    revision: str | None = None,
-    server_args: str | None = None,
-    host: str = "0.0.0.0",
-    port: int = 8080,
-    n_gpu_layers: int | None = None,
-    serving_fingerprint: str | None = None,
-    vision_json: str | None = None,
-    dspark_json: str | None = None,
-    engram_json: str | None = None,
-    deploy: bool = False,
+    preload: bool = True, preset: str | None = None, repo_id: str | None = None, quant: str | None = None,
+    revision: str | None = None, server_args: str | None = None, host: str = "0.0.0.0", port: int = 8080,
+    n_gpu_layers: int | None = None, serving_fingerprint: str | None = None, vision_json: str | None = None,
+    dspark_json: str | None = None, engram_json: str | None = None, deploy: bool = False,
     gguf_artifact_json: str | None = None,
 ):
     """Configure, optionally preload weights, and optionally deploy the server.
@@ -1946,12 +1804,9 @@ def main(
             raise ValueError(f"Unknown preset {preset!r}. Available: {', '.join(PRESETS.keys())}")
         cfg.update(PRESETS[preset])
 
-    if repo_id is not None:
-        cfg["repo_id"] = repo_id
-    if quant is not None:
-        cfg["quant"] = quant
-    if revision is not None:
-        cfg["revision"] = revision
+    for key, value in (("repo_id", repo_id), ("quant", quant), ("revision", revision)):
+        if value is not None:
+            cfg[key] = value
 
     # Fill missing with defaults
     cfg.setdefault("repo_id", REPO_ID)
@@ -2002,11 +1857,7 @@ def main(
     elif preload:
         allow_patterns = _gguf_allow_patterns(cfg.get("quant"))
         engram_cfg = cfg.get("engram")
-        replaced_shard = (
-            str(engram_cfg.get("replaced_shard") or "").strip()
-            if isinstance(engram_cfg, dict)
-            else ""
-        )
+        replaced_shard = str(engram_cfg.get("replaced_shard") or "").strip() if isinstance(engram_cfg, dict) else ""
         matches = (
             download_model.remote(cfg["repo_id"], allow_patterns, cfg.get("revision"), [replaced_shard])
             if replaced_shard
