@@ -1031,7 +1031,7 @@ class FastDeployScreen(CopyEnabledScreen):
         self.query_one("#fast-deploy-detail", Static).update("")
         if info.error:
             self._catalog_building = False
-            replace_options(option_list, 
+            replace_options(option_list,
                 [
                     Option(
                         "  Open Advanced deploy to configure a model manually",
@@ -1049,7 +1049,7 @@ class FastDeployScreen(CopyEnabledScreen):
         else:
             self._catalog_building = True
             frame = SUMMARY_SPINNER_FRAMES[self._catalog_spinner_index]
-            replace_options(option_list, 
+            replace_options(option_list,
                 [Option(f"  {frame} Building the live model catalog…", disabled=True)]
             )
             status = (
@@ -1435,7 +1435,7 @@ class FastDeployScreen(CopyEnabledScreen):
                 selected = self._infra_rows[self._placement_id].plan
                 tiers = (*tiers, ServingTier("selected", "Selected", selected))
             quality_width = _tier_quality_width(tiers)
-            replace_options(option_list, 
+            replace_options(option_list,
                 [
                     Option(
                         _tier_option(tier, width_mode, quality_width),
@@ -1450,7 +1450,7 @@ class FastDeployScreen(CopyEnabledScreen):
             )
             plans = [tier.plan for tier in tiers]
         else:
-            replace_options(option_list, 
+            replace_options(option_list,
                 [
                     Option(_infra_option(row, width_mode), id=row.plan.quote.id)
                     for row in rows
@@ -1557,7 +1557,7 @@ class FastDeployScreen(CopyEnabledScreen):
         self.refresh_bindings()
         gpu = escape(self._gpu_filter)
         option_list = self.query_one("#fast-deploy-list", OptionList)
-        replace_options(option_list, 
+        replace_options(option_list,
             [Option(f"  No placements on {gpu}", disabled=True)]
         )
         self.query_one("#fast-deploy-detail", Static).update("")

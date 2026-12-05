@@ -1235,7 +1235,6 @@ class ManageScreen(RefreshingScreen):
         detail.update("\n".join(body_lines))
 
 
-
 def _compact_action_summary(row: EndpointInfo, *, now: float | None = None) -> str:
     """One concise status/metrics line for EndpointActionsScreen."""
     from ..fleet_status import deployment_and_health_line

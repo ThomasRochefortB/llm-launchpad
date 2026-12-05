@@ -53,9 +53,6 @@ def _normalized_state(state: str) -> str:
     return (state or "").strip().lower()
 
 
-
-
-
 def runtime_key(row: EndpointInfo) -> str:
     """Endpoint identity for run/cost tracking (stable across restarts)."""
     return usage_key(row)

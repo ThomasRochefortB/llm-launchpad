@@ -1102,7 +1102,6 @@ def _extract_gguf_quantizations(siblings: Any) -> list[str]:
     return sorted(detected, key=_quant_sort_key)
 
 
-
 def _extract_gguf_architecture(gguf_payload: Any) -> str | None:
     """Read the GGUF ``general.architecture`` value exposed by the Hub API."""
 

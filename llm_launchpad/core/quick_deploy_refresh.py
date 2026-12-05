@@ -199,9 +199,6 @@ def _active_shared_hf_api(api: Any | None) -> Generator[None, None, None]:
         _ACTIVE_SHARED_HF_API.reset(token)
 
 
-
-
-
 def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
     unique: list[str] = []
     seen: set[str] = set()

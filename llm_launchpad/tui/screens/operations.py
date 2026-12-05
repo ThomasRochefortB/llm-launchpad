@@ -22,7 +22,6 @@ from .copy_enabled import CopyEnabledScreen
 from ..compat import highlighted_option
 
 
-
 if TYPE_CHECKING:
     from ..app import TuiApp
 

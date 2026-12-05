@@ -15,6 +15,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.content import Content
 from textual.css.query import NoMatches
+from textual.notifications import SeverityLevel
 from textual.widget import Widget
 from textual.widgets import Button, DataTable, Input, OptionList, Select, Static
 
@@ -89,12 +90,9 @@ def _model_max_width(profile: ViewportProfile | None) -> int:
     """Keep long Hugging Face repo IDs from pushing cost off the right edge."""
     if profile is None:
         return 32
-    if profile.width >= 130:
-        return 54
-    if profile.width >= 100:
-        return 30
-    if profile.width >= 80:
-        return 25
+    for threshold, width in ((130, 54), (100, 30), (80, 25)):
+        if profile.width >= threshold:
+            return width
     return 22
 
 
@@ -149,63 +147,30 @@ _COMPACT = WidthMode.COMPACT
 _MINIMAL = WidthMode.MINIMAL
 
 _STORAGE_COLUMNS = (
+    AdaptiveColumn.visible("backend", "backend", _backend_display_cell, _WIDE, _STANDARD),
     AdaptiveColumn.visible(
-        "backend",
-        "backend",
-        _backend_display_cell,
-        _WIDE,
-        _STANDARD,
+        "model", "model", lambda row: Content.from_markup(f"[bold]{escape(_model_label(row))}[/bold]"),
+        _WIDE, _STANDARD, _COMPACT, _MINIMAL,
     ),
     AdaptiveColumn.visible(
-        "model",
-        "model",
-        lambda row: Content.from_markup(f"[bold]{escape(_model_label(row))}[/bold]"),
-        _WIDE,
-        _STANDARD,
-        _COMPACT,
-        _MINIMAL,
+        "revision", "revision", lambda row: _dim_or_value(_short_revision(row)), _WIDE,
     ),
     AdaptiveColumn.visible(
-        "revision",
-        "revision",
-        lambda row: _dim_or_value(_short_revision(row)),
-        _WIDE,
+        "quant", "quant", lambda row: _dim_or_value(row.quant or "-"), _WIDE, _STANDARD,
     ),
     AdaptiveColumn.visible(
-        "quant",
-        "quant",
-        lambda row: _dim_or_value(row.quant or "-"),
-        _WIDE,
-        _STANDARD,
+        "files", "files", lambda row: str(row.file_count), _WIDE, justify="right",
     ),
     AdaptiveColumn.visible(
-        "files",
-        "files",
-        lambda row: str(row.file_count),
-        _WIDE,
-        justify="right",
+        "size", "size", lambda row: _human_bytes(row.size_bytes),
+        _WIDE, _STANDARD, _COMPACT, justify="right",
     ),
     AdaptiveColumn.visible(
-        "size",
-        "size",
-        lambda row: _human_bytes(row.size_bytes),
-        _WIDE,
-        _STANDARD,
-        _COMPACT,
-        justify="right",
+        "cost", "$/mo", lambda row: f"{format_money(_row_monthly_cost_usd(row))}/mo",
+        _WIDE, _STANDARD, _COMPACT, justify="right",
     ),
     AdaptiveColumn.visible(
-        "cost",
-        "$/mo",
-        lambda row: f"{format_money(_row_monthly_cost_usd(row))}/mo",
-        _WIDE,
-        _STANDARD,
-        _COMPACT,
-        justify="right",
-    ),
-    AdaptiveColumn.visible(
-        "summary",
-        "details",
+        "summary", "details",
         lambda row: (
             f"{'disk' if row.model_id.startswith('prime:') else ('vLLM' if row.backend == BackendType.VLLM else 'llama.cpp')} · "
             f"{_human_bytes(row.size_bytes)} · "
@@ -241,17 +206,11 @@ def _storage_columns(
             f"{format_money(_row_monthly_cost_usd(row, modal_total_bytes=total))}/mo"
         )
 
-    columns: list[AdaptiveColumn] = []
-    for column in _STORAGE_COLUMNS:
-        if column.key == "model":
-            columns.append(replace(column, value=grouped))
-        elif column.key == "cost":
-            columns.append(replace(column, value=cost_cell))
-        elif column.key == "summary":
-            columns.append(replace(column, value=summary_cell))
-        else:
-            columns.append(column)
-    return tuple(columns)
+    overrides = {"model": grouped, "cost": cost_cell, "summary": summary_cell}
+    return tuple(
+        replace(column, value=overrides[column.key]) if column.key in overrides else column
+        for column in _STORAGE_COLUMNS
+    )
 
 
 def _current_row_key(table: AdaptiveDataTable) -> str | None:
@@ -468,18 +427,14 @@ class StorageScreen(RefreshingScreen):
             hourly = sum(float(getattr(disk, "price_per_hour_usd", 0.0) or 0.0) for disk in self._prime_disks)
             rate_part = f" · ~{format_money(hourly * 730.0)}/mo" if hourly > 0 else ""
             color = "$warning" if self._prime_disks else "$success"
+            head = (
+                f"[{color}]{len(self._prime_disks)} Prime disk(s)[/{color}] "
+                f"[dim]· {total} GB retained{rate_part}"
+            )
             if self._refresh_inflight:
-                status.update(
-                    f"[{color}]{len(self._prime_disks)} Prime disk(s)[/{color}] "
-                    f"[dim]· {total} GB retained{rate_part}[/dim]  "
-                    f"[bold $primary]{frame} Refreshing…[/]"
-                )
+                status.update(f"{head}[/dim]  [bold $primary]{frame} Refreshing…[/]")
             else:
-                status.update(
-                    f"[{color}]{len(self._prime_disks)} Prime disk(s)[/{color}] "
-                    f"[dim]· {total} GB retained{rate_part} · stop keeps disks billing; "
-                    f"delete unneeded ones[/dim]"
-                )
+                status.update(f"{head} · stop keeps disks billing; delete unneeded ones[/dim]")
             return
 
         if self._refresh_inflight and not self._storage_has_snapshot:
@@ -546,12 +501,8 @@ class StorageScreen(RefreshingScreen):
         if event.select.id != "storage-provider-filter":
             return
         value = str(event.value or "").strip().lower()
-        if value == "prime":
-            provider = ComputeProvider.PRIME
-        elif value == "vast":
-            provider = ComputeProvider.VAST
-        else:
-            provider = ComputeProvider.MODAL
+        providers = {"prime": ComputeProvider.PRIME, "vast": ComputeProvider.VAST}
+        provider = providers.get(value, ComputeProvider.MODAL)
         if provider == self._selected_provider:
             return
         self._selected_provider = provider
@@ -677,6 +628,22 @@ class StorageScreen(RefreshingScreen):
             rows = [row for row in rows if query in row.model_id.casefold()]
         return rows
 
+    def _cached_rows(self) -> list[StoredModelInfo]:
+        """The Modal inventory, filtered, with repeat model names marked as continuations."""
+        rows = self._snapshot.llamacpp_models + self._snapshot.vllm_models
+        query = self._table_filter.strip().casefold()
+        if query:
+            rows = [
+                row for row in rows if query in row.model_id.casefold() or query in row.backend.value
+            ]
+        self._continuations.clear()
+        self._continuations.update(
+            _storage_row_key(row)
+            for previous, row in zip(rows, rows[1:], strict=False)
+            if (previous.backend, previous.model_id) == (row.backend, row.model_id)
+        )
+        return rows
+
     def _render_table(self) -> None:
         table = self.query_one("#storage-table", AdaptiveDataTable)
         if self._selected_provider == ComputeProvider.VAST:
@@ -685,38 +652,14 @@ class StorageScreen(RefreshingScreen):
             table.set_rows([])
             self._render_empty_state([])
             return
-        if self._selected_provider == ComputeProvider.PRIME:
-            rows = self._prime_rows()
-            self._rows_by_key = {_storage_row_key(row): row for row in rows}
-            if (
-                self._selected_model is not None
-                and _storage_row_key(self._selected_model) not in self._rows_by_key
-            ):
-                self._selected_model = None
-                self._selected_prime_disk_id = None
-            table.set_rows(rows)
-            self._restored_highlight_key = _current_row_key(table)
-            self._render_empty_state(rows)
-            return
-        rows = self._snapshot.llamacpp_models + self._snapshot.vllm_models
-        query = self._table_filter.strip().casefold()
-        if query:
-            rows = [
-                row for row in rows
-                if query in row.model_id.casefold() or query in row.backend.value
-            ]
-        self._continuations.clear()
-        self._continuations.update(
-            _storage_row_key(row)
-            for previous, row in zip(rows, rows[1:], strict=False)
-            if (previous.backend, previous.model_id) == (row.backend, row.model_id)
-        )
+        is_prime = self._selected_provider == ComputeProvider.PRIME
+        rows = self._prime_rows() if is_prime else self._cached_rows()
         self._rows_by_key = {_storage_row_key(row): row for row in rows}
-        if (
-            self._selected_model is not None
-            and _storage_row_key(self._selected_model) not in self._rows_by_key
-        ):
+        selected = self._selected_model
+        if selected is not None and _storage_row_key(selected) not in self._rows_by_key:
             self._selected_model = None
+            if is_prime:
+                self._selected_prime_disk_id = None
         table.set_rows(rows)
         self._restored_highlight_key = _current_row_key(table)
         self._render_empty_state(rows)
@@ -742,31 +685,20 @@ class StorageScreen(RefreshingScreen):
             return
         self._update_selected_detail()
         if self._selected_provider == ComputeProvider.VAST:
-            empty.update(
+            message = (
                 "[dim]Vast rentals use rental-local disks that are destroyed with "
                 "the rental. There is no separate cache to inventory or delete; "
                 "`stop` deletes the disk along with cached models.[/dim]"
             )
-            empty.remove_class("hidden")
-            table.add_class("hidden")
-            return
-        if self._selected_provider == ComputeProvider.PRIME:
+        elif self._selected_provider == ComputeProvider.PRIME:
             if self._prime_error:
-                empty.update(
-                    f"[$warning]Prime disk inventory unavailable:[/$warning] {escape(self._prime_error)}"
-                )
+                message = f"[$warning]Prime disk inventory unavailable:[/$warning] {escape(self._prime_error)}"
             else:
-                empty.update(
+                message = (
                     "[dim]No Prime disks billing. Disks remain billable after a pod "
                     "stops; delete unneeded ones with prime-disks delete.[/dim]"
                 )
-            empty.remove_class("hidden")
-            table.add_class("hidden")
-            return
-        cached_anything = bool(
-            self._snapshot.llamacpp_models or self._snapshot.vllm_models
-        )
-        if cached_anything:
+        elif self._snapshot.llamacpp_models or self._snapshot.vllm_models:
             message = "[dim]No cached model matches the current filter.[/dim]"
         else:
             message = (
@@ -783,8 +715,7 @@ class StorageScreen(RefreshingScreen):
             return
         self._selected_model = selected
         if self._selected_provider == ComputeProvider.PRIME:
-            disk_id = selected.model_id.removeprefix("prime:")
-            self._selected_prime_disk_id = disk_id
+            self._selected_prime_disk_id = selected.model_id.removeprefix("prime:")
             self._update_selected_detail()
             return
         self._selected_prime_disk_id = None
@@ -925,23 +856,23 @@ class StorageScreen(RefreshingScreen):
         self._render_refresh_status()
         self.app.begin_storage_refresh(self, force=force)
 
+    def _notify(self, message: str, severity: SeverityLevel = "warning") -> None:
+        """Toast a prompt; every notification on this screen lasts five seconds."""
+        self.app.notify(message, severity=severity, timeout=5)
+
     def action_predownload_selected(self) -> None:
         if self._selected_provider != ComputeProvider.MODAL:
-            self.app.notify(
-                "Pre-download targets the Modal shared cache; switch provider to Modal.",
-                severity="warning",
-                timeout=5,
-            )
+            self._notify("Pre-download targets the Modal shared cache; switch provider to Modal.")
             return
         model_id = self.query_one("#storage-model-id", Input).value.strip()
         backend_raw = str(self.query_one("#storage-model-backend", Select).value).strip().lower()
         quant = self.query_one("#storage-model-quant", Input).value.strip() or None
         revision = self.query_one("#storage-model-revision", Input).value.strip() or None
         if not model_id:
-            self.app.notify("Model id is required for pre-download.", severity="error", timeout=5)
+            self._notify("Model id is required for pre-download.", "error")
             return
         if backend_raw not in {"llamacpp", "vllm"}:
-            self.app.notify("Choose a backend for pre-download.", severity="error", timeout=5)
+            self._notify("Choose a backend for pre-download.", "error")
             return
         backend = BackendType(backend_raw)
         if backend == BackendType.VLLM:
@@ -987,21 +918,17 @@ class StorageScreen(RefreshingScreen):
 
     def action_delete_selected_model(self) -> None:
         if self._selected_provider == ComputeProvider.VAST:
-            self.app.notify(
-                "Vast rental disks are destroyed with the rental; there is no separate delete.",
-                severity="warning",
-                timeout=5,
-            )
+            self._notify("Vast rental disks are destroyed with the rental; there is no separate delete.")
             return
         if self._selected_provider == ComputeProvider.PRIME:
             disk_id = (self._selected_prime_disk_id or "").strip()
             if not disk_id or self._selected_model is None:
-                self.app.notify("Select a Prime disk row first to delete.", severity="warning", timeout=5)
+                self._notify("Select a Prime disk row first to delete.")
                 return
             self.app.push_screen(PrimeDiskDeleteConfirmScreen(disk_id))
             return
         if self._selected_model is None:
-            self.app.notify("Select a model row first to delete.", severity="warning", timeout=5)
+            self._notify("Select a model row first to delete.")
             return
         self.app.push_screen(
             StorageDeleteConfirmScreen(
@@ -1027,39 +954,31 @@ class StorageScreen(RefreshingScreen):
     def action_pop_screen(self) -> None:
         self.app.pop_screen()
 
-    def action_navigate_option_list_down(self) -> None:
+    def _navigate_arrow(self, direction: int) -> None:
+        """Arrow through the navigation order, leaving table and dropdown keys alone."""
         focused = self.focused
         if isinstance(focused, OptionList):
             # An open dropdown keeps its arrow keys.
             raise SkipAction()
-        if isinstance(focused, DataTable) and focused.row_count > 0 and focused.cursor_row < focused.row_count - 1:
+        if isinstance(focused, DataTable) and focused.row_count > 0 and (
+            focused.cursor_row < focused.row_count - 1 if direction > 0 else focused.cursor_row > 0
+        ):
             raise SkipAction()
         if move_focus_across_widgets(
             self,
             self.NAVIGATION_ORDER,
-            direction=1,
+            direction=direction,
             is_focusable=_is_focusable_for_arrow_navigation,
             fallback_to_edge_if_focus_missing=True,
         ):
             return
         raise SkipAction()
 
+    def action_navigate_option_list_down(self) -> None:
+        self._navigate_arrow(1)
+
     def action_navigate_option_list_up(self) -> None:
-        focused = self.focused
-        if isinstance(focused, OptionList):
-            # An open dropdown keeps its arrow keys.
-            raise SkipAction()
-        if isinstance(focused, DataTable) and focused.row_count > 0 and focused.cursor_row > 0:
-            raise SkipAction()
-        if move_focus_across_widgets(
-            self,
-            self.NAVIGATION_ORDER,
-            direction=-1,
-            is_focusable=_is_focusable_for_arrow_navigation,
-            fallback_to_edge_if_focus_missing=True,
-        ):
-            return
-        raise SkipAction()
+        self._navigate_arrow(-1)
 
     def _focus_first_visible_navigation_target(self) -> None:
         for widget_id in self.NAVIGATION_ORDER:

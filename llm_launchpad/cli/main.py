@@ -130,8 +130,6 @@ def _default(
         raise typer.BadParameter("--demo and --manage apply only when launching the TUI.")
 
 
-
-
 def _print_event(
     event: object,
     summarizer: DeployLogSummarizer | None = None,
@@ -640,8 +638,6 @@ def _deploy_and_maybe_warmup(
         )
 
 
-
-
 @app.command("tui")
 def tui(
     mouse: Annotated[
@@ -704,8 +700,6 @@ def tui(
     return_code = getattr(app_instance, "return_code", None)
     if isinstance(return_code, int) and return_code:
         raise typer.Exit(code=return_code)
-
-
 
 
 @app.command("doctor")
@@ -1727,8 +1721,6 @@ def switch(
     raise typer.Exit(code=0)
 
 
-
-
 @opencode_app.command("sync")
 def opencode_sync(
     provider: ComputeProvider | None = typer.Option(
@@ -1823,8 +1815,6 @@ def opencode_sync(
     )
 
 
-
-
 @aai_auth_app.command("login")
 def aai_auth_login(
     api_key: str | None = typer.Argument(
@@ -1914,8 +1904,6 @@ def aai_auth_clear() -> None:
         typer.echo("No stored Artificial Analysis API key to remove.", err=True)
         raise typer.Exit(code=1)
     typer.echo("Stored Artificial Analysis API key removed.")
-
-
 
 
 def main() -> None:

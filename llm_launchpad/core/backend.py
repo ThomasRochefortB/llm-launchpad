@@ -717,7 +717,6 @@ class ModalBackend:
         return result.returncode
 
 
-
 def _process_failure_detail(result: subprocess.CompletedProcess[str]) -> str:
     stderr = (result.stderr or "").strip()
     stdout = (result.stdout or "").strip()
