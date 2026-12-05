@@ -339,7 +339,6 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
                         "_refresh_modal_auth_status",
                         "_refresh_prime_auth_status",
                         "_refresh_hf_auth_status",
-                        "_refresh_aai_auth_status",
                         "_refresh_panels",
                         "_refresh_quick_deploy_catalog",
                         "_refresh_storage_estimate",

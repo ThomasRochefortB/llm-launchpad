@@ -56,7 +56,7 @@ class TuiFeatureJourneyTests(unittest.IsolatedAsyncioTestCase):
         # delivery real. Independent home-panel fetches have focused tests.
         for method in (
             "_refresh_modal_auth_status", "_refresh_prime_auth_status",
-            "_refresh_hf_auth_status", "_refresh_aai_auth_status",
+            "_refresh_hf_auth_status",
             "_refresh_panels", "_refresh_quick_deploy_catalog",
             "_refresh_storage_estimate", "_refresh_billing_panels",
         ):

@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 import pytest
 from rich.cells import cell_len
 
-from llm_launchpad.core import artificial_analysis_auth, deploy_journal, gguf_metadata
+from llm_launchpad.core import deploy_journal, gguf_metadata
 from llm_launchpad.core import prime_disks, vision, vision_probe
 from llm_launchpad.core.inference_options import PrimeInferenceAdapter
 from llm_launchpad.protocol.enums import BackendType, ComputeProvider, VisionMode, VisionVerification
@@ -128,10 +128,3 @@ def test_unconfirmed_stop_keeps_deployment_recovery_journal() -> None:
 @pytest.mark.parametrize("text,width", [("模型模型模型", 5), ("模型", 2), ("abcdef", -1)])
 def test_clipping_respects_terminal_cell_width(text: str, width: int) -> None:
     assert cell_len(clip(text, width)) <= max(0, width)
-
-
-@pytest.mark.parametrize("value", [None, False, 123, [], {}])
-def test_invalid_saved_api_key_is_not_used_as_a_credential(tmp_path: Path, value: object) -> None:
-    path = tmp_path / "auth.json"
-    path.write_text(json.dumps({"api_key": value}))
-    assert artificial_analysis_auth.load_saved_artificial_analysis_api_key(path) == ""

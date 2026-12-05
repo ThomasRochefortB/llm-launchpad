@@ -10,25 +10,25 @@ import requests
 
 from huggingface_hub.errors import HfHubHTTPError
 
-from llm_launchpad.core.artificial_analysis import AAModelCandidate
+from llm_launchpad.core.openrouter_catalog import RankedModelCandidate
 from llm_launchpad.core.quick_deploy_refresh import (
     DEFAULT_CANDIDATE_LIMIT,
-    _aa_candidate_window,
+    _ranked_candidate_window,
     _deduped_candidates,
-    _resolve_aa_model,
+    _resolve_ranked_model,
 )
 from llm_launchpad.protocol.models import CatalogExclusion
 
 
-def _candidate(name: str, rank: int, parameter_count_b: float | None = None) -> AAModelCandidate:
-    return AAModelCandidate(
-        aa_model_id=f"id-{rank}", name=name, slug=name.lower().replace(" ", "-"),
-        creator_name="", coding_score=None, intelligence_score=100.0 - rank,
+def _candidate(name: str, rank: int, parameter_count_b: float | None = None) -> RankedModelCandidate:
+    return RankedModelCandidate(
+        benchmark_model_id=f"id-{rank}", name=name, slug=name.lower().replace(" ", "-"),
+        creator_name="", intelligence_score=100.0 - rank,
         rank=rank, parameter_count_b=parameter_count_b, max_context_tokens=None,
     )
 
 
-def _effort_variants(base: str, start_rank: int) -> list[AAModelCandidate]:
+def _effort_variants(base: str, start_rank: int) -> list[RankedModelCandidate]:
     return [
         _candidate(f"{base} ({effort})", start_rank + offset)
         for offset, effort in enumerate(("max", "xhigh", "high", "medium", "low"))
@@ -47,13 +47,13 @@ class DedupBeforeBudgetTests(unittest.TestCase):
         # Sixteen API-only families at five effort settings each fills an
         # 80-row budget entirely, and the open-weight model behind them was
         # never inspected -- not rejected, just invisible.
-        ranking: list[AAModelCandidate] = []
+        ranking: list[RankedModelCandidate] = []
         for index in range(16):
             ranking.extend(_effort_variants(f"Frontier API {index}", 1 + index * 5))
         open_model = _candidate("Open Weights Model", 81)
         ranking.append(open_model)
 
-        window = _aa_candidate_window(_deduped_candidates(ranking), 80)
+        window = _ranked_candidate_window(_deduped_candidates(ranking), 80)
 
         self.assertIn("Open Weights Model", {candidate.name for candidate in window})
 
@@ -64,7 +64,7 @@ class DedupBeforeBudgetTests(unittest.TestCase):
             for index in range(200)
         ]
 
-        window = _aa_candidate_window(_deduped_candidates(ranking), 80)
+        window = _ranked_candidate_window(_deduped_candidates(ranking), 80)
 
         self.assertEqual(len(window), 80)
 
@@ -72,7 +72,7 @@ class DedupBeforeBudgetTests(unittest.TestCase):
         # The default reaches equally far for known and unknown parameter counts.
         ranking = [_candidate(f"Model {index}", index + 1) for index in range(400)]
 
-        window = _aa_candidate_window(_deduped_candidates(ranking), DEFAULT_CANDIDATE_LIMIT)
+        window = _ranked_candidate_window(_deduped_candidates(ranking), DEFAULT_CANDIDATE_LIMIT)
 
         self.assertEqual(len(window), 240)
 
@@ -82,7 +82,7 @@ class DedupBeforeBudgetTests(unittest.TestCase):
         # Hugging Face quota and silently shortened the shortlist.
         ranking = [_candidate(f"Model {index}", index + 1) for index in range(2000)]
 
-        window = _aa_candidate_window(_deduped_candidates(ranking), DEFAULT_CANDIDATE_LIMIT)
+        window = _ranked_candidate_window(_deduped_candidates(ranking), DEFAULT_CANDIDATE_LIMIT)
 
         self.assertEqual(len(window), 240)
 
@@ -90,7 +90,7 @@ class DedupBeforeBudgetTests(unittest.TestCase):
 class HubFailureVisibilityTests(unittest.TestCase):
     """A lookup that failed is not a model that has no weights."""
 
-    def _candidate(self) -> AAModelCandidate:
+    def _candidate(self) -> RankedModelCandidate:
         return _candidate("Some Open Model", 10)
 
     def test_rate_limiting_is_named_and_recorded(self) -> None:
@@ -107,7 +107,7 @@ class HubFailureVisibilityTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
             side_effect=exc,
         ):
-            resolved = _resolve_aa_model(
+            resolved = _resolve_ranked_model(
                 self._candidate(), [], hf_api=object(), exclusions=exclusions
             )
 
@@ -121,7 +121,7 @@ class HubFailureVisibilityTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
             side_effect=OSError("connection reset"),
         ):
-            _resolve_aa_model(self._candidate(), [], hf_api=object(), exclusions=exclusions)
+            _resolve_ranked_model(self._candidate(), [], hf_api=object(), exclusions=exclusions)
 
         self.assertEqual(len(exclusions), 1)
         self.assertNotIn("rate limit", exclusions[0].reason.lower())
@@ -134,6 +134,6 @@ class HubFailureVisibilityTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
             return_value=None,
         ):
-            _resolve_aa_model(self._candidate(), [], hf_api=object(), exclusions=exclusions)
+            _resolve_ranked_model(self._candidate(), [], hf_api=object(), exclusions=exclusions)
 
         self.assertEqual(exclusions, [])

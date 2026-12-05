@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from llm_launchpad.core.artificial_analysis import AAModelCandidate
+from llm_launchpad.core.openrouter_catalog import RankedModelCandidate
 from llm_launchpad.core.backend import ModalBackend
 from llm_launchpad.core.compute_availability import aggregate_compute_availability, plans_for_compute_profile
 from llm_launchpad.core.gguf_metadata import GgufServingMetadata
@@ -18,7 +18,7 @@ from llm_launchpad.core.orchestrator import Orchestrator
 from llm_launchpad.core.prime_backend import PrimeBackend, resolve_prime_launch_spec
 from llm_launchpad.core.quick_deploy import QuickDeployCatalogInfo, QuickDeployProfile, build_quick_deploy_config, retune_quick_deploy_plan
 from llm_launchpad.core.quick_deploy_refresh import (
-    _build_resolved_aa_model, _profiles_for_model, _profiles_from_aa_rankings,
+    _build_resolved_ranked_model, _profiles_for_model, _profiles_from_rankings,
     _read_quick_deploy_catalog_cache, _write_quick_deploy_catalog_cache,
 )
 from llm_launchpad.core.modal_gpu import ModalGpuSpec
@@ -36,10 +36,10 @@ def metadata_fixture(name: str) -> GgufQuantMetadata:
     return GgufQuantMetadata(**payload, serving_metadata=GgufServingMetadata(**serving))
 
 
-def candidate(name: str, rank: int) -> AAModelCandidate:
-    return AAModelCandidate(
-        aa_model_id=name, name=name, slug=name.lower(), creator_name="",
-        coding_score=70.0, intelligence_score=50.0, rank=rank,
+def candidate(name: str, rank: int) -> RankedModelCandidate:
+    return RankedModelCandidate(
+        benchmark_model_id=name, name=name, slug=name.lower(), creator_name="",
+        intelligence_score=50.0, rank=rank,
         parameter_count_b=None, max_context_tokens=None,
     )
 
@@ -52,7 +52,7 @@ class HybridModelSupportTests(unittest.TestCase):
     def profiles(self, name: str) -> list[QuickDeployProfile]:
         return _profiles_for_model(
             ModelCandidate(repo_id=f"unsloth/{name}-GGUF"), self.gpus,
-            metadata=metadata_fixture(name), aa_candidate=candidate(name, 1), size_bucket="large",
+            metadata=metadata_fixture(name), ranked_candidate=candidate(name, 1), size_bucket="large",
         )
 
     def test_kimi_cache_uses_24_compressed_layers_and_69_recurrent_layers(self) -> None:
@@ -88,7 +88,7 @@ class HybridModelSupportTests(unittest.TestCase):
         metadata = replace(metadata_fixture("Kimi-K3"), serving_metadata=None)
         exclusions: list[CatalogExclusion] = []
         with patch("llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata", return_value=metadata):
-            result = _build_resolved_aa_model(candidate("Kimi-K3", 1), self.gpus, "unsloth/Kimi-K3-GGUF", exclusions=exclusions)
+            result = _build_resolved_ranked_model(candidate("Kimi-K3", 1), self.gpus, "unsloth/Kimi-K3-GGUF", exclusions=exclusions)
         self.assertIsNone(result)
         self.assertIn("cannot be verified", exclusions[0].reason)
 
@@ -98,7 +98,7 @@ class HybridModelSupportTests(unittest.TestCase):
             patch("llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match", side_effect=lambda c, api, budget=None: f"unsloth/{c.name}-GGUF"),
             patch("llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata", side_effect=lambda repo: metadata_fixture(repo.split('/')[1].removesuffix('-GGUF'))),
         ):
-            profiles = _profiles_from_aa_rankings(tuple(candidate(name, i + 1) for i, name in enumerate(names)), self.gpus, model_limit=3, candidate_limit=80)
+            profiles = _profiles_from_rankings(tuple(candidate(name, i + 1) for i, name in enumerate(names)), self.gpus, model_limit=3, candidate_limit=80)
         self.assertEqual({p.display_name for p in profiles}, set(names))
         snapshot = aggregate_compute_availability(modal_catalog=self.gpus)
         placed = [profile for profile in profiles if profile.gpu_count > 0]

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
-from datetime import datetime, timedelta, UTC
+from datetime import datetime, UTC
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,24 +24,17 @@ from llm_launchpad.core.modal_gpu import ModalGpuSpec
 from llm_launchpad.core.quick_deploy import QuickDeployCatalogInfo, QuickDeployProfile
 from llm_launchpad.protocol.enums import SpeculativeDecodingMethod
 from llm_launchpad.protocol.models import CatalogExclusion
-from llm_launchpad.core.artificial_analysis import (
-    AAModelCandidate,
-    _AARankings,
-    _load_aa_rankings,
-    _write_aa_cache,
-    fetch_artificial_analysis_models,
-    normalize_aa_model_candidates,
-)
+from llm_launchpad.core.openrouter_catalog import RankedModelCandidate
 from llm_launchpad.core.quick_deploy_refresh import (
     QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION,
     _available_gpu_types,
-    _build_resolved_aa_model,
+    _build_resolved_ranked_model,
     _fetch_serving_metadata,
     _find_unsloth_gguf_match,
     _is_transient_hub_error,
     _mtp_recommendation,
     _profiles_for_quant,
-    _profiles_from_aa_rankings,
+    _profiles_from_rankings,
     _quick_deploy_profile_from_dict,
     _quick_deploy_profile_to_dict,
     _read_quick_deploy_catalog_cache,
@@ -57,19 +50,18 @@ from llm_launchpad.core.quick_deploy_refresh import (
 )
 
 
-def _aa_candidate(
+def _ranked_candidate(
     name: str,
     parameter_count_b: float,
     score: float,
     rank: int = 1,
-) -> AAModelCandidate:
+) -> RankedModelCandidate:
     slug = name.casefold().replace(" ", "-")
-    return AAModelCandidate(
-        aa_model_id=f"aa-{slug}",
+    return RankedModelCandidate(
+        benchmark_model_id=f"aa-{slug}",
         name=name,
         slug=slug,
         creator_name="Test Org",
-        coding_score=score,
         intelligence_score=score,
         rank=rank,
         parameter_count_b=parameter_count_b,
@@ -126,12 +118,12 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
     def test_live_catalog_selects_top_open_models_in_rank_order(self) -> None:
         candidates = (
-            _aa_candidate("Closed Model 8B", 8, 99, rank=1),
-            _aa_candidate("Open Model One 8B", 8, 95, rank=2),
-            _aa_candidate("Open Model Two 70B", 70, 90, rank=3),
-            _aa_candidate("Open Model Three 300B", 300, 85, rank=4),
+            _ranked_candidate("Closed Model 8B", 8, 99, rank=1),
+            _ranked_candidate("Open Model One 8B", 8, 95, rank=2),
+            _ranked_candidate("Open Model Two 70B", 70, 90, rank=3),
+            _ranked_candidate("Open Model Three 300B", 300, 85, rank=4),
         )
-        rankings = _AARankings(candidates=candidates, freshness="live", tier="pro")
+        rankings = candidates
         metadata = GgufQuantMetadata(
             quantizations=["UD-Q2_K_XL", "UD-Q4_K_XL"],
             vram_gb_by_quant={"UD-Q2_K_XL": 20.0, "UD-Q4_K_XL": 30.0},
@@ -144,7 +136,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
         ]
 
         def matched_repo(
-            candidate: AAModelCandidate,
+            candidate: RankedModelCandidate,
             _api: object,
             _budget: object = None,
         ) -> str | None:
@@ -153,7 +145,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             return f"unsloth/{candidate.name.replace(' ', '-')}-GGUF"
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=rankings,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
@@ -168,7 +160,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             info, profiles = build_live_quick_deploy_catalog()
 
         self.assertTrue(info.is_live)
-        self.assertIn("Artificial Analysis top open models", info.source_label)
+        self.assertIn("Hugging Face GGUF models", info.source_label)
         self.assertIn("live Modal pricing", info.source_label)
         self.assertEqual(
             _ordered_unique_names(profiles),
@@ -182,7 +174,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             {profile.model_size_label for profile in profiles},
             {"Compact ≤40B", "Medium 40–150B", "Large >150B"},
         )
-        self.assertEqual({profile.source_label for profile in profiles}, {"Artificial Analysis"})
+        self.assertEqual({profile.source_label for profile in profiles}, {"OpenRouter benchmarks"})
         self.assertEqual({profile.max_context_tokens for profile in profiles}, {131_072})
         self.assertEqual(match_mock.call_count, len(candidates))
 
@@ -201,15 +193,14 @@ class QuickDeployRefreshTests(unittest.TestCase):
         self.assertIsNotNone(compact_q4.memory_estimate)
         self.assertGreater(compact_q4.required_vram_gb or 0, 30.0)
         self.assertEqual(compact_q4.approx_cost_per_hour_usd, 2.0)
-        self.assertEqual(compact_q4.aa_coding_score, 95)
-        self.assertEqual(compact_q4.aa_intelligence_score, 95)
+        self.assertEqual(compact_q4.benchmark_score, 95)
 
     def test_live_catalog_retains_verified_models_beyond_the_old_size_limit(self) -> None:
         candidates = tuple(
-            _aa_candidate(f"Open Model {index} 8B", 8, 90 - index, rank=index)
+            _ranked_candidate(f"Open Model {index} 8B", 8, 90 - index, rank=index)
             for index in range(1, 5)
         )
-        rankings = _AARankings(candidates=candidates, freshness="live")
+        rankings = candidates
         metadata = GgufQuantMetadata(
             quantizations=["UD-Q2_K_XL"],
             vram_gb_by_quant={"UD-Q2_K_XL": 20.0},
@@ -218,14 +209,14 @@ class QuickDeployRefreshTests(unittest.TestCase):
         gpu_catalog = [ModalGpuSpec("L4", 0.5)]
 
         def matched_repo(
-            candidate: AAModelCandidate,
+            candidate: RankedModelCandidate,
             _api: object,
             _budget: object = None,
         ) -> str:
             return f"unsloth/{candidate.name.replace(' ', '-')}-GGUF"
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=rankings,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
@@ -245,7 +236,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
         )
 
     def test_live_catalog_includes_all_verified_candidates(self) -> None:
-        candidates: list[AAModelCandidate] = []
+        candidates: list[RankedModelCandidate] = []
         rank = 1
         for parameter_count_b, prefix in (
             (8, "Compact"),
@@ -254,7 +245,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
         ):
             for index in range(1, 5):
                 candidates.append(
-                    _aa_candidate(
+                    _ranked_candidate(
                         f"{prefix} Model {index} {parameter_count_b}B",
                         parameter_count_b,
                         100 - rank,
@@ -262,7 +253,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
                     )
                 )
                 rank += 1
-        rankings = _AARankings(candidates=tuple(candidates), freshness="live")
+        rankings = tuple(candidates)
         metadata = GgufQuantMetadata(
             quantizations=["UD-Q2_K_XL"],
             vram_gb_by_quant={"UD-Q2_K_XL": 20.0},
@@ -271,14 +262,14 @@ class QuickDeployRefreshTests(unittest.TestCase):
         gpu_catalog = [ModalGpuSpec("L4", 0.5)]
 
         def matched_repo(
-            candidate: AAModelCandidate,
+            candidate: RankedModelCandidate,
             _api: object,
             _budget: object = None,
         ) -> str:
             return f"unsloth/{candidate.name.replace(' ', '-')}-GGUF"
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=rankings,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
@@ -298,8 +289,8 @@ class QuickDeployRefreshTests(unittest.TestCase):
         )
 
     def test_live_catalog_keeps_size_buckets_beyond_global_rank_window(self) -> None:
-        candidates: list[AAModelCandidate] = [
-            _aa_candidate(
+        candidates: list[RankedModelCandidate] = [
+            _ranked_candidate(
                 f"Compact Model {index} 8B",
                 8,
                 100 - index,
@@ -308,14 +299,14 @@ class QuickDeployRefreshTests(unittest.TestCase):
             for index in range(1, 81)
         ]
         candidates.extend(
-            _aa_candidate(f"Medium Model {index} 70B", 70, 10 - index, rank=80 + index)
+            _ranked_candidate(f"Medium Model {index} 70B", 70, 10 - index, rank=80 + index)
             for index in range(1, 4)
         )
         candidates.extend(
-            _aa_candidate(f"Large Model {index} 300B", 300, 5 - index, rank=83 + index)
+            _ranked_candidate(f"Large Model {index} 300B", 300, 5 - index, rank=83 + index)
             for index in range(1, 4)
         )
-        rankings = _AARankings(candidates=tuple(candidates), freshness="live")
+        rankings = tuple(candidates)
         metadata = GgufQuantMetadata(
             quantizations=["UD-Q2_K_XL"],
             vram_gb_by_quant={"UD-Q2_K_XL": 20.0},
@@ -324,14 +315,14 @@ class QuickDeployRefreshTests(unittest.TestCase):
         gpu_catalog = [ModalGpuSpec("L4", 0.5)]
 
         def matched_repo(
-            candidate: AAModelCandidate,
+            candidate: RankedModelCandidate,
             _api: object,
             _budget: object = None,
         ) -> str:
             return f"unsloth/{candidate.name.replace(' ', '-')}-GGUF"
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=rankings,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
@@ -350,11 +341,11 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
     def test_live_catalog_deduplicates_variants_sharing_a_gguf_repo(self) -> None:
         candidates = (
-            _aa_candidate("Open Model One 8B", 8, 95, rank=1),
-            _aa_candidate("Open Model One (low) 8B", 8, 90, rank=2),
-            _aa_candidate("Open Model Two 70B", 70, 85, rank=3),
+            _ranked_candidate("Open Model One 8B", 8, 95, rank=1),
+            _ranked_candidate("Open Model One (low) 8B", 8, 90, rank=2),
+            _ranked_candidate("Open Model Two 70B", 70, 85, rank=3),
         )
-        rankings = _AARankings(candidates=candidates, freshness="live")
+        rankings = candidates
         metadata = GgufQuantMetadata(
             quantizations=["UD-Q2_K_XL"],
             vram_gb_by_quant={"UD-Q2_K_XL": 20.0},
@@ -363,7 +354,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
         gpu_catalog = [ModalGpuSpec("L4", 0.5)]
 
         def matched_repo(
-            candidate: AAModelCandidate,
+            candidate: RankedModelCandidate,
             _api: object,
             _budget: object = None,
         ) -> str:
@@ -372,7 +363,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             return f"unsloth/{candidate.name.replace(' ', '-')}-GGUF"
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=rankings,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
@@ -401,23 +392,23 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
     def test_discovery_keeps_lower_ranked_models_in_filled_categories(self) -> None:
         candidates = tuple(
-            _aa_candidate(f"Compact Model {i} 8B", 8, 100 - i, rank=i)
+            _ranked_candidate(f"Compact Model {i} 8B", 8, 100 - i, rank=i)
             for i in range(1, 76)
         ) + (
-            _aa_candidate("Medium Model 70B", 70, 20, rank=76),
-            _aa_candidate("Large Model 300B", 300, 19, rank=77),
+            _ranked_candidate("Medium Model 70B", 70, 20, rank=76),
+            _ranked_candidate("Large Model 300B", 300, 19, rank=77),
         )
         metadata = GgufQuantMetadata(
             quantizations=["Q4_K_M"], vram_gb_by_quant={"Q4_K_M": 10},
             architecture="llama", context_length=8192,
         )
         with (
-            patch("llm_launchpad.core.quick_deploy_refresh._AA_RESOLUTION_WORKERS", 2),
+            patch("llm_launchpad.core.quick_deploy_refresh._RANKED_RESOLUTION_WORKERS", 2),
             patch("llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
                   side_effect=lambda candidate, api, budget=None: f"unsloth/{candidate.slug}-GGUF") as match,
             patch("llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata", return_value=metadata),
         ):
-            profiles = _profiles_from_aa_rankings(
+            profiles = _profiles_from_rankings(
                 candidates, [ModalGpuSpec("B200", 5)], model_limit=1, candidate_limit=80,
             )
         self.assertEqual(_ordered_unique_names(profiles), [c.name for c in candidates])
@@ -425,10 +416,10 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
     def test_unknown_size_and_response_order_do_not_change_ranked_shortlist(self) -> None:
         candidates = (
-            _aa_candidate("Compact Winner", 8, 99, rank=1),
-            _aa_candidate("Unknown Winner", 0, 98, rank=2),
-            _aa_candidate("Medium Runner Up", 70, 97, rank=3),
-            _aa_candidate("Large Winner", 300, 96, rank=4),
+            _ranked_candidate("Compact Winner", 8, 99, rank=1),
+            _ranked_candidate("Unknown Winner", 0, 98, rank=2),
+            _ranked_candidate("Medium Runner Up", 70, 97, rank=3),
+            _ranked_candidate("Large Winner", 300, 96, rank=4),
         )
         runner_up_finished = Event()
 
@@ -445,12 +436,12 @@ class QuickDeployRefreshTests(unittest.TestCase):
             )
 
         with (
-            patch("llm_launchpad.core.quick_deploy_refresh._AA_RESOLUTION_WORKERS", 4),
+            patch("llm_launchpad.core.quick_deploy_refresh._RANKED_RESOLUTION_WORKERS", 4),
             patch("llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
                   side_effect=lambda candidate, api, budget=None: f"unsloth/{candidate.slug}-GGUF"),
             patch("llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata", side_effect=metadata),
         ):
-            profiles = _profiles_from_aa_rankings(
+            profiles = _profiles_from_rankings(
                 candidates, [ModalGpuSpec("B200", 5)], model_limit=1, candidate_limit=80,
             )
         self.assertTrue(runner_up_finished.is_set())
@@ -460,7 +451,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
     def test_discovery_finishes_scheduled_candidates_in_rank_order(self) -> None:
         candidates = tuple(
-            _aa_candidate(name, size, 100 - i, rank=i)
+            _ranked_candidate(name, size, 100 - i, rank=i)
             for i, (name, size) in enumerate([
                 ("Compact Winner", 8), ("Medium Winner", 70),
                 ("Large Winner", 300), ("Slow Extra", 300),
@@ -492,7 +483,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
                 patch("llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata", side_effect=fetch),
             ):
                 result = caller.submit(
-                    _profiles_from_aa_rankings, candidates, [ModalGpuSpec("B200", 5)],
+                    _profiles_from_rankings, candidates, [ModalGpuSpec("B200", 5)],
                     model_limit=1, candidate_limit=80,
                 )
                 try:
@@ -523,7 +514,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
                     {"id": "unsloth/Fresh Model 8B-GGUF"},
                 ]
 
-        candidate = _aa_candidate("Fresh Model 8B", 8, 90, rank=1)
+        candidate = _ranked_candidate("Fresh Model 8B", 8, 90, rank=1)
         api = _FakeHfApi()
 
         repo_id = _find_unsloth_gguf_match(candidate, api)
@@ -531,7 +522,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
         self.assertEqual(repo_id, "unsloth/Fresh Model 8B-GGUF")
         self.assertNotIn("filter", api.last_search_kwargs)
 
-    def test_fallback_catalog_uses_trending_models_without_aa_data(self) -> None:
+    def test_catalog_uses_trending_models_without_openrouter_data(self) -> None:
         models = [ModelCandidate(repo_id="unsloth/Test-Model-GGUF")]
         metadata = GgufQuantMetadata(
             quantizations=["Q4_K_M"],
@@ -539,7 +530,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             architecture="llama",
         )
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=None,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.list_llamacpp_candidates",
@@ -561,7 +552,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
         self.assertEqual({profile.repo_id for profile in profiles}, {models[0].repo_id})
         self.assertEqual({profile.max_context_tokens for profile in profiles}, {65_536})
 
-    def test_fallback_catalog_skips_unusable_trending_models(self) -> None:
+    def test_catalog_skips_unusable_trending_models(self) -> None:
         models = [
             ModelCandidate(repo_id="org/Broken-GGUF"),
             ModelCandidate(repo_id="org/Usable-GGUF"),
@@ -577,7 +568,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             )
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=None,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.list_llamacpp_candidates",
@@ -596,7 +587,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
         self.assertEqual({profile.repo_id for profile in profiles}, {"org/Usable-GGUF"})
 
-    def test_fallback_catalog_upgrades_context_length_after_profiles_exist(self) -> None:
+    def test_catalog_upgrades_context_length_after_profiles_exist(self) -> None:
         models = [ModelCandidate(repo_id="unsloth/Test-Model-GGUF")]
         metadata = GgufQuantMetadata(
             quantizations=["Q4_K_M"],
@@ -604,7 +595,7 @@ class QuickDeployRefreshTests(unittest.TestCase):
             architecture="llama",
         )
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=None,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.list_llamacpp_candidates",
@@ -630,9 +621,9 @@ class QuickDeployRefreshTests(unittest.TestCase):
         for profile in profiles:
             self.assertIn(str(131_072), " ".join(profile.server_args))
 
-    def test_catalog_fails_when_no_aa_or_trending_models_are_available(self) -> None:
+    def test_catalog_fails_when_no_ranked_or_trending_models_are_available(self) -> None:
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=None,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.list_llamacpp_candidates",
@@ -641,195 +632,8 @@ class QuickDeployRefreshTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
             return_value=[],
         ):
-            with self.assertRaisesRegex(RuntimeError, "Neither Artificial Analysis"):
+            with self.assertRaisesRegex(RuntimeError, "Hugging Face trending models"):
                 build_live_quick_deploy_catalog()
-
-    def test_normalize_aa_candidates_deduplicates_variants_by_intelligence_index(self) -> None:
-        payload = {
-            "data": [
-                {
-                    "id": "closed",
-                    "name": "Closed 100B",
-                    "slug": "closed",
-                    "licensing": {"is_open_weights": False},
-                    "evaluations": {"artificial_analysis_coding_index": 100},
-                },
-                {
-                    "id": "low",
-                    "name": "Example 8B (low)",
-                    "slug": "example-8b",
-                    "parameters": {"total": 8},
-                    "evaluations": {
-                        "artificial_analysis_coding_index": 40,
-                        "artificial_analysis_agentic_index": 30,
-                        "artificial_analysis_intelligence_index": 20,
-                    },
-                },
-                {
-                    "id": "high",
-                    "name": "Example 8B (high)",
-                    "slug": "example-8b",
-                    "parameters": {"total": 8},
-                    "context_window_tokens": 131072,
-                    "evaluations": {
-                        "artificial_analysis_coding_index": 80,
-                        "artificial_analysis_agentic_index": 70,
-                        "artificial_analysis_intelligence_index": 60,
-                    },
-                },
-            ]
-        }
-
-        candidates = normalize_aa_model_candidates(payload)
-
-        self.assertEqual(len(candidates), 1)
-        self.assertEqual(candidates[0].aa_model_id, "high")
-        self.assertEqual(candidates[0].parameter_count_b, 8)
-        self.assertEqual(candidates[0].max_context_tokens, 131_072)
-        self.assertAlmostEqual(candidates[0].intelligence_score, 60.0)
-        self.assertEqual(candidates[0].rank, 1)
-
-    def test_fresh_aa_cache_avoids_api_request(self) -> None:
-        now = datetime(2026, 8, 26, 12, tzinfo=UTC)
-        payload = {
-            "tier": "free",
-            "data": [
-                {
-                    "id": "cached",
-                    "name": "Cached 8B",
-                    "slug": "cached-8b",
-                    "evaluations": {"artificial_analysis_intelligence_index": 50},
-                }
-            ],
-        }
-        with TemporaryDirectory() as temporary_directory:
-            cache_path = Path(temporary_directory) / "aa.json"
-            _write_aa_cache(
-                cache_path,
-                payload,
-                fetched_at=now - timedelta(hours=1),
-            )
-            with patch(
-                "llm_launchpad.core.artificial_analysis.fetch_artificial_analysis_models"
-            ) as fetch:
-                rankings = _load_aa_rankings(
-                    api_key="",
-                    cache_path=cache_path,
-                    now=now,
-                )
-
-        fetch.assert_not_called()
-        assert rankings is not None
-        self.assertEqual(rankings.freshness, "cached")
-        self.assertEqual(rankings.tier, "free")
-
-    def test_stale_aa_cache_refreshes_once_and_is_rewritten(self) -> None:
-        now = datetime(2026, 8, 26, 12, tzinfo=UTC)
-        stale_payload = {
-            "data": [
-                {
-                    "id": "stale",
-                    "name": "Stale 8B",
-                    "slug": "stale-8b",
-                    "evaluations": {"artificial_analysis_intelligence_index": 40},
-                }
-            ]
-        }
-        live_payload = {
-            "tier": "pro",
-            "data": [
-                {
-                    "id": "live",
-                    "name": "Live 70B",
-                    "slug": "live-70b",
-                    "parameters": {"total": 70},
-                    "evaluations": {"artificial_analysis_intelligence_index": 90},
-                }
-            ],
-        }
-        with TemporaryDirectory() as temporary_directory:
-            cache_path = Path(temporary_directory) / "aa.json"
-            _write_aa_cache(cache_path, stale_payload, fetched_at=now - timedelta(days=2))
-            with patch(
-                "llm_launchpad.core.artificial_analysis.fetch_artificial_analysis_models",
-                return_value=live_payload,
-            ) as fetch:
-                rankings = _load_aa_rankings(
-                    api_key="key",
-                    cache_path=cache_path,
-                    now=now,
-                )
-            cache_text = cache_path.read_text(encoding="utf-8")
-
-        fetch.assert_called_once_with("key")
-        assert rankings is not None
-        self.assertEqual(rankings.freshness, "live")
-        self.assertEqual(rankings.candidates[0].aa_model_id, "live")
-        self.assertIn('"live"', cache_text)
-
-    def test_aa_fetch_falls_back_to_free_tier_and_collects_pages(self) -> None:
-        responses = [
-            SimpleNamespace(status_code=403, json=lambda: {}),
-            SimpleNamespace(
-                status_code=200,
-                json=lambda: {
-                    "tier": "free",
-                    "pagination": {"has_more": True},
-                    "data": [{"id": "one"}],
-                },
-            ),
-            SimpleNamespace(
-                status_code=200,
-                json=lambda: {
-                    "tier": "free",
-                    "pagination": {"has_more": False},
-                    "data": [{"id": "two"}],
-                },
-            ),
-        ]
-        with patch("requests.get", side_effect=responses) as get:
-            payload = fetch_artificial_analysis_models("secret")
-
-        self.assertEqual([row["id"] for row in payload["data"]], ["one", "two"])
-        self.assertEqual(get.call_count, 3)
-        self.assertEqual(
-            get.call_args_list[0].args[0],
-            "https://artificialanalysis.ai/api/v2/language/models",
-        )
-        self.assertEqual(
-            get.call_args_list[1].args[0],
-            "https://artificialanalysis.ai/api/v2/language/models/free",
-        )
-        self.assertEqual(get.call_args_list[2].kwargs["params"], {"page": 2})
-
-    def test_stale_cache_remains_available_when_aa_refresh_fails(self) -> None:
-        now = datetime(2026, 8, 26, 12, tzinfo=UTC)
-        payload = {
-            "data": [
-                {
-                    "id": "stale",
-                    "name": "Stale 8B",
-                    "slug": "stale-8b",
-                    "evaluations": {"artificial_analysis_intelligence_index": 40},
-                }
-            ]
-        }
-        with TemporaryDirectory() as temporary_directory:
-            cache_path = Path(temporary_directory) / "aa.json"
-            _write_aa_cache(cache_path, payload, fetched_at=now - timedelta(days=2))
-            with patch(
-                "llm_launchpad.core.artificial_analysis.fetch_artificial_analysis_models",
-                side_effect=RuntimeError("offline"),
-            ):
-                rankings = _load_aa_rankings(
-                    api_key="key",
-                    cache_path=cache_path,
-                    now=now,
-                )
-
-        assert rankings is not None
-        self.assertEqual(rankings.freshness, "cached")
-        self.assertEqual(rankings.candidates[0].aa_model_id, "stale")
 
     def test_available_gpu_types_skips_unpriced_and_unknown_shapes(self) -> None:
         catalog = [
@@ -855,10 +659,10 @@ class QuickDeployRefreshTests(unittest.TestCase):
 
     def test_catalog_build_skips_mtp_inspection_on_first_pass(self) -> None:
         candidates = (
-            _aa_candidate("Open Model One 8B", 8, 95, rank=1),
-            _aa_candidate("Open Model Two 8B", 8, 90, rank=2),
+            _ranked_candidate("Open Model One 8B", 8, 95, rank=1),
+            _ranked_candidate("Open Model Two 8B", 8, 90, rank=2),
         )
-        rankings = _AARankings(candidates=candidates, freshness="live")
+        rankings = candidates
         metadata = GgufQuantMetadata(
             quantizations=["UD-Q2_K_XL"],
             vram_gb_by_quant={"UD-Q2_K_XL": 20.0},
@@ -867,14 +671,14 @@ class QuickDeployRefreshTests(unittest.TestCase):
         gpu_catalog = [ModalGpuSpec("L4", 0.5)]
 
         def matched_repo(
-            candidate: AAModelCandidate,
+            candidate: RankedModelCandidate,
             _api: object,
             _budget: object = None,
         ) -> str:
             return f"unsloth/{candidate.name.replace(' ', '-')}-GGUF"
 
         with patch(
-            "llm_launchpad.core.quick_deploy_refresh._load_aa_rankings",
+            "llm_launchpad.core.quick_deploy_refresh.load_openrouter_rankings",
             return_value=rankings,
         ), patch(
             "llm_launchpad.core.quick_deploy_refresh.fetch_modal_gpu_catalog",
@@ -1158,8 +962,8 @@ class TransientHubFailureTests(unittest.TestCase):
             patch("llm_launchpad.core.hf_models.fetch_gguf_serving_metadata", side_effect=read_header),
             patch("llm_launchpad.core.quick_deploy_refresh.time.sleep"),
         ):
-            resolved = _build_resolved_aa_model(
-                _aa_candidate("Partial headers", 8.0, 75),
+            resolved = _build_resolved_ranked_model(
+                _ranked_candidate("Partial headers", 8.0, 75),
                 (ModalGpuSpec("L40S", 1.95),), repo, exclusions=exclusions,
             )
 
@@ -1223,7 +1027,7 @@ class TransientHubFailureTests(unittest.TestCase):
         self.assertTrue(seen[0]["require_weight_sizes"])
 
     def test_an_unreadable_weight_table_is_excluded_as_a_hub_failure(self) -> None:
-        candidate = _aa_candidate("Compact Model", 27.0, 80.0, rank=63)
+        candidate = _ranked_candidate("Compact Model", 27.0, 80.0, rank=63)
         exclusions: list[Any] = []
 
         def unreadable(repo_id: str) -> GgufQuantMetadata:
@@ -1235,7 +1039,7 @@ class TransientHubFailureTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata",
             side_effect=unreadable,
         ):
-            resolved = _build_resolved_aa_model(
+            resolved = _build_resolved_ranked_model(
                 candidate,
                 [ModalGpuSpec("L4", 0.5)],
                 "unsloth/Compact-Model-GGUF",
@@ -1251,7 +1055,7 @@ class TransientHubFailureTests(unittest.TestCase):
         self.assertNotIn("No GGUF quantization", reason)
 
     def test_a_rate_limited_weight_table_names_the_rate_limit(self) -> None:
-        candidate = _aa_candidate("Compact Model", 27.0, 80.0, rank=63)
+        candidate = _ranked_candidate("Compact Model", 27.0, 80.0, rank=63)
         exclusions: list[Any] = []
 
         def throttled(repo_id: str) -> GgufQuantMetadata:
@@ -1263,7 +1067,7 @@ class TransientHubFailureTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata",
             side_effect=throttled,
         ):
-            _build_resolved_aa_model(
+            _build_resolved_ranked_model(
                 candidate,
                 [ModalGpuSpec("L4", 0.5)],
                 "unsloth/Compact-Model-GGUF",
@@ -1368,7 +1172,7 @@ class CatalogRetentionTests(unittest.TestCase):
             assert retained is not None
             info, profiles = retained
             self.assertEqual(len(profiles), 42)
-            self.assertIn("aa-glm", {p.aa_model_id for p in profiles})
+            self.assertIn("aa-glm", {p.benchmark_model_id for p in profiles})
             self.assertIn("GLM 5.3 Flash", info.error or "")
             self.assertIn("rate limiting", info.error or "")
 
@@ -1405,7 +1209,7 @@ class CatalogRetentionTests(unittest.TestCase):
             [
                 replace(
                     _catalog_profile(model_id),
-                    aa_model_id=model_id,
+                    benchmark_model_id=model_id,
                     display_name=display_name,
                 )
                 for model_id, display_name in models.items()
@@ -1641,27 +1445,26 @@ class ProgressiveCatalogRefreshTests(unittest.TestCase):
     def test_merge_partial_catalog_profiles_preserves_existing_models_while_updating(self) -> None:
         from llm_launchpad.core.quick_deploy_refresh import _merge_partial_catalog_profiles
 
-        old_a = replace(_catalog_profile("a"), aa_rank=1, display_name="Model A (old)")
-        old_b = replace(_catalog_profile("b"), aa_rank=2, display_name="Model B")
-        fresh_a = replace(_catalog_profile("a"), aa_rank=1, display_name="Model A (fresh)")
-        fresh_c = replace(_catalog_profile("c"), aa_rank=3, display_name="Model C (new)")
+        old_a = replace(_catalog_profile("a"), benchmark_rank=1, display_name="Model A (old)")
+        old_b = replace(_catalog_profile("b"), benchmark_rank=2, display_name="Model B")
+        fresh_a = replace(_catalog_profile("a"), benchmark_rank=1, display_name="Model A (fresh)")
+        fresh_c = replace(_catalog_profile("c"), benchmark_rank=3, display_name="Model C (new)")
 
         merged = _merge_partial_catalog_profiles([fresh_a, fresh_c], [old_a, old_b])
 
-        self.assertEqual([p.id for p in merged], [fresh_a.id, old_b.id, fresh_c.id])
+        self.assertEqual([p.id for p in merged], [fresh_a.id, fresh_c.id, old_b.id])
         self.assertEqual(merged[0].display_name, "Model A (fresh)")
 
-    def test_profiles_from_aa_rankings_emits_partial_batches_before_completion(self) -> None:
-        from llm_launchpad.core.artificial_analysis import AAModelCandidate
-        from llm_launchpad.core.quick_deploy_refresh import _ResolvedAAModel, _profiles_from_aa_rankings
+    def test_profiles_from_rankings_emits_partial_batches_before_completion(self) -> None:
+        from llm_launchpad.core.openrouter_catalog import RankedModelCandidate
+        from llm_launchpad.core.quick_deploy_refresh import _ResolvedRankedModel, _profiles_from_rankings
 
         candidates = [
-            AAModelCandidate(
-                aa_model_id=f"aa-{index}",
+            RankedModelCandidate(
+                benchmark_model_id=f"aa-{index}",
                 name=f"Model {index}",
                 slug=f"model-{index}",
                 creator_name="Creator",
-                coding_score=90.0 - index,
                 intelligence_score=90.0 - index,
                 rank=index + 1,
                 parameter_count_b=14.0,
@@ -1672,11 +1475,11 @@ class ProgressiveCatalogRefreshTests(unittest.TestCase):
         def fake_resolve(candidate, *_args, **_kwargs):
             profile = replace(
                 _catalog_profile(candidate.slug),
-                aa_model_id=candidate.aa_model_id,
-                aa_rank=candidate.rank,
+                benchmark_model_id=candidate.benchmark_model_id,
+                benchmark_rank=candidate.rank,
                 display_name=candidate.name,
             )
-            return _ResolvedAAModel(
+            return _ResolvedRankedModel(
                 candidate=candidate,
                 repo_id=profile.repo_id,
                 size_bucket="compact",
@@ -1686,7 +1489,7 @@ class ProgressiveCatalogRefreshTests(unittest.TestCase):
         partials: list[tuple[str, ...]] = []
         with (
             patch(
-                "llm_launchpad.core.quick_deploy_refresh._resolve_aa_model",
+                "llm_launchpad.core.quick_deploy_refresh._resolve_ranked_model",
                 side_effect=fake_resolve,
             ),
             patch(
@@ -1698,7 +1501,7 @@ class ProgressiveCatalogRefreshTests(unittest.TestCase):
                 0.0,
             ),
         ):
-            final = _profiles_from_aa_rankings(
+            final = _profiles_from_rankings(
                 candidates,
                 (),
                 model_limit=3,
@@ -1735,8 +1538,8 @@ class ProgressiveCatalogRefreshTests(unittest.TestCase):
                 raise AssertionError("index match must not call list_models")
 
         with _active_unsloth_gguf_index(index):
-            matched = _find_unsloth_gguf_match(_aa_candidate("Qwen3 32B", 32, 85), _NoNetworkApi())
-            missed = _find_unsloth_gguf_match(_aa_candidate("Closed Frontier", 100, 95), _NoNetworkApi())
+            matched = _find_unsloth_gguf_match(_ranked_candidate("Qwen3 32B", 32, 85), _NoNetworkApi())
+            missed = _find_unsloth_gguf_match(_ranked_candidate("Closed Frontier", 100, 95), _NoNetworkApi())
             mtp_meta = GgufQuantMetadata(
                 quantizations=["Q4_K_M"],
                 vram_gb_by_quant={"Q4_K_M": 16.0},

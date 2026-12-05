@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from llm_launchpad.core.artificial_analysis import AAModelCandidate
+from llm_launchpad.core.openrouter_catalog import RankedModelCandidate
 from llm_launchpad.core.hf_budget import (
     DEFAULT_BUDGET,
     HF_REQUESTS_PER_WINDOW,
@@ -21,14 +21,14 @@ from llm_launchpad.core.hf_repo_matches import (
     MISS_TTL,
     RepoMatchStore,
 )
-from llm_launchpad.core.quick_deploy_refresh import _resolve_aa_model
+from llm_launchpad.core.quick_deploy_refresh import _resolve_ranked_model
 from llm_launchpad.protocol.models import CatalogExclusion
 
 
-def _candidate(name: str = "Some Open Model") -> AAModelCandidate:
-    return AAModelCandidate(
-        aa_model_id="id", name=name, slug=name.lower().replace(" ", "-"),
-        creator_name="", coding_score=None, intelligence_score=20.0, rank=10,
+def _candidate(name: str = "Some Open Model") -> RankedModelCandidate:
+    return RankedModelCandidate(
+        benchmark_model_id="id", name=name, slug=name.lower().replace(" ", "-"),
+        creator_name="", intelligence_score=20.0, rank=10,
         parameter_count_b=None, max_context_tokens=None,
     )
 
@@ -120,7 +120,7 @@ class ResolverIntegrationTests(unittest.TestCase):
         with patch(
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match"
         ) as matcher:
-            resolved = _resolve_aa_model(
+            resolved = _resolve_ranked_model(
                 _candidate(), [], hf_api=object(), match_store=store
             )
 
@@ -133,7 +133,7 @@ class ResolverIntegrationTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
             return_value=None,
         ):
-            _resolve_aa_model(_candidate(), [], hf_api=object(), match_store=store)
+            _resolve_ranked_model(_candidate(), [], hf_api=object(), match_store=store)
 
         remembered = store.get("someopenmodel")
         assert remembered is not None
@@ -148,7 +148,7 @@ class ResolverIntegrationTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
             side_effect=HubBudgetExhausted("out"),
         ):
-            _resolve_aa_model(
+            _resolve_ranked_model(
                 _candidate(), [], hf_api=object(),
                 exclusions=exclusions, match_store=store,
             )
@@ -198,14 +198,14 @@ class MetadataSpendTests(unittest.TestCase):
 
     def test_metadata_is_charged_to_the_budget(self) -> None:
         from llm_launchpad.core.hf_budget import METADATA_REQUEST_COST
-        from llm_launchpad.core.quick_deploy_refresh import _build_resolved_aa_model
+        from llm_launchpad.core.quick_deploy_refresh import _build_resolved_ranked_model
 
         budget = HubRequestBudget(limit=100)
         with patch(
             "llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata",
             side_effect=RuntimeError("stop here"),
         ):
-            _build_resolved_aa_model(_candidate(), [], "unsloth/Some-GGUF", budget=budget)
+            _build_resolved_ranked_model(_candidate(), [], "unsloth/Some-GGUF", budget=budget)
 
         self.assertEqual(budget.spent, METADATA_REQUEST_COST)
 
@@ -215,7 +215,7 @@ class MetadataSpendTests(unittest.TestCase):
         # about the model rather than about the quota that caused it.
         from llm_launchpad.core.quick_deploy_refresh import (
             UNCHECKED_BUDGET_REASON,
-            _build_resolved_aa_model,
+            _build_resolved_ranked_model,
         )
 
         budget = HubRequestBudget(limit=0)
@@ -223,7 +223,7 @@ class MetadataSpendTests(unittest.TestCase):
         with patch(
             "llm_launchpad.core.quick_deploy_refresh._fetch_serving_metadata"
         ) as fetch:
-            resolved = _build_resolved_aa_model(
+            resolved = _build_resolved_ranked_model(
                 _candidate(), [], "unsloth/Some-GGUF",
                 exclusions=exclusions, budget=budget,
             )
@@ -277,7 +277,7 @@ class UnverifiedMissTests(unittest.TestCase):
             "llm_launchpad.core.quick_deploy_refresh._find_unsloth_gguf_match",
             side_effect=HubLookupIncomplete("unknown"),
         ):
-            _resolve_aa_model(
+            _resolve_ranked_model(
                 _candidate(), [], hf_api=object(),
                 exclusions=exclusions, match_store=store,
             )

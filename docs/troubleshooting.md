@@ -1,9 +1,7 @@
 # Troubleshooting
 
-Run `llm-launchpad doctor` first: it checks the Modal CLI, Modal, Prime
-Intellect, and Hugging Face authentication, the optional Artificial Analysis
-key, and local state-directory writability, then prints a fix hint for each
-failure.
+Run `llm-launchpad doctor` to check your compute providers, Hugging Face login,
+and local state-directory access. The command prints a fix hint when a check fails.
 
 ## Common issues
 

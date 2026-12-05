@@ -18,16 +18,14 @@ from typing import Any, TypeVar
 from collections.abc import Callable, Generator, Sequence
 from urllib.parse import urlparse
 
-from .artificial_analysis import (
-    AAModelCandidate,
-    AA_ATTRIBUTION,
-    AA_CACHE_PATH,
+from .openrouter_catalog import (
+    BENCHMARK_ATTRIBUTION,
     ModelSizeBucket,
-    _load_aa_rankings,
+    RankedModelCandidate,
     _model_key,
     _size_bucket_for_parameters,
+    load_openrouter_rankings,
 )
-from .artificial_analysis_auth import resolve_artificial_analysis_api_key
 from .coerce import clean_string
 from .diagnostics import log_debug
 from .gguf_metadata import GgufMtpStatus, GgufServingMetadata, scoped_hf_token
@@ -93,8 +91,8 @@ from ..protocol.models import (
 DEFAULT_MODEL_LIMIT = 3
 DEFAULT_OVERALL_MODEL_LIMIT = 10
 DEFAULT_CANDIDATE_LIMIT = 240
-_AA_RESOLUTION_WORKERS = 24
-_FALLBACK_TRENDING_LIMIT = 12
+_RANKED_RESOLUTION_WORKERS = 24
+_TRENDING_LIMIT = 12
 _HF_SEARCH_WORKERS = 4
 _HF_SEARCH_LIMIT = 10
 _HF_SEARCH_TIMEOUT_SECONDS = 10.0
@@ -332,8 +330,8 @@ def _quick_deploy_catalog_cache_path() -> Path:
 
 
 QUICK_DEPLOY_CATALOG_CACHE_TTL = timedelta(hours=6)
-# Older profiles used the model-page size table and lacked exact weight sets.
-QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 15
+# Rebuild snapshots created with the direct AA ranking feed.
+QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 16
 _MODEL_SIZE_LABELS: dict[ModelSizeBucket, str] = {
     "compact": "Compact ≤40B",
     "medium": "Medium 40–150B",
@@ -388,8 +386,8 @@ class _GpuSelection:
 
 
 @dataclass(frozen=True)
-class _ResolvedAAModel:
-    candidate: AAModelCandidate
+class _ResolvedRankedModel:
+    candidate: RankedModelCandidate
     repo_id: str
     size_bucket: ModelSizeBucket | None
     profiles: tuple[QuickDeployProfile, ...]
@@ -403,21 +401,13 @@ def _merge_partial_catalog_profiles(
     previous_profiles: Sequence[QuickDeployProfile],
 ) -> tuple[QuickDeployProfile, ...]:
     """Merge newly resolved profiles onto an existing catalog without shrinking it."""
-    if not previous_profiles:
-        ordered = sorted(fresh_profiles, key=lambda profile: profile.aa_rank or 10**9)
-        return _with_unique_ids(ordered)
     fresh_ids = {profile.id for profile in fresh_profiles}
-    fresh_repos = {profile.repo_id.casefold() for profile in fresh_profiles if profile.repo_id}
-    kept_previous = [
-        profile
-        for profile in previous_profiles
-        if profile.id not in fresh_ids and profile.repo_id.casefold() not in fresh_repos
-    ]
-    combined = sorted(
-        [*fresh_profiles, *kept_previous],
-        key=lambda profile: profile.aa_rank or 10**9,
-    )
-    return _with_unique_ids(combined)
+    fresh_repos = {profile.repo_id.casefold() for profile in fresh_profiles}
+    return _with_unique_ids([
+        *fresh_profiles,
+        *(profile for profile in previous_profiles
+          if profile.id not in fresh_ids and profile.repo_id.casefold() not in fresh_repos),
+    ])
 
 
 def build_live_quick_deploy_catalog(
@@ -427,17 +417,12 @@ def build_live_quick_deploy_catalog(
     candidate_limit: int = DEFAULT_CANDIDATE_LIMIT,
     on_partial: Callable[[QuickDeployCatalogInfo, tuple[QuickDeployProfile, ...]], None] | None = None,
 ) -> tuple[QuickDeployCatalogInfo, tuple[QuickDeployProfile, ...]]:
-    """Rebuild the Deploy catalog from the top AAI open models and live pricing."""
+    """Build the Deploy catalog from Hugging Face and optional OpenRouter scores."""
 
     normalized_model_limit = max(1, int(model_limit))
-    normalized_candidate_limit = max(
-        normalized_model_limit,
-        int(candidate_limit),
-    )
+    normalized_candidate_limit = max(normalized_model_limit, int(candidate_limit))
     previous_cached = _read_quick_deploy_catalog_cache(_quick_deploy_catalog_cache_path())
-    previous_profiles: tuple[QuickDeployProfile, ...] = (
-        previous_cached[1] if previous_cached is not None else ()
-    )
+    previous_profiles = previous_cached[1] if previous_cached is not None else ()
     header_cache = GgufHeaderCache.load()
     _seed_header_cache_from_profiles(header_cache, previous_profiles)
 
@@ -450,170 +435,159 @@ def build_live_quick_deploy_catalog(
         shared_hf_api = None
         resolved_hf_token = None
 
-    should_prefetch_index = (
-        _find_unsloth_gguf_match is _DEFAULT_FIND_UNSLOTH_GGUF_MATCH
-        and fetch_gguf_quant_metadata is _ORIGINAL_FETCH_GGUF_QUANT_METADATA
-        and _fetch_serving_metadata is _DEFAULT_FETCH_SERVING_METADATA
-    )
-
-    def _safe_list_trending() -> tuple[list[ModelCandidate] | None, BaseException | None]:
-        try:
-            return list_llamacpp_candidates(mode="trending", limit=_FALLBACK_TRENDING_LIMIT), None
-        except BaseException as exc:
-            return None, exc
+    def publish_partial(info: QuickDeployCatalogInfo, profiles: tuple[QuickDeployProfile, ...]) -> None:
+        if on_partial is not None and profiles:
+            merged = _merge_partial_catalog_profiles(profiles, previous_profiles)
+            on_partial(replace(info, refreshing=True), merged)
 
     try:
         with (
             active_gguf_header_cache(header_cache),
             scoped_hf_token(resolved_hf_token),
             _active_shared_hf_api(shared_hf_api),
+            ThreadPoolExecutor(max_workers=3) as startup_executor,
         ):
-            with ThreadPoolExecutor(max_workers=4) as startup_executor:
-                rankings_future = _submit_with_context(
-                    startup_executor,
-                    _load_aa_rankings,
-                    api_key=resolve_artificial_analysis_api_key(),
-                    cache_path=AA_CACHE_PATH,
-                    verify_key=False,
+            rankings_future = _submit_with_context(startup_executor, load_openrouter_rankings)
+            gpu_future = _submit_with_context(startup_executor, _fetch_modal_gpu_catalog_or_fallback)
+            trending_future = _submit_with_context(
+                startup_executor, list_llamacpp_candidates, mode="trending", limit=_TRENDING_LIMIT,
+            )
+            modal_gpu_catalog, has_live_modal_pricing = gpu_future.result()
+            exclusions: list[CatalogExclusion] = []
+            trending: tuple[QuickDeployProfile, ...] = ()
+            models: Sequence[ModelCandidate] = ()
+            trending_error: Exception | None = None
+            try:
+                models = trending_future.result()
+                _, trending = _build_trending_catalog(
+                    model_limit=max(normalized_model_limit, overall_model_limit),
+                    modal_gpu_catalog=modal_gpu_catalog,
+                    has_live_modal_pricing=has_live_modal_pricing,
+                    exclusions=exclusions,
+                    on_partial=publish_partial if on_partial is not None else None,
+                    prefetched_models=models,
                 )
-                gpu_future = _submit_with_context(
-                    startup_executor,
-                    _fetch_modal_gpu_catalog_or_fallback,
-                )
-                index_future = (
-                    _submit_with_context(
-                        startup_executor,
-                        _load_unsloth_gguf_index,
-                        shared_hf_api,
-                    )
-                    if should_prefetch_index
-                    else None
-                )
-                trending_future = _submit_with_context(
-                    startup_executor,
-                    _safe_list_trending,
-                )
-                rankings = rankings_future.result()
-                modal_gpu_catalog, has_live_modal_pricing = gpu_future.result()
-                unsloth_index = index_future.result() if index_future is not None else None
+            except Exception as exc:
+                log_debug(f"Trending discovery unavailable: {exc}")
+                trending_error = exc
 
-            with _active_unsloth_gguf_index(unsloth_index):
-                exclusions: list[CatalogExclusion] = []
-                if rankings is not None:
-                    tier_suffix = f", {rankings.tier} tier" if rankings.tier else ""
-                    aa_source_label = (
-                        "Artificial Analysis top open models "
-                        f"({rankings.freshness}{tier_suffix}) + "
-                        f"{'live' if has_live_modal_pricing else 'fallback'} Modal pricing"
-                    )
-                    aa_attribution = (
-                        f"{AA_ATTRIBUTION} Model metadata sourced from Hugging Face; "
-                        "GPU pricing sourced from Modal."
-                    )
-
-                    def publish_aa_partial(
-                        partial_profiles: tuple[QuickDeployProfile, ...],
-                        partial_exclusions: tuple[CatalogExclusion, ...],
-                    ) -> None:
-                        if on_partial is None or not partial_profiles:
-                            return
-                        merged = _merge_partial_catalog_profiles(partial_profiles, previous_profiles)
-                        if not merged:
-                            return
-                        partial_info = QuickDeployCatalogInfo(
-                            source_label=aa_source_label,
-                            generated_at=_utc_now_iso(),
-                            attribution=aa_attribution,
-                            is_live=True,
-                            ready=True,
-                            refreshing=True,
-                            exclusions=tuple(sorted(partial_exclusions, key=lambda row: row.rank or 10**9)),
-                        )
-                        on_partial(partial_info, merged)
-
-                    profiles = _profiles_from_aa_rankings(
-                        rankings.candidates,
+            rankings = rankings_future.result()
+            ranked: tuple[QuickDeployProfile, ...] = ()
+            if rankings is None:
+                trending, ranked = _reuse_cached_scores(trending, previous_profiles, exclusions)
+            elif rankings:
+                trending = _enrich_trending_profiles(trending, models, rankings)
+                seen = {p.benchmark_model_id for p in trending if p.benchmark_model_id}
+                index = None
+                if (
+                    _find_unsloth_gguf_match is _DEFAULT_FIND_UNSLOTH_GGUF_MATCH
+                    and fetch_gguf_quant_metadata is _ORIGINAL_FETCH_GGUF_QUANT_METADATA
+                    and _fetch_serving_metadata is _DEFAULT_FETCH_SERVING_METADATA
+                ):
+                    index = _load_unsloth_gguf_index(shared_hf_api)
+                with _active_unsloth_gguf_index(index):
+                    ranked = _profiles_from_rankings(
+                        tuple(row for row in rankings if row.benchmark_model_id not in seen),
                         modal_gpu_catalog,
                         model_limit=normalized_model_limit,
                         overall_model_limit=max(0, int(overall_model_limit)),
                         candidate_limit=normalized_candidate_limit,
                         exclusions=exclusions,
-                        on_partial=publish_aa_partial if on_partial is not None else None,
                     )
-                    if profiles:
-                        publish_aa_partial(profiles, tuple(exclusions))
-                        prefetched_trending, trending_err = trending_future.result()
-                        if trending_err is not None:
-                            log_debug(f"Trending discovery unavailable: {trending_err}")
-                            trending: tuple[QuickDeployProfile, ...] = ()
-                        else:
-                            try:
-                                _, trending = _build_trending_fallback_catalog(
-                                    model_limit=_FALLBACK_TRENDING_LIMIT,
-                                    modal_gpu_catalog=modal_gpu_catalog,
-                                    has_live_modal_pricing=has_live_modal_pricing,
-                                    exclusions=exclusions,
-                                    skip_repos={p.repo_id.casefold() for p in profiles}
-                                    | {row.repo_id.casefold() for row in exclusions},
-                                    prefetched_models=prefetched_trending,
-                                )
-                            except Exception as exc:
-                                log_debug(f"Trending discovery unavailable: {exc}")
-                                trending = ()
-                        profiles = _with_unique_ids([*profiles, *trending])
-                        info = QuickDeployCatalogInfo(
-                            source_label=aa_source_label,
-                            generated_at=_utc_now_iso(),
-                            attribution=aa_attribution,
-                            is_live=True,
-                            exclusions=tuple(sorted(exclusions, key=lambda row: row.rank or 10**9)),
-                        )
-                        retained = _retained_catalog_for(profiles, exclusions)
-                        if retained is not None:
-                            _write_quick_deploy_catalog_cache(*retained)
-                            return retained
-                        _write_quick_deploy_catalog_cache(info, profiles)
-                        return (info, profiles)
-
-                def publish_trending_partial(
-                    partial_info: QuickDeployCatalogInfo,
-                    partial_profiles: tuple[QuickDeployProfile, ...],
-                ) -> None:
-                    if on_partial is None or not partial_profiles:
-                        return
-                    merged = _merge_partial_catalog_profiles(partial_profiles, previous_profiles)
-                    if not merged:
-                        return
-                    on_partial(replace(partial_info, refreshing=True), merged)
-
-                prefetched_trending, trending_err = trending_future.result()
-                try:
-                    if trending_err is not None:
-                        raise trending_err
-                    fallback = _build_trending_fallback_catalog(
-                        model_limit=max(normalized_model_limit, overall_model_limit),
-                        modal_gpu_catalog=modal_gpu_catalog,
-                        has_live_modal_pricing=has_live_modal_pricing,
-                        exclusions=exclusions,
-                        on_partial=publish_trending_partial if on_partial is not None else None,
-                        prefetched_models=prefetched_trending,
-                    )
-                except RuntimeError:
-                    if not exclusions:
-                        raise
-                    retained = _retained_catalog_for((), exclusions)
-                    fallback = retained or (QuickDeployCatalogInfo(
-                        source_label="Model availability", generated_at=_utc_now_iso(),
-                        exclusions=tuple(exclusions), is_live=True,
-                    ), ())
-                else:
-                    fallback = _retained_catalog_for(fallback[1], exclusions) or (
-                        replace(fallback[0], exclusions=tuple(exclusions)), fallback[1],
-                    )
-                _write_quick_deploy_catalog_cache(fallback[0], fallback[1])
-                return fallback
+            trending_repos = {profile.repo_id.casefold() for profile in trending}
+            profiles = _with_unique_ids([
+                *trending, *(profile for profile in ranked if profile.repo_id.casefold() not in trending_repos),
+            ])
+            if not profiles and not exclusions and trending_error is not None and previous_cached is None:
+                raise trending_error
+            info = _catalog_info(
+                has_live_modal_pricing, has_trending=bool(trending),
+                has_scores=any(p.benchmark_score is not None for p in profiles),
+                cached_scores=rankings is None,
+                exclusions=tuple(exclusions),
+            )
+            if not profiles and previous_cached is not None:
+                retained = _retained_catalog_for(profiles, exclusions)
+            else:
+                # Optional score coverage may change independently of discovery.
+                # Retain verified profiles when a Hub check was interrupted.
+                retained = _retained_catalog_for(profiles, exclusions, check_profile_count=False)
+            result = retained or (info, profiles)
+            _write_quick_deploy_catalog_cache(*result)
+            return result
     finally:
         header_cache.save()
+
+
+def _catalog_info(
+    live_pricing: bool,
+    *,
+    has_trending: bool,
+    has_scores: bool = False,
+    cached_scores: bool = False,
+    exclusions: tuple[CatalogExclusion, ...] = (),
+) -> QuickDeployCatalogInfo:
+    source = "Hugging Face trending GGUF models" if has_trending else "Hugging Face GGUF models"
+    pricing = "live" if live_pricing else "fallback"
+    score_status = " · cached AA scores" if has_scores and cached_scores else ""
+    attribution = "Model metadata sourced from Hugging Face; GPU pricing sourced from Modal."
+    return QuickDeployCatalogInfo(
+        source_label=f"{source} + {pricing} Modal pricing{score_status}",
+        generated_at=_utc_now_iso(),
+        attribution=f"{attribution} {BENCHMARK_ATTRIBUTION}" if has_scores else attribution,
+        is_live=True,
+        exclusions=exclusions,
+    )
+
+
+def _enrich_trending_profiles(
+    profiles: tuple[QuickDeployProfile, ...],
+    models: Sequence[ModelCandidate],
+    rankings: Sequence[RankedModelCandidate],
+) -> tuple[QuickDeployProfile, ...]:
+    by_base = {row.base_repo_id.casefold(): row for row in rankings if row.base_repo_id}
+    scores: dict[str, RankedModelCandidate] = {}
+    for model in models:
+        repo = model.repo_id.casefold()
+        row = by_base.get(repo)
+        base_repo = (model.quantized_base_repo_id or "").casefold()
+        # A Hub base tag can also be declared by fine-tunes and abliteration
+        # forks. Require the GGUF to use the exact upstream model name as well.
+        if row is None and base_repo and _same_gguf_model(repo, base_repo):
+            row = by_base.get(base_repo)
+        if row is not None:
+            scores[repo] = row
+    enriched: list[QuickDeployProfile] = []
+    for profile in profiles:
+        repo = profile.repo_id.casefold()
+        row = scores.get(repo)
+        if row is None and profile.speculative_decoding is not None and repo.endswith("-mtp-gguf"):
+            row = scores.get(f"{repo.removesuffix('-mtp-gguf')}-gguf")
+        enriched.append(profile if row is None else replace(
+            profile, benchmark_model_id=row.benchmark_model_id,
+            benchmark_score=row.intelligence_score, benchmark_rank=row.rank,
+        ))
+    return tuple(enriched)
+
+
+def _reuse_cached_scores(
+    trending: tuple[QuickDeployProfile, ...],
+    previous: Sequence[QuickDeployProfile],
+    exclusions: Sequence[CatalogExclusion],
+) -> tuple[tuple[QuickDeployProfile, ...], tuple[QuickDeployProfile, ...]]:
+    """Keep verified scores and ranked recipes during an OpenRouter outage."""
+    rejected = {row.repo_id.casefold() for row in exclusions if not row.unchecked}
+    scored = {p.repo_id.casefold(): p for p in previous if p.benchmark_score is not None}
+    enriched = tuple(
+        replace(profile, benchmark_model_id=cached.benchmark_model_id,
+                benchmark_score=cached.benchmark_score, benchmark_rank=cached.benchmark_rank)
+        if (cached := scored.get(profile.repo_id.casefold())) is not None else profile
+        for profile in trending
+    )
+    ranked = tuple(p for p in previous if (
+        p.source_label == "OpenRouter benchmarks" and p.repo_id.casefold() not in rejected
+    ))
+    return enriched, ranked
 
 
 def _retained_catalog_for(
@@ -621,6 +595,7 @@ def _retained_catalog_for(
     exclusions: Sequence[CatalogExclusion] = (),
     *,
     cache_path: Path | None = None,
+    check_profile_count: bool = True,
 ) -> tuple[QuickDeployCatalogInfo, tuple[QuickDeployProfile, ...]] | None:
     """Return the cached catalog when a rebuild is worse than the one it replaces.
 
@@ -656,7 +631,7 @@ def _retained_catalog_for(
             f"model(s) it already had ({detail}), which usually means Hugging Face "
             "was rate limiting or unreachable."
         )
-    elif len(profiles) < len(previous_profiles) * _CATALOG_RETENTION_RATIO:
+    elif check_profile_count and len(profiles) < len(previous_profiles) * _CATALOG_RETENTION_RATIO:
         reason = (
             f"Kept the previous catalog: this refresh resolved only "
             f"{len(profiles)} of {len(previous_profiles)} models, which "
@@ -667,8 +642,8 @@ def _retained_catalog_for(
     by_id = {row.model_id: row for row in previous_info.exclusions}
     by_id.update((row.model_id, row) for row in exclusions)
     blocked = {row.model_id for row in exclusions if not row.unchecked}
-    kept = tuple(p for p in previous_profiles if (p.aa_model_id or p.repo_id) not in blocked)
-    checked = {p.aa_model_id or p.repo_id for p in profiles}
+    kept = tuple(p for p in previous_profiles if not {p.benchmark_model_id, p.repo_id} & blocked)
+    checked = {key for p in profiles for key in (p.benchmark_model_id, p.repo_id) if key}
     incomplete = {row.model_id for row in exclusions if row.unchecked}
     by_id = {key: row for key, row in by_id.items() if key not in checked or key in incomplete}
     new_ids = {p.id for p in profiles}
@@ -686,7 +661,7 @@ def _models_lost_to_unchecked(
 ) -> list[str]:
     """Name the models this rebuild could not check but the last one resolved."""
 
-    known = {profile.aa_model_id or profile.repo_id for profile in previous_profiles}
+    known = {key for p in previous_profiles for key in (p.benchmark_model_id, p.repo_id) if key}
     if not known:
         return []
     lost: dict[str, str] = {}
@@ -829,21 +804,14 @@ def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
             resource_tier=payload.get("resource_tier"),
             resource_tier_label=payload.get("resource_tier_label"),
             source_label=str(payload.get("source_label") or "Curated"),
-            aa_model_id=payload.get("aa_model_id"),
-            aa_model_name=payload.get("aa_model_name"),
-            aa_model_slug=payload.get("aa_model_slug"),
-            aa_coding_score=(
-                float(payload["aa_coding_score"])
-                if payload.get("aa_coding_score") is not None
+            benchmark_model_id=payload.get("benchmark_model_id"),
+            benchmark_score=(
+                float(payload["benchmark_score"])
+                if payload.get("benchmark_score") is not None
                 else None
             ),
-            aa_intelligence_score=(
-                float(payload["aa_intelligence_score"])
-                if payload.get("aa_intelligence_score") is not None
-                else None
-            ),
-            aa_rank=(
-                int(payload["aa_rank"]) if payload.get("aa_rank") is not None else None
+            benchmark_rank=(
+                int(payload["benchmark_rank"]) if payload.get("benchmark_rank") is not None else None
             ),
             model_size_label=payload.get("model_size_label"),
             backend=backend,
@@ -1043,8 +1011,8 @@ def _with_unique_ids(
     return tuple(unique)
 
 
-def _profiles_from_aa_rankings(
-    candidates: Sequence[AAModelCandidate],
+def _profiles_from_rankings(
+    candidates: Sequence[RankedModelCandidate],
     modal_gpu_catalog: Sequence[ModalGpuSpec],
     *,
     model_limit: int,
@@ -1066,8 +1034,8 @@ def _profiles_from_aa_rankings(
         elif match is None:
             unknown.append(candidate)
     # Recheck identified open weights before spending requests on speculative matches.
-    window = known + list(_aa_candidate_window(unknown, candidate_limit))
-    resolved_by_repo: dict[str, _ResolvedAAModel] = {}
+    window = known + list(_ranked_candidate_window(unknown, candidate_limit))
+    resolved_by_repo: dict[str, _ResolvedRankedModel] = {}
     repo_by_model_key: dict[str, str] = {}
     budget = HubRequestBudget(hub_request_budget)
     shared_hf_api = _ACTIVE_SHARED_HF_API.get()
@@ -1080,11 +1048,11 @@ def _profiles_from_aa_rankings(
             shared_hf_api = None
 
     remaining = iter(window)
-    pending: dict[Future[_ResolvedAAModel | None], tuple[AAModelCandidate, list[CatalogExclusion]]] = {}
-    executor = ThreadPoolExecutor(max_workers=_AA_RESOLUTION_WORKERS)
+    pending: dict[Future[_ResolvedRankedModel | None], tuple[RankedModelCandidate, list[CatalogExclusion]]] = {}
+    executor = ThreadPoolExecutor(max_workers=_RANKED_RESOLUTION_WORKERS)
 
     def fill_pending() -> None:
-        while len(pending) < _AA_RESOLUTION_WORKERS:
+        while len(pending) < _RANKED_RESOLUTION_WORKERS:
             if budget.exhausted:
                 # Scheduling past this point buys nothing: every worker would
                 # refuse its requests and report the same unchecked result.
@@ -1097,7 +1065,7 @@ def _profiles_from_aa_rankings(
             reasons: list[CatalogExclusion] = []
             future = _submit_with_context(
                 executor,
-                _resolve_aa_model,
+                _resolve_ranked_model,
                 candidate,
                 modal_gpu_catalog,
                 repo_by_model_key=repo_by_model_key,
@@ -1157,13 +1125,13 @@ def _profiles_from_aa_rankings(
         _record_exclusion(exclusions, candidate, (match.repo_id if match else "") or "",
                           UNCHECKED_BUDGET_REASON, unchecked=True)
     profiles = current_profiles()
-    profiles.sort(key=lambda profile: profile.aa_rank or 10**9)
+    profiles.sort(key=lambda profile: profile.benchmark_rank or 10**9)
     return _with_unique_ids(profiles)
 
 
 def _deduped_candidates(
-    candidates: Sequence[AAModelCandidate],
-) -> tuple[AAModelCandidate, ...]:
+    candidates: Sequence[RankedModelCandidate],
+) -> tuple[RankedModelCandidate, ...]:
     """Keep the highest-ranked variant of each distinct model.
 
     The benchmark feed carries one row per reasoning-effort setting. They
@@ -1172,7 +1140,7 @@ def _deduped_candidates(
     """
 
     seen_keys: set[str] = set()
-    deduped: list[AAModelCandidate] = []
+    deduped: list[RankedModelCandidate] = []
     for candidate in candidates:
         model_key = _model_key(candidate.name) or _model_key(candidate.slug)
         if model_key:
@@ -1183,16 +1151,16 @@ def _deduped_candidates(
     return tuple(deduped)
 
 
-def _aa_candidate_window(
-    candidates: Sequence[AAModelCandidate],
+def _ranked_candidate_window(
+    candidates: Sequence[RankedModelCandidate],
     candidate_limit: int,
-) -> tuple[AAModelCandidate, ...]:
+) -> tuple[RankedModelCandidate, ...]:
     """Bound discovery by distinct ranked candidates, independently of size."""
     return tuple(candidates[:max(0, candidate_limit)])
 
 
-def _resolve_aa_model(
-    candidate: AAModelCandidate,
+def _resolve_ranked_model(
+    candidate: RankedModelCandidate,
     modal_gpu_catalog: Sequence[ModalGpuSpec],
     *,
     repo_by_model_key: dict[str, str] | None = None,
@@ -1200,10 +1168,10 @@ def _resolve_aa_model(
     exclusions: list[CatalogExclusion] | None = None,
     match_store: RepoMatchStore | None = None,
     budget: HubRequestBudget | None = None,
-) -> _ResolvedAAModel | None:
+) -> _ResolvedRankedModel | None:
     model_key = _model_key(candidate.name) or _model_key(candidate.slug)
     if repo_by_model_key is not None and model_key in repo_by_model_key:
-        return _build_resolved_aa_model(
+        return _build_resolved_ranked_model(
             candidate,
             modal_gpu_catalog,
             repo_by_model_key[model_key],
@@ -1217,7 +1185,7 @@ def _resolve_aa_model(
     if remembered is not None:
         if remembered.repo_id is None:
             return None
-        return _build_resolved_aa_model(
+        return _build_resolved_ranked_model(
             candidate, modal_gpu_catalog, remembered.repo_id,
             exclusions=exclusions, budget=budget,
         )
@@ -1258,7 +1226,7 @@ def _resolve_aa_model(
         match_store.record(model_key, repo_id)
     if repo_id is None:
         return None
-    resolved = _build_resolved_aa_model(
+    resolved = _build_resolved_ranked_model(
         candidate, modal_gpu_catalog, repo_id, exclusions=exclusions, budget=budget
     )
     if resolved is not None and repo_by_model_key is not None and model_key:
@@ -1266,14 +1234,16 @@ def _resolve_aa_model(
     return resolved
 
 
-def _build_resolved_aa_model(
-    candidate: AAModelCandidate,
+def _build_resolved_ranked_model(
+    candidate: RankedModelCandidate,
     modal_gpu_catalog: Sequence[ModalGpuSpec],
     repo_id: str,
     *,
     exclusions: list[CatalogExclusion] | None = None,
     budget: HubRequestBudget | None = None,
-) -> _ResolvedAAModel | None:
+) -> _ResolvedRankedModel | None:
+    if candidate.base_repo_id and not _same_gguf_model(repo_id, candidate.base_repo_id):
+        return None
     # Reserve discovery budget before querying the repository's file listing.
     if budget is not None and not budget.spend(METADATA_REQUEST_COST):
         _record_exclusion(exclusions, candidate, repo_id, UNCHECKED_BUDGET_REASON, unchecked=True)
@@ -1299,7 +1269,7 @@ def _build_resolved_aa_model(
         model,
         modal_gpu_catalog,
         metadata=metadata,
-        aa_candidate=candidate,
+        ranked_candidate=candidate,
         size_bucket=size_bucket,
         rejected=reasons,
         budget=budget,
@@ -1312,7 +1282,7 @@ def _build_resolved_aa_model(
             reason = " ".join(dict.fromkeys(reasons)) or "No GGUF quantization has a complete weight set."
             _record_exclusion(exclusions, candidate, repo_id, reason)
         return None
-    return _ResolvedAAModel(
+    return _ResolvedRankedModel(
         candidate=candidate,
         repo_id=profiles[0].repo_id,
         size_bucket=size_bucket,
@@ -1347,7 +1317,7 @@ def _hf_failure_reason(exc: BaseException, action: str) -> str:
 
 def _record_exclusion(
     exclusions: list[CatalogExclusion] | None,
-    candidate: AAModelCandidate,
+    candidate: RankedModelCandidate,
     repo_id: str,
     reason: str,
     *,
@@ -1361,13 +1331,13 @@ def _record_exclusion(
 
     if exclusions is not None:
         exclusions.append(CatalogExclusion(
-            model_id=candidate.aa_model_id or candidate.slug,
+            model_id=candidate.benchmark_model_id or candidate.slug,
             display_name=candidate.name, repo_id=repo_id, reason=reason, rank=candidate.rank,
             unchecked=unchecked,
         ))
 
 
-def _build_trending_fallback_catalog(
+def _build_trending_catalog(
     *,
     model_limit: int,
     modal_gpu_catalog: Sequence[ModalGpuSpec],
@@ -1380,14 +1350,13 @@ def _build_trending_fallback_catalog(
     models = (
         list(prefetched_models)
         if prefetched_models is not None
-        else list_llamacpp_candidates(mode="trending", limit=_FALLBACK_TRENDING_LIMIT)
+        else list_llamacpp_candidates(mode="trending", limit=_TRENDING_LIMIT)
     )
     if skip_repos:
         models = [m for m in models if m.repo_id.casefold() not in skip_repos]
     if not models:
         raise RuntimeError(
-            "Neither Artificial Analysis rankings nor Hugging Face trending models "
-            "were available"
+            "Hugging Face trending models were unavailable"
         )
 
     trending_source_label = (
@@ -1479,7 +1448,6 @@ def _build_trending_fallback_catalog(
                                     generated_at=_utc_now_iso(),
                                     attribution=trending_attribution,
                                     is_live=True,
-                                    is_fallback=True,
                                     exclusions=tuple(exclusions or ()),
                                 ),
                                 tuple(partial_ordered),
@@ -1489,14 +1457,13 @@ def _build_trending_fallback_catalog(
 
     profiles = build_ordered_profiles(profiles_by_repo)
     if not profiles:
-        raise RuntimeError("No deployable profiles could be built from fallback trending models")
+        raise RuntimeError("No deployable profiles could be built from Hugging Face trending models")
 
     info = QuickDeployCatalogInfo(
         source_label=trending_source_label,
         generated_at=_utc_now_iso(),
         attribution=trending_attribution,
         is_live=True,
-        is_fallback=True,
     )
     return (info, tuple(profiles))
 
@@ -1573,7 +1540,7 @@ def _size_bucket_from_gguf_metadata(
 
 
 def _match_candidate_in_unsloth_index(
-    candidate: AAModelCandidate,
+    candidate: RankedModelCandidate,
     index: _UnslothGgufIndex,
 ) -> str | None:
     candidate_keys = tuple(
@@ -1601,7 +1568,7 @@ def _match_candidate_in_unsloth_index(
             if lowered in seen:
                 continue
             seen.add(lowered)
-            score = _aa_hf_match_score(candidate, repo_id)
+            score = _ranked_hf_match_score(candidate, repo_id)
             if score >= 90.0:
                 scored.append((score, repo_id))
     if not scored:
@@ -1621,17 +1588,17 @@ def _match_candidate_in_unsloth_index(
                     break
             if not could_match:
                 continue
-            score = _aa_hf_match_score(candidate, repo_id)
+            score = _ranked_hf_match_score(candidate, repo_id)
             if score >= 90.0:
                 scored.append((score, repo_id))
     if not scored:
         return None
-    best = min(scored, key=lambda item: _aa_hf_match_rank_key(candidate, item[1]))
+    best = min(scored, key=lambda item: _ranked_hf_match_rank_key(candidate, item[1]))
     return best[1]
 
 
 def _find_unsloth_gguf_match(
-    candidate: AAModelCandidate,
+    candidate: RankedModelCandidate,
     hf_api: Any,
     budget: HubRequestBudget | None = None,
 ) -> str | None:
@@ -1662,7 +1629,7 @@ def _find_unsloth_gguf_match(
         if (
             resolved_repo_id.casefold().startswith("unsloth/")
             and resolved_repo_id.casefold().endswith("-gguf")
-            and _aa_hf_match_score(candidate, resolved_repo_id) >= 90.0
+            and _ranked_hf_match_score(candidate, resolved_repo_id) >= 90.0
         ):
             return resolved_repo_id
 
@@ -1707,7 +1674,7 @@ def _find_unsloth_gguf_match(
         ):
             continue
         seen.add(repo_key)
-        score = _aa_hf_match_score(candidate, repo_id)
+        score = _ranked_hf_match_score(candidate, repo_id)
         if score >= 90.0:
             scored.append((score, repo_id))
     if not scored:
@@ -1718,12 +1685,12 @@ def _find_unsloth_gguf_match(
             # days afterwards.
             raise HubLookupIncomplete(candidate.name)
         return None
-    best = min(scored, key=lambda item: _aa_hf_match_rank_key(candidate, item[1]))
+    best = min(scored, key=lambda item: _ranked_hf_match_rank_key(candidate, item[1]))
     return best[1]
 
 
-def _aa_hf_match_rank_key(
-    candidate: AAModelCandidate,
+def _ranked_hf_match_rank_key(
+    candidate: RankedModelCandidate,
     repo_id: str,
 ) -> tuple[float, int, str]:
     """Deterministic order: score, then fewest extra tokens, then name."""
@@ -1746,11 +1713,11 @@ def _aa_hf_match_rank_key(
         (abs(len(repo_key) - len(key)) for key in candidate_keys),
         default=len(repo_key),
     )
-    return (-_aa_hf_match_score(candidate, repo_id), extra_tokens, repo_id.casefold())
+    return (-_ranked_hf_match_score(candidate, repo_id), extra_tokens, repo_id.casefold())
 
 
 def _canonical_unsloth_gguf_repo_ids(
-    candidate: AAModelCandidate,
+    candidate: RankedModelCandidate,
 ) -> tuple[str, ...]:
     values = [
         _repo_model_name(
@@ -1773,7 +1740,7 @@ def _canonical_unsloth_gguf_repo_ids(
     return tuple(repo_ids)
 
 
-def _ranked_hf_search_terms(candidate: AAModelCandidate) -> list[str]:
+def _ranked_hf_search_terms(candidate: RankedModelCandidate) -> list[str]:
     values = [
         _repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or ""),
         _strip_creator_prefix(candidate.name, candidate.creator_name),
@@ -1813,7 +1780,7 @@ def _list_unsloth_gguf_search(hf_api: Any, search: str) -> list[Any]:
 
 
 def _has_strong_unsloth_gguf_match(
-    candidate: AAModelCandidate,
+    candidate: RankedModelCandidate,
     rows: Sequence[Any],
 ) -> bool:
     """Return True once an exact-token Unsloth GGUF match is available."""
@@ -1827,7 +1794,7 @@ def _has_strong_unsloth_gguf_match(
             or not repo_key.endswith("-gguf")
         ):
             continue
-        if _aa_hf_match_score(candidate, repo_id) >= 100.0:
+        if _ranked_hf_match_score(candidate, repo_id) >= 100.0:
             return True
     return False
 
@@ -1850,7 +1817,15 @@ def _repo_id_from_hf_row(row: Any) -> str:
     return clean_string(getattr(row, "id", None) or getattr(row, "modelId", None))
 
 
-def _aa_hf_match_score(candidate: AAModelCandidate, repo_id: str) -> float:
+def _same_gguf_model(repo_id: str, base_repo_id: str) -> bool:
+    """Match the exact model name for a GGUF conversion or its MTP variant."""
+    repo_name = _repo_model_name(repo_id).casefold().removesuffix("-gguf").removesuffix("-mtp")
+    return repo_name == _repo_model_name(base_repo_id).casefold().removesuffix("-gguf")
+
+
+def _ranked_hf_match_score(candidate: RankedModelCandidate, repo_id: str) -> float:
+    if candidate.base_repo_id:
+        return 100.0 if _same_gguf_model(repo_id, candidate.base_repo_id) else 0.0
     candidate_keys = {
         _model_key(candidate.name),
         _model_key(candidate.slug),
@@ -2102,7 +2077,7 @@ def _profiles_for_model(
     modal_gpu_catalog: Sequence[ModalGpuSpec],
     *,
     metadata: GgufQuantMetadata | None = None,
-    aa_candidate: AAModelCandidate | None = None,
+    ranked_candidate: RankedModelCandidate | None = None,
     size_bucket: ModelSizeBucket | None = None,
     skip_context_lookup: bool = False,
     rejected: list[str] | None = None,
@@ -2123,7 +2098,7 @@ def _profiles_for_model(
             ModelCandidate(repo_id=variant_repo),
             modal_gpu_catalog,
             metadata=variant_metadata,
-            aa_candidate=aa_candidate,
+            ranked_candidate=ranked_candidate,
             size_bucket=size_bucket,
             skip_context_lookup=skip_context_lookup,
             budget=budget,
@@ -2148,13 +2123,13 @@ def _profiles_for_model(
             max_context_tokens = fetch_model_max_context(model.repo_id)
         except Exception:
             max_context_tokens = None
-    if max_context_tokens is None and aa_candidate is not None:
+    if max_context_tokens is None and ranked_candidate is not None:
         # Retain catalog coverage for repositories whose GGUF metadata is not
         # yet exposed by the Hub. The lower-confidence planner estimate remains
         # subject to runtime attestation before the endpoint is published.
-        max_context_tokens = aa_candidate.max_context_tokens
+        max_context_tokens = ranked_candidate.max_context_tokens
     context_tokens = max_context_tokens or DEFAULT_CONTEXT_TOKENS
-    display_name = aa_candidate.name if aa_candidate else _display_name(model.repo_id)
+    display_name = ranked_candidate.name if ranked_candidate else _display_name(model.repo_id)
     slug_hint = slugify_instance_name(display_name)
     profiles: list[QuickDeployProfile] = []
     unplaced: list[QuickDeployProfile] = []
@@ -2251,7 +2226,7 @@ def _profiles_for_model(
             quant=quant,
             metadata=quant_metadata,
             modal_gpu_catalog=modal_gpu_catalog,
-            aa_candidate=aa_candidate,
+            ranked_candidate=ranked_candidate,
             size_bucket=size_bucket,
             llamacpp_runtime_id=quant_compatibility.runtime_id,
             speculative_decoding=_mtp_recommendation(quant_metadata),
@@ -2263,8 +2238,8 @@ def _profiles_for_model(
                 profile, context_known=quant_metadata.context_length is not None or (
                     artifact is None and max_context_tokens is not None
                 ), serving_metadata=quant_metadata.serving_metadata or layout, gguf_artifact=artifact,
-                parameter_count_b=aa_candidate.parameter_count_b if aa_candidate else None,
-                active_parameter_count_b=aa_candidate.active_parameter_count_b if aa_candidate else None,
+                parameter_count_b=ranked_candidate.parameter_count_b if ranked_candidate else None,
+                active_parameter_count_b=ranked_candidate.active_parameter_count_b if ranked_candidate else None,
             )
             (profiles if profile.gpu_count > 0 else unplaced).append(profile)
     # An unplaced recipe is still a recipe: keep at most one per quant so Prime
@@ -2356,7 +2331,7 @@ def _profiles_for_quant(
     quant: str,
     metadata: GgufQuantMetadata,
     modal_gpu_catalog: Sequence[ModalGpuSpec],
-    aa_candidate: AAModelCandidate | None = None,
+    ranked_candidate: RankedModelCandidate | None = None,
     size_bucket: ModelSizeBucket | None = None,
     llamacpp_runtime_id: str,
     speculative_decoding: SpeculativeDecodingConfig | None = None,
@@ -2395,9 +2370,9 @@ def _profiles_for_quant(
     quant_slug = _quant_slug(quant)
     model_size = _MODEL_SIZE_LABELS[size_bucket] if size_bucket is not None else None
     summary = (
-        f"Artificial Analysis-ranked {model_size} "
+        f"Benchmark-ranked {model_size} "
         "open-weight model matched to verified Hugging Face GGUF weights."
-        if aa_candidate is not None and model_size is not None
+        if ranked_candidate is not None and model_size is not None
         else "Live Hugging Face trending GGUF model matched to current Modal GPU pricing."
     )
 
@@ -2419,13 +2394,10 @@ def _profiles_for_quant(
             server_args=compile_server_args(requirements, runtime_tuning),
             required_vram_gb=round(selection.required_vram_gb if selection else required_vram_gb, 1),
             gpu_memory_gb=modal_gpu_capacity_gib(selection.gpu_type) if selection else None,
-            source_label="Artificial Analysis" if aa_candidate else "Hugging Face trending",
-            aa_model_id=(aa_candidate.aa_model_id or None) if aa_candidate else None,
-            aa_model_name=aa_candidate.name if aa_candidate else None,
-            aa_model_slug=(aa_candidate.slug or None) if aa_candidate else None,
-            aa_coding_score=aa_candidate.coding_score if aa_candidate else None,
-            aa_intelligence_score=aa_candidate.intelligence_score if aa_candidate else None,
-            aa_rank=aa_candidate.rank if aa_candidate else None,
+            source_label="OpenRouter benchmarks" if ranked_candidate else "Hugging Face trending",
+            benchmark_model_id=(ranked_candidate.benchmark_model_id or None) if ranked_candidate else None,
+            benchmark_score=ranked_candidate.intelligence_score if ranked_candidate else None,
+            benchmark_rank=ranked_candidate.rank if ranked_candidate else None,
             model_size_label=model_size,
             gguf_architecture=metadata.architecture,
             llamacpp_runtime_id=llamacpp_runtime_id,

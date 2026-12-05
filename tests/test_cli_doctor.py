@@ -21,7 +21,6 @@ from llm_launchpad.core.provider_readiness import (
     ProviderReadinessStage,
 )
 from llm_launchpad.protocol.enums import ComputeProvider
-from llm_launchpad.core.artificial_analysis import ArtificialAnalysisAuthStatus
 
 
 def _readiness(
@@ -54,9 +53,6 @@ def _ok_checks() -> tuple[DoctorCheck, ...]:
         DoctorCheck(name="Vast.ai auth", ok=True, required=False, detail="API key found (stored)"),
         DoctorCheck(name="Compute provider", ok=True, detail="Modal, Prime Intellect, Vast.ai"),
         DoctorCheck(name="Hugging Face auth", ok=True, detail="logged in"),
-        DoctorCheck(
-            name="Artificial Analysis key", ok=True, required=False, detail="validated"
-        ),
         DoctorCheck(name="Debug log", ok=True, detail="/tmp/log"),
     )
 
@@ -76,7 +72,7 @@ class DoctorCheckLogicTests(unittest.TestCase):
         checks = (
             DoctorCheck(name="Hugging Face auth", ok=True),
             DoctorCheck(
-                name="Artificial Analysis key",
+                name="Vast.ai auth",
                 ok=False,
                 required=False,
                 hint="optional",
@@ -107,11 +103,6 @@ class RunDoctorChecksTests(unittest.TestCase):
                 doctor_module,
                 "get_huggingface_auth_status",
                 return_value=HuggingFaceAuthStatus(authenticated=True, username="hf-user"),
-            ),
-            mock.patch.object(
-                doctor_module,
-                "get_artificial_analysis_auth_status",
-                return_value=ArtificialAnalysisAuthStatus(authenticated=True),
             ),
         ]
         for patcher in patchers:
@@ -250,35 +241,6 @@ class RunDoctorChecksTests(unittest.TestCase):
         self.assertFalse(state_check.ok)
         self.assertEqual(doctor_exit_code(checks), 1)
 
-    def test_optional_aai_failure_warns_without_failing(self) -> None:
-        with mock.patch.object(
-            doctor_module,
-            "get_artificial_analysis_auth_status",
-            return_value=ArtificialAnalysisAuthStatus(
-                authenticated=False, error="no API key configured"
-            ),
-        ):
-            checks = run_doctor_checks(settings_dir=Path(tempfile.gettempdir()))
-
-        aai = next(check for check in checks if check.name == "Artificial Analysis key")
-        self.assertFalse(aai.ok)
-        self.assertFalse(aai.required)
-        self.assertEqual(doctor_exit_code(checks), 0)
-
-    def test_aai_check_can_be_skipped(self) -> None:
-        with mock.patch.object(
-            doctor_module,
-            "get_artificial_analysis_auth_status",
-            side_effect=AssertionError("must not be called"),
-        ):
-            checks = run_doctor_checks(
-                settings_dir=Path(tempfile.gettempdir()),
-                check_artificial_analysis=False,
-            )
-
-        self.assertFalse(any(check.name == "Artificial Analysis key" for check in checks))
-
-
 class DoctorCliTests(unittest.TestCase):
     def setUp(self) -> None:
         self.runner = CliRunner()
@@ -319,9 +281,9 @@ class DoctorCliTests(unittest.TestCase):
         checks = tuple(
             replace(
                 check,
-                ok=check.name != "Artificial Analysis key",
-                hint="optional: run: llm-launchpad aai-auth login"
-                if check.name == "Artificial Analysis key"
+                ok=check.name != "Vast.ai auth",
+                hint="optional: run: llm-launchpad vast-auth login"
+                if check.name == "Vast.ai auth"
                 else check.hint,
             )
             for check in _ok_checks()
@@ -332,7 +294,7 @@ class DoctorCliTests(unittest.TestCase):
             result = self.runner.invoke(app, ["doctor"])
 
         self.assertEqual(result.exit_code, 0)
-        self.assertIn("[warn] Artificial Analysis key", result.output)
+        self.assertIn("[warn] Vast.ai auth", result.output)
 
 
 if __name__ == "__main__":

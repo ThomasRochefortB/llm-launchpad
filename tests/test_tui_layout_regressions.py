@@ -406,7 +406,6 @@ class ProviderMarkerTests(unittest.TestCase):
         main_menu_module.PRIME_MARKER,
         main_menu_module.VAST_MARKER,
         main_menu_module.HUGGINGFACE_MARKER,
-        main_menu_module.ARTIFICIAL_ANALYSIS_MARKER,
     )
 
     def test_every_marker_is_one_unambiguous_cell(self) -> None:
@@ -431,7 +430,6 @@ class ProviderMarkerTests(unittest.TestCase):
             main_menu_module._render_modal_auth_status(),
             main_menu_module._render_prime_auth_status(),
             main_menu_module._render_hf_auth_status(),
-            main_menu_module._render_artificial_analysis_auth_status(),
         ]
         offsets = {cell_len(Content.from_markup(row).plain.split(" ", 1)[0]) for row in rows}
         self.assertEqual(offsets, {1})
@@ -836,7 +834,7 @@ class FastDeployHeaderTests(unittest.IsolatedAsyncioTestCase):
     def test_an_unscored_model_shows_no_score_rather_than_the_word_unranked(
         self,
     ) -> None:
-        """Without an Artificial Analysis key every row was "unranked"."""
+        """Without a benchmark score every row was "unranked"."""
         from dataclasses import replace
 
         from llm_launchpad.tui.screens.fast_deploy import (

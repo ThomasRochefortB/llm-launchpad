@@ -56,6 +56,7 @@ class ModelCandidate:
     likes: int | None = None
     pipeline_tag: str | None = None
     quantizations: tuple[str, ...] = ()
+    quantized_base_repo_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1060,12 +1061,18 @@ def _normalize_candidate(row: Any, target: ModelDiscoveryTarget = "vllm") -> Mod
         return None
     quantizations = _extract_gguf_quantizations(getattr(row, "siblings", None)) if target == "llamacpp" else []
 
+    quantized_bases = {
+        repo for tag in (tags if isinstance(tags, list) else [])
+        if isinstance(tag, str) and tag.startswith("base_model:quantized:")
+        if (repo := _normalize_hf_repo_id(tag.split(":", 2)[2])) is not None
+    }
     return ModelCandidate(
         repo_id=repo_id,
         downloads=_to_optional_int(getattr(row, "downloads", None)),
         likes=_to_optional_int(getattr(row, "likes", None)),
         pipeline_tag=pipeline_tag,
         quantizations=tuple(quantizations),
+        quantized_base_repo_id=next(iter(quantized_bases)) if len(quantized_bases) == 1 else None,
     )
 
 
