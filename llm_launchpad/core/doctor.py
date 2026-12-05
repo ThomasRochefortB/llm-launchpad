@@ -8,7 +8,6 @@ from pathlib import Path
 from .config import SETTINGS_DIR
 from .diagnostics import LOG_FILE, log_file_path
 from .hf_auth import get_huggingface_auth_status
-from .artificial_analysis import get_artificial_analysis_auth_status
 from .provider_readiness import (
     ProviderReadinessStage,
     check_modal_readiness,
@@ -48,14 +47,8 @@ def _state_dir_check(settings_dir: Path | None = None) -> DoctorCheck:
 def run_doctor_checks(
     *,
     settings_dir: Path | None = None,
-    check_artificial_analysis: bool = True,
 ) -> tuple[DoctorCheck, ...]:
-    """Probe local prerequisites and return results in display order.
-
-    The Artificial Analysis check is optional: it validates a configured key
-    against the live API and only ever warns, matching the optional role the
-    key plays in deploy recommendations.
-    """
+    """Probe local prerequisites and return results in display order."""
 
     checks: list[DoctorCheck] = []
 
@@ -143,28 +136,6 @@ def run_doctor_checks(
                 hint="run: hf auth login",
             )
         )
-
-    if check_artificial_analysis:
-        try:
-            aai_status = get_artificial_analysis_auth_status()
-        except Exception as exc:
-            aai_status_detail = str(exc)
-            aai_authenticated = False
-        else:
-            aai_status_detail = aai_status.error or ""
-            aai_authenticated = aai_status.authenticated
-        if aai_authenticated:
-            checks.append(DoctorCheck(name="Artificial Analysis key", ok=True, required=False, detail="validated"))
-        else:
-            checks.append(
-                DoctorCheck(
-                    name="Artificial Analysis key",
-                    ok=False,
-                    required=False,
-                    detail=aai_status_detail or "no API key configured",
-                    hint="optional: run: llm-launchpad aai-auth login",
-                )
-            )
 
     active_log = log_file_path() or LOG_FILE
     checks.append(DoctorCheck(name="Debug log", ok=True, detail=str(active_log)))

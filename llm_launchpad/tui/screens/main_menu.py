@@ -50,10 +50,6 @@ from ...core.quick_deploy import (
     activate_quick_deploy_catalog,
     record_quick_deploy_catalog_failure,
 )
-from ...core.artificial_analysis import (
-    ArtificialAnalysisAuthStatus,
-    get_artificial_analysis_auth_status,
-)
 from ...core.quick_deploy_refresh import (
     attach_quick_deploy_mtp_recommendations,
     build_live_quick_deploy_catalog,
@@ -73,7 +69,6 @@ from ..fleet_status import (
 )
 from ..fleet_status import health_bucket_from_state as _runtime_bucket_from_modal_state
 from ..markers import (
-    ARTIFICIAL_ANALYSIS_MARKER,
     HUGGINGFACE_MARKER,
     MODAL_MARKER,
     PRIME_MARKER,
@@ -186,13 +181,6 @@ class HuggingFaceAuthLoaded(Message):
 
 
 @dataclass(eq=False, repr=False)
-class ArtificialAnalysisAuthLoaded(Message):
-    """Main-menu Artificial Analysis auth check completed."""
-
-    status: ArtificialAnalysisAuthStatus
-
-
-@dataclass(eq=False, repr=False)
 class ModalAuthLoaded(Message):
     """Main-menu Modal auth check completed."""
 
@@ -279,37 +267,17 @@ def _render_vast_auth_status() -> str:
     )
 
 
-def _render_artificial_analysis_auth_status(
-    status: ArtificialAnalysisAuthStatus | None = None,
-) -> str:
-    if status is None:
-        return f"[dim]{ARTIFICIAL_ANALYSIS_MARKER} Checking Artificial Analysis auth...[/dim]"
-    if status.authenticated:
-        tier = f" ({escape(status.tier)} tier)" if status.tier else ""
-        return f"[$success]{ARTIFICIAL_ANALYSIS_MARKER} Artificial Analysis authenticated{tier}[/$success]"
-    if status.error:
-        color = "$error" if "invalid" in status.error.casefold() else "$warning"
-        detail = escape(clip(status.error, 72))
-        return f"[{color}]{ARTIFICIAL_ANALYSIS_MARKER} Artificial Analysis auth check failed: {detail}[/{color}]"
-    return (
-        f"[$warning]{ARTIFICIAL_ANALYSIS_MARKER} Artificial Analysis not authenticated "
-        "(run: llm-launchpad aai-auth login)[/$warning]"
-    )
-
-
 def _render_auth_status_block(
     username: str = "",
     modal_status: ModalAuthStatus | None = None,
     hf_status: HuggingFaceAuthStatus | None = None,
     prime_status: PrimeAuthStatus | None = None,
-    aai_status: ArtificialAnalysisAuthStatus | None = None,
     spinner: str = "",
     readiness: tuple[ProviderReadiness, ...] | None = None,
 ) -> str:
     """Render one line per credential; ``spinner`` animates checks in flight."""
     lines = [line for _, _, line in _compute_auth_entries(readiness, modal_status, prime_status)]
     lines.append(_render_hf_auth_status(hf_status))
-    lines.append(_render_artificial_analysis_auth_status(aai_status))
     if spinner:
         lines = [_with_spinner(line, spinner) for line in lines]
     return "\n".join(lines)
@@ -796,7 +764,6 @@ class MainMenuScreen(CopyEnabledScreen):
         self._modal_auth_status: ModalAuthStatus | None = None
         self._prime_auth_status: PrimeAuthStatus | None = None
         self._hf_auth_status: HuggingFaceAuthStatus | None = None
-        self._aai_auth_status: ArtificialAnalysisAuthStatus | None = None
         self._pending_auth_checks: set[str] = set()
         self._quick_deploy_catalog_refresh_inflight = False
         self._last_catalog: QuickDeployCatalogInfo | None = None
@@ -865,7 +832,6 @@ class MainMenuScreen(CopyEnabledScreen):
             self._refresh_modal_auth_status()
             self._refresh_prime_auth_status()
         self._refresh_hf_auth_status()
-        self._refresh_aai_auth_status()
         self._render_connection_widgets()
         self._refresh_panels()
         # Start the catalog build immediately: it is the longest pole and
@@ -1199,21 +1165,6 @@ class MainMenuScreen(CopyEnabledScreen):
     def on_hugging_face_auth_loaded(self, message: HuggingFaceAuthLoaded) -> None:
         self._pending_auth_checks.discard("hf")
         self._hf_auth_status = message.status
-        self._render_connection_widgets()
-
-    def _refresh_aai_auth_status(self) -> None:
-        if self._demo_app() is not None:
-            self._aai_auth_status = ArtificialAnalysisAuthStatus(authenticated=True, tier="demo")
-            self._render_connection_widgets()
-            return
-        self._refresh_auth_status(
-            "aai", get_artificial_analysis_auth_status, ArtificialAnalysisAuthLoaded,
-            on_error=lambda error: ArtificialAnalysisAuthStatus(authenticated=False, error=error),
-        )
-
-    def on_artificial_analysis_auth_loaded(self, message: ArtificialAnalysisAuthLoaded) -> None:
-        self._pending_auth_checks.discard("aai")
-        self._aai_auth_status = message.status
         self._render_connection_widgets()
 
     def _refresh_panels(self) -> None:
@@ -1657,7 +1608,7 @@ class HomeDetailsScreen(CopyEnabledScreen):
             _render_auth_status_block(
                 username=menu.username, modal_status=menu._modal_auth_status,
                 hf_status=menu._hf_auth_status, prime_status=menu._prime_auth_status,
-                aai_status=menu._aai_auth_status, readiness=menu._readiness,
+                readiness=menu._readiness,
             )
         )
 

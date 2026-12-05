@@ -651,7 +651,7 @@ def test_a_provider_that_never_answers_is_dropped_not_deferred() -> None:
 
 
 def test_an_expert_by_size_repo_id_is_not_read_as_one_expert() -> None:
-    from llm_launchpad.core.artificial_analysis import _parameter_count_from_name
+    from llm_launchpad.core.openrouter_catalog import _parameter_count_from_name
     from llm_launchpad.core.hf_models import _parse_parameter_count_from_repo_id
 
     # "Mixtral-8x7B" is not a 7B model. The benchmark feed's own parser has

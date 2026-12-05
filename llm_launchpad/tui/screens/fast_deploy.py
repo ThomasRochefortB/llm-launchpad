@@ -195,7 +195,7 @@ def _model_row_gutter(model: QuickDeployModel) -> str:
     return MTP_MARKER if _model_supports_mtp(model) else MODEL_ROW_GUTTER
 
 
-def _format_aa_index(value: float) -> str:
+def _format_intelligence_index(value: float) -> str:
     return f"{value:.1f}".rstrip("0").rstrip(".")
 
 
@@ -257,10 +257,6 @@ def _model_option(
     pricing_pending: bool = False, cost_label: str | None = None,
 ) -> str:
     cost = cost_label or _model_cost_label(model, snapshot, gpu_type, pricing_pending)
-    # Without an Artificial Analysis key nothing is ranked, and the word
-    # "unranked" then repeats down every row of the list saying nothing. An
-    # absent score reads as absent; the detail panel names it for the one
-    # model the reader has actually selected.
     gutter = _model_row_gutter(model)
     name_width = {WidthMode.MINIMAL: 20, WidthMode.COMPACT: 28, WidthMode.STANDARD: 34, WidthMode.WIDE: 50}[width_mode]
     if "first hour" in cost and width_mode != WidthMode.WIDE:
@@ -278,7 +274,7 @@ def _model_score_segment(model: QuickDeployModel) -> str:
     """`"score 42 · "`, or nothing at all when the model carries no score."""
     if model.quality_score is None:
         return ""
-    return f"score {_format_aa_index(model.quality_score)} · "
+    return f"score {_format_intelligence_index(model.quality_score)} · "
 
 
 def _unique_quant_labels(model: QuickDeployModel) -> tuple[str, ...]:
@@ -323,6 +319,8 @@ def _model_detail(model: QuickDeployModel) -> str:
     meta_parts: list[str] = []
     if model.quality_score is None:
         meta_parts.append("unranked")
+    else:
+        meta_parts.append(f"AA Intelligence Index {_format_intelligence_index(model.quality_score)} via OpenRouter")
     if sizes:
         meta_parts.append(" / ".join(sizes))
     meta_parts.append(_quant_options_label(model))
@@ -610,16 +608,17 @@ def _model_matches_query(model: QuickDeployModel, terms: Sequence[str]) -> bool:
     """Match every search term across the model's names and repositories."""
     names = {model.display_name, model.id}
     for profile in model.profiles:
-        names.update(name for name in (profile.repo_id, profile.model_name, profile.aa_model_name) if name)
+        names.update(name for name in (profile.repo_id, profile.model_name) if name)
     return _names_match(names, terms)
 
 
-def _names_match(names: Sequence[str] | set[str], terms: Sequence[str]) -> bool:
-    def normalize(value: str) -> str:
-        return "".join(c for c in value.casefold() if c.isalnum())
+def _search_key(value: str) -> str:
+    return "".join(c for c in value.casefold() if c.isalnum())
 
-    keys = [normalize(name) for name in names]
-    return all(normalize(term) and any(normalize(term) in key for key in keys) for term in terms)
+
+def _names_match(names: Sequence[str] | set[str], terms: Sequence[str]) -> bool:
+    keys = [_search_key(name) for name in names]
+    return all(_search_key(term) and any(_search_key(term) in key for key in keys) for term in terms)
 
 
 def _filter_infra_rows(rows: tuple[_InfraRow, ...], gpu_type: str) -> tuple[_InfraRow, ...]:
@@ -675,6 +674,7 @@ class FastDeployScreen(CopyEnabledScreen):
         # The GPU filter and the exclusions count both show their shortcuts.
         Binding("g", "focus_gpu_filter", "GPU filter", show=False),
         Binding("v", "toggle_model_view", "All models", show=True),
+        Binding("b", "toggle_aa_ranking", "AA / Trending", show=True),
         Binding("c", "cycle_context", "Context", show=True),
         Binding("a", "toggle_all_placements", "Compare all", show=True),
         Binding("x", "show_excluded_models", "Excluded models", show=False),
@@ -686,6 +686,7 @@ class FastDeployScreen(CopyEnabledScreen):
     _PHASE_ACTIONS = {
         "focus_model_search": {"models"},
         "toggle_model_view": {"models"},
+        "toggle_aa_ranking": {"models"},
         "show_excluded_models": {"models"},
         "cycle_context": {"infra"},
         "toggle_all_placements": {"infra"},
@@ -735,6 +736,7 @@ class FastDeployScreen(CopyEnabledScreen):
     def __init__(
         self, initial_model_id: str | None = None,
         preferred_placement: tuple[str, str, int] | None = None, preferred_context: int | None = None,
+        initial_model_name: str | None = None,
     ) -> None:
         """``initial_model_id`` opens straight on step two for that model.
 
@@ -744,6 +746,7 @@ class FastDeployScreen(CopyEnabledScreen):
         """
         super().__init__()
         self._initial_model_id = initial_model_id
+        self._initial_model_name = initial_model_name
         self._context_tokens = preferred_context
         self._contexts: list[int] = []
         self._blocked: dict[str, CatalogExclusion] = {}
@@ -776,7 +779,7 @@ class FastDeployScreen(CopyEnabledScreen):
         self._gpu_filter = "any"
         self._gpu_choices = [("Any GPU", "any")]
         self._model_search = ""
-        self._show_top_models = True
+        self._model_view = "ranked"
         self._updating_gpu_filter = False
         self._catalog_building = False
         self._catalog_refresh_requested = False
@@ -935,7 +938,7 @@ class FastDeployScreen(CopyEnabledScreen):
             replace_options(option_list, [Option(f"  {frame} Building the live model catalog…", disabled=True)])
             status = (
                 f"[bold $primary]{frame}[/][dim] Building the live model catalog "
-                "from Artificial Analysis and Hugging Face…[/dim]"
+                "from Hugging Face…[/dim]"
             )
         self._set_status(status)
         self._sync_refresh_spinner()
@@ -958,7 +961,7 @@ class FastDeployScreen(CopyEnabledScreen):
                 replace_options(option_list, [Option(f"  {frame} Building the live model catalog…", disabled=True)])
                 self._set_status(
                     f"[bold $primary]{frame}[/][dim] Building the live model catalog "
-                    "from Artificial Analysis and Hugging Face…[/dim]"
+                    "from Hugging Face…[/dim]"
                 )
             elif self._phase == "models":
                 self._update_models_status()
@@ -1457,18 +1460,31 @@ class FastDeployScreen(CopyEnabledScreen):
                     and any(model.id not in self._prices for model in models)
                 )
             initial = self._initial_model_id
+            if info.ready and not info.refreshing and initial not in self._model_by_id and self._initial_model_name:
+                # Older launch records used the benchmark provider's ID.
+                key = _search_key(self._initial_model_name.split(" (", 1)[0])
+                matches = [m.id for m in models if _search_key(m.display_name) == key]
+                initial = matches[0] if key and len(matches) == 1 else None
             if initial and initial in self._model_by_id:
                 self._initial_model_id = None
+                self._initial_model_name = None
                 self._open_model(initial)
                 return
-            if info.ready or info.error:
+            if (info.ready and not info.refreshing) or info.error:
                 self._initial_model_id = None
+                self._initial_model_name = None
                 self._preferred_placement = None
             self._render_model_list(preferred_id=preferred_id or self._highlighted_model_id())
             if self._snapshot is not None and any(model.id not in self._prices for model in models):
                 self._prepare_prices(self._snapshot)
 
         self.run_worker(apply, group="fast-deploy-catalog", exclusive=True)
+
+    @property
+    def _active_model_view(self) -> str:
+        if self._model_view == "ranked" and not any(model.quality_score is not None for model in self._models):
+            return "trending"
+        return self._model_view
 
     def _visible_models(self) -> tuple[QuickDeployModel, ...]:
         unchecked = {row.model_id for row in self._catalog_info.exclusions if row.unchecked}
@@ -1478,20 +1494,28 @@ class FastDeployScreen(CopyEnabledScreen):
             visible = tuple(model for model in visible if _model_matches_query(model, terms))
         if self._gpu_filter != "any":
             visible = tuple(model for model in visible if self._best(model) is not None)
-        if terms or not self._show_top_models:
+        view = self._active_model_view
+        if terms or view == "all":
             return visible
-        scored = any(m.quality_score is not None for m in self._models)
-        return tuple(sorted(
-            (m for m in visible if (not scored or m.quality_score is not None)
-             and (m.id not in self._prices or self._best(m) is not None)),
-            key=lambda m: (-(m.quality_score or 0), m.quality_rank or 10**9),
-        )[:DEFAULT_OVERALL_MODEL_LIMIT])
+        if view == "ranked":
+            return tuple(sorted(
+                (model for model in visible if model.quality_score is not None
+                 and (model.id not in self._prices or self._best(model) is not None)),
+                key=lambda model: (-(model.quality_score or 0), model.quality_rank or 10**9),
+            )[:DEFAULT_OVERALL_MODEL_LIMIT])
+        trending = tuple(model for model in visible if any(
+            profile.source_label == "Hugging Face trending" for profile in model.profiles
+        ))
+        return (trending or visible)[:DEFAULT_OVERALL_MODEL_LIMIT]
 
     def action_toggle_model_view(self) -> None:
-        """Switch between ready recommendations and the complete catalog."""
-        if self._phase != "models":
-            return
-        self._show_top_models = not self._show_top_models
+        """Switch between the default view and the complete catalog."""
+        self._model_view = "ranked" if self._model_view == "all" else "all"
+        self._render_model_list(preferred_id=self._highlighted_model_id())
+
+    def action_toggle_aa_ranking(self) -> None:
+        """Switch between the AA ranking and Hugging Face Trending."""
+        self._model_view = "trending" if self._active_model_view == "ranked" else "ranked"
         self._render_model_list(preferred_id=self._highlighted_model_id())
 
     def viewport_profile_changed(self, profile: ViewportProfile, previous: ViewportProfile | None) -> None:
@@ -1521,6 +1545,7 @@ class FastDeployScreen(CopyEnabledScreen):
             self._render_catalog_unavailable(option_list)
             return
         terms = self._model_search.split()
+        view = self._active_model_view
         options: list[Option] = []
         model_indices: dict[str, int] = {}
         for model in visible:
@@ -1533,7 +1558,7 @@ class FastDeployScreen(CopyEnabledScreen):
             model_indices[model.id] = len(options)
             options.append(Option(_model_option(model, self.viewport_profile.width_mode, cost_label=cost), id=model.id))
         self._blocked = {}
-        if self._gpu_filter == "any" and (terms or not self._show_top_models):
+        if self._gpu_filter == "any" and (terms or view == "all"):
             for row in self._catalog_info.exclusions:
                 if not _names_match((row.display_name, row.repo_id, row.model_id), terms):
                     continue
@@ -1555,11 +1580,12 @@ class FastDeployScreen(CopyEnabledScreen):
                 prompt = f"No {scope} match {escape(search_query)}{gpu}"
                 hint = "Try fewer words or edit the repository name."
             elif self._gpu_filter != "any":
-                prompt = f"No catalog models fit {escape(self._gpu_filter)}"
+                scope = "AA-ranked models" if view == "ranked" else "catalog models"
+                prompt = f"No {scope} fit {escape(self._gpu_filter)}"
                 hint = "Search all GPUs or press g to choose another GPU."
-            elif self._show_top_models:
-                prompt = "No ready models at full context"
-                hint = "Press v or / to browse the catalog and check other contexts."
+            elif view == "ranked":
+                prompt = "No deployable AA-ranked models"
+                hint = "Press b for Trending or v for all catalog models."
             else:
                 prompt = "No models in the quick-deploy catalog"
                 hint = ""
@@ -1582,12 +1608,11 @@ class FastDeployScreen(CopyEnabledScreen):
             # for layout before making the selected model visible again.
             self.call_after_refresh(option_list.scroll_to_highlight)
         self._set_subtitle(_subtitle(self._catalog_info))
-        if terms or not self._show_top_models:
-            view_label = "Search results" if terms else "All catalog models"
-        elif any(m.quality_score is not None for m in self._models):
-            view_label = "Top 10 by AA score"
-        else:
-            view_label = "Trending" if self._catalog_info.is_fallback else "Unranked"
+        view_label = "Search results" if terms else {
+            "all": "All catalog models",
+            "ranked": "Top 10 by AA score",
+            "trending": "Trending",
+        }[view]
         total = len(model_indices)
         count_label = f"{total} model{'s' if total != 1 else ''}"
         filter_note = f" · GPU {escape(self._gpu_filter)}" if self._gpu_filter != "any" else ""

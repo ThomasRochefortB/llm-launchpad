@@ -74,7 +74,7 @@ class ScrollContainerFocusTests(unittest.IsolatedAsyncioTestCase):
                 with ExitStack() as stack:
                     for method in (
                         "_refresh_modal_auth_status", "_refresh_prime_auth_status",
-                        "_refresh_hf_auth_status", "_refresh_aai_auth_status",
+                        "_refresh_hf_auth_status",
                         "_refresh_panels", "_refresh_quick_deploy_catalog",
                         "_refresh_storage_estimate", "_refresh_billing_panels",
                     ):
@@ -299,7 +299,7 @@ class ScreenStackTests(unittest.IsolatedAsyncioTestCase):
             # on mount; the stack is what is under test, not discovery.
             for method in (
                 "_refresh_modal_auth_status", "_refresh_prime_auth_status",
-                "_refresh_hf_auth_status", "_refresh_aai_auth_status",
+                "_refresh_hf_auth_status",
                 "_refresh_panels", "_refresh_quick_deploy_catalog",
                 "_refresh_storage_estimate", "_refresh_billing_panels",
             ):

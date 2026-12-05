@@ -6,7 +6,6 @@ from unittest.mock import Mock, patch
 
 
 from llm_launchpad.core.modal_auth import ModalAuthStatus
-from llm_launchpad.core.artificial_analysis import ArtificialAnalysisAuthStatus
 from llm_launchpad.protocol.enums import BackendType, ComputeProvider
 from llm_launchpad.protocol.models import EndpointInfo
 from llm_launchpad.core.provider_billing import (
@@ -20,7 +19,6 @@ from llm_launchpad.tui.screens.main_menu import (
     ProviderBillingLoaded,
     _format_action_prompt,
     _render_auth_status_block,
-    _render_artificial_analysis_auth_status,
     _render_compact_header,
     _render_deployment_status,
     _render_hf_auth_status,
@@ -232,30 +230,6 @@ class MainMenuStatusRenderTests(unittest.TestCase):
         self.assertIn("Modal not authenticated", rendered)
         self.assertIn("modal setup", rendered)
 
-    def test_render_aai_auth_status_shows_authenticated_tier(self) -> None:
-        rendered = _render_artificial_analysis_auth_status(
-            ArtificialAnalysisAuthStatus(authenticated=True, tier="free")
-        )
-        self.assertIn("Artificial Analysis authenticated", rendered)
-        self.assertIn("free tier", rendered)
-
-    def test_render_aai_auth_status_shows_login_hint_when_missing(self) -> None:
-        rendered = _render_artificial_analysis_auth_status(
-            ArtificialAnalysisAuthStatus(authenticated=False)
-        )
-        self.assertIn("Artificial Analysis not authenticated", rendered)
-        self.assertIn("llm-launchpad aai-auth login", rendered)
-
-    def test_render_aai_auth_status_shows_invalid_key_error(self) -> None:
-        rendered = _render_artificial_analysis_auth_status(
-            ArtificialAnalysisAuthStatus(
-                authenticated=False,
-                error="Invalid Artificial Analysis API key",
-            )
-        )
-        self.assertIn("auth check failed", rendered)
-        self.assertIn("Invalid Artificial Analysis API key", rendered)
-
     def test_render_auth_status_block_hides_modal_profile_details(self) -> None:
         rendered = _render_auth_status_block(
             username="default",
@@ -270,12 +244,10 @@ class MainMenuStatusRenderTests(unittest.TestCase):
             username="default",
             modal_status=ModalAuthStatus(authenticated=False, profile="default"),
             hf_status=HuggingFaceAuthStatus(authenticated=True, username="alice"),
-            aai_status=ArtificialAnalysisAuthStatus(authenticated=True, tier="pro"),
         )
         self.assertIn("Modal not authenticated", rendered)
         self.assertNotIn("Modal profile: default", rendered)
         self.assertIn("Hugging Face authenticated", rendered)
-        self.assertIn("Artificial Analysis authenticated", rendered)
         self.assertNotIn("alice", rendered)
 
 

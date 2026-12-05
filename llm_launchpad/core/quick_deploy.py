@@ -79,12 +79,9 @@ class QuickDeployProfile:
     resource_tier: str | None = None
     resource_tier_label: str | None = None
     source_label: str = "Curated"
-    aa_model_id: str | None = None
-    aa_model_name: str | None = None
-    aa_model_slug: str | None = None
-    aa_coding_score: float | None = None
-    aa_intelligence_score: float | None = None
-    aa_rank: int | None = None
+    benchmark_model_id: str | None = None
+    benchmark_score: float | None = None
+    benchmark_rank: int | None = None
     model_size_label: str | None = None
     backend: BackendType = BackendType.LLAMACPP
     model_name: str | None = None
@@ -230,19 +227,7 @@ def quick_deploy_model_label_parts(profile: QuickDeployProfile) -> tuple[str, st
 def quick_deploy_model_key(profile: QuickDeployProfile) -> str:
     """Return a stable model identity independent of provider fulfillment."""
 
-    return (
-        (profile.aa_model_id or "").strip()
-        or (profile.aa_model_slug or "").strip().casefold()
-        or profile.display_name.strip().casefold()
-    )
-
-
-def quick_deploy_quality_score(profile: QuickDeployProfile) -> float | None:
-    """Return AAI Intelligence Index, with coding score for legacy catalogs."""
-
-    if profile.aa_intelligence_score is not None:
-        return profile.aa_intelligence_score
-    return profile.aa_coding_score
+    return profile.display_name.strip().casefold()
 
 
 def quick_deploy_recipe(profile: QuickDeployProfile) -> InferenceRecipe:
@@ -285,8 +270,8 @@ def quick_deploy_recipe(profile: QuickDeployProfile) -> InferenceRecipe:
         server_args=profile.server_args,
         speculative_decoding=profile.speculative_decoding,
         source_label=profile.source_label,
-        quality_score=quick_deploy_quality_score(profile),
-        quality_rank=profile.aa_rank,
+        quality_score=profile.benchmark_score,
+        quality_rank=profile.benchmark_rank,
         serving_requirements=profile.serving_requirements,
         runtime_tuning=profile.runtime_tuning,
         gguf_artifact=profile.gguf_artifact,
@@ -332,9 +317,9 @@ def list_quick_deploy_models(
         scores = [
             score
             for row in model_profiles
-            if (score := quick_deploy_quality_score(row)) is not None
+            if (score := row.benchmark_score) is not None
         ]
-        ranks = [row.aa_rank for row in model_profiles if row.aa_rank is not None]
+        ranks = [row.benchmark_rank for row in model_profiles if row.benchmark_rank is not None]
         models.append(
             QuickDeployModel(
                 id=key,
@@ -346,14 +331,6 @@ def list_quick_deploy_models(
                 quality_rank=min(ranks) if ranks else None,
             )
         )
-    models.sort(
-        key=lambda model: (
-            model.quality_rank is None,
-            model.quality_rank if model.quality_rank is not None else 10**9,
-            -(model.quality_score or 0.0),
-            model.display_name.casefold() if model.quality_score is not None else "",
-        )
-    )
     return tuple(models)
 
 
