@@ -92,7 +92,9 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "C4", "RET", "SIM"]
+# UP006/UP007 enforce the PEP 585/604 annotation style (list[str], str | None)
+# that prose docs used to describe; the linter is the single source of truth.
+select = ["E", "F", "B", "C4", "RET", "SIM", "UP006", "UP007"]
 ignore = [
   "E501",     # line length is not enforced; the formatter is not run here
   "B008",     # `typer.Option(...)` in a default is the Typer idiom
