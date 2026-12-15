@@ -19,3 +19,10 @@ updates:
       day: "monday"
       time: "09:00"
     open-pull-requests-limit: 5
+    groups:
+      # All github/codeql-action steps must be bumped together: mixed
+      # versions make CodeQL fail with a configuration mismatch.
+      codeql-action:
+        patterns:
+          - "github/codeql-action/init"
+          - "github/codeql-action/analyze"
