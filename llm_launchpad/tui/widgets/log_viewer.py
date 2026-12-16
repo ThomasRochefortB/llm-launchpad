@@ -218,7 +218,7 @@ class SelectableLog(Log):
 
     # Textual's version is a @work thread worker; this deliberately replaces it
     # with a plain no-op, which the checker reads as a signature change.
-    def _update_size(self, updates: int, lines: list[str]) -> None:  # ty: ignore[invalid-method-override]
+    def _update_size(self, updates: int, lines: list[str]) -> None:  # ty: ignore[incompatible-method-override]
         """Skip the base log's asynchronous longest-line width calculation."""
         _ = (updates, lines)
 
