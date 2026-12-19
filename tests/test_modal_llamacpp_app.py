@@ -79,6 +79,97 @@ class ModalLlamaCppAppTests(unittest.TestCase):
         index = command.index("--n-gpu-layers")
         self.assertEqual(command[index + 1], "42")
 
+    def _serve_with_key(self, config_overrides: dict[str, object], *, environ: dict[str, str] | None = None) -> tuple[list[str], dict[str, str], str]:
+        """Run serve() with an api_key, capturing the Popen call and stdout."""
+        import contextlib
+
+        from llm_launchpad.backends import modal_llamacpp_app
+
+        config = self._serve_config(**config_overrides)
+        with (
+            patch.object(modal_llamacpp_app, "_load_config", return_value=config),
+            patch.object(
+                modal_llamacpp_app,
+                "_resolve_or_download_model_entrypoint",
+                return_value="/models/test.gguf",
+            ),
+            patch.object(modal_llamacpp_app, "_resolve_llama_server_binary", return_value="llama-server"),
+            patch.object(modal_llamacpp_app, "_llama_server_runtime_env", return_value=({}, None)),
+            patch.object(modal_llamacpp_app, "_warm_volume_paths"),
+            patch.object(modal_llamacpp_app.subprocess, "Popen") as popen,
+            patch.dict(os.environ, environ or {}, clear=True),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            modal_llamacpp_app.serve.local()
+        return list(popen.call_args.args[0]), popen.call_args.kwargs["env"], output.getvalue()
+
+    def test_serve_enforces_persisted_api_key_by_env_and_flag(self) -> None:
+        command, env, printed = self._serve_with_key({"api_key": "persisted-secret"})
+
+        self.assertEqual(command[command.index("--api-key") + 1], "persisted-secret")
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], "persisted-secret")
+        self.assertNotIn("persisted-secret", printed)
+        self.assertIn("[redacted]", printed)
+
+    def test_serve_falls_back_to_deploy_time_env_for_api_key(self) -> None:
+        command, env, _printed = self._serve_with_key(
+            {}, environ={"LLAMA_ARG_API_KEY": "env-secret"},
+        )
+
+        self.assertEqual(command[command.index("--api-key") + 1], "env-secret")
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], "env-secret")
+
+    def test_serve_leaves_caller_supplied_api_key_alone(self) -> None:
+        command, env, _printed = self._serve_with_key(
+            {"api_key": "minted-secret", "server_args": ["--ctx-size", "131072", "--api-key=caller-secret"]},
+        )
+
+        self.assertEqual(command.count("--api-key=caller-secret"), 1)
+        self.assertNotIn("minted-secret", command)
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], "minted-secret")
+
+    def test_serve_without_any_key_stays_unauthenticated(self) -> None:
+        command, env, _printed = self._serve_with_key({})
+
+        self.assertNotIn("--api-key", command)
+        self.assertNotIn("LLAMA_ARG_API_KEY", env)
+
+    def test_serve_arms_calibration_recorder_before_fit_output(self) -> None:
+        """The fit marker must print on the non-artifact path too, or a
+        refused fit leaves no calibration behind for the next placement."""
+        import contextlib
+
+        from llm_launchpad.backends import modal_llamacpp_app
+        from llm_launchpad.protocol.models import LLAMACPP_FIT_START_MARKER
+
+        with (
+            patch.object(
+                modal_llamacpp_app, "_load_config", return_value=self._serve_config(serving_fingerprint="fp-1"),
+            ),
+            patch.object(
+                modal_llamacpp_app,
+                "_resolve_or_download_model_entrypoint",
+                return_value="/models/test.gguf",
+            ),
+            patch.object(modal_llamacpp_app, "_resolve_llama_server_binary", return_value="llama-server"),
+            patch.object(modal_llamacpp_app, "_resolve_fit_binary", return_value=None),
+            patch.object(modal_llamacpp_app, "_llama_server_runtime_env", return_value=({}, None)),
+            patch.object(modal_llamacpp_app, "_warm_volume_paths"),
+            patch.object(modal_llamacpp_app.subprocess, "Popen"),
+            contextlib.redirect_stdout(io.StringIO()) as output,
+        ):
+            modal_llamacpp_app.serve.local()
+        self.assertIn(f"{LLAMACPP_FIT_START_MARKER} fp-1", output.getvalue())
+
+    def test_config_for_log_drops_api_key(self) -> None:
+        from llm_launchpad.backends import modal_llamacpp_app
+
+        self.assertEqual(
+            modal_llamacpp_app._config_for_log({"api_key": "secret", "repo_id": "x"}),
+            {"repo_id": "x"},
+        )
+        self.assertEqual(modal_llamacpp_app._config_for_log({"api_key": None}), {})
+
     def test_dspark_reserves_draft_weights_in_device_fit_margins(self) -> None:
         from llm_launchpad.backends import modal_llamacpp_app
 

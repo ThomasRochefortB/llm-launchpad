@@ -243,6 +243,14 @@ class ModalBackend:
                 env["LLAMA_CPP_IMAGE_NO_CACHE"] = "true" if config.llamacpp_image_no_cache else "false"
             if config.port is not None and config.port != 8080:
                 env["LLAMACPP_SERVE_PORT"] = str(config.port)
+            endpoint_key = (config.endpoint_api_key or "").strip()
+            if endpoint_key:
+                # llama.cpp reads LLAMA_ARG_API_KEY natively, the same
+                # convention Prime's env-file uses. The local entrypoint also
+                # persists it into the volume config, so the deployed web
+                # server enforces it even though `modal deploy` runs without
+                # this env. Keeping it in env, not argv, keeps it out of `ps`.
+                env["LLAMA_ARG_API_KEY"] = endpoint_key
             return env
         if config.backend != BackendType.VLLM:
             return env

@@ -76,7 +76,7 @@ class ProviderReadiness:
 _READINESS_TTL_SECONDS = 60.0
 _readiness_cache: dict[tuple[ComputeProvider, bool], ProviderReadiness] = {}
 _MODAL_LOGIN_HINT = "run: modal setup"
-_PRIME_LOGIN_HINT = "run: prime login (or set PRIME_API_KEY)"
+_PRIME_LOGIN_HINT = "run: llm-launchpad prime-auth login (or set PRIME_API_KEY)"
 _VAST_LOGIN_HINT = "run: llm-launchpad vast-auth login (or set VAST_API_KEY)"
 _NETWORK_HINT = "check your connection, then retry"
 

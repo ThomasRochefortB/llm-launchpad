@@ -105,7 +105,7 @@ _CACHE: dict[tuple[str, str, int], tuple[float, list[ModelCandidate]]] = {}
 _GGUF_QUANT_METADATA_CACHE: dict[tuple[str, str, str, bool, bool, bool], tuple[float, GgufQuantMetadata]] = {}
 _VLLM_MEMORY_CACHE: dict[tuple[int, str, str, int], tuple[float, VllmMemoryBreakdown]] = {}
 _HF_JSON_FILE_CACHE: dict[tuple[str, str, str], tuple[float, dict[str, Any] | None]] = {}
-_SORT_BY_MODE: dict[ModelRankMode, str] = {
+_SORT_BY_MODE: dict[ModelRankMode, Literal["downloads", "trending_score"]] = {
     "downloads": "downloads",
     "trending": "trending_score",
 }
@@ -902,63 +902,66 @@ def active_gguf_header_cache(cache: GgufHeaderCache) -> Generator[None, None, No
         _ACTIVE_GGUF_HEADER_CACHE.reset(token)
 
 
-def _pinned_gguf_header(repo_id: str, revision: str, filename: str) -> GgufServingMetadata:
-    key = (repo_id, revision, filename)
-    disk_cache = _ACTIVE_GGUF_HEADER_CACHE.get()
-    with _PINNED_HEADER_LOCK:
-        cached = _PINNED_HEADER_CACHE.get(key)
-        if cached is not None:
-            return cached
-        if disk_cache is not None:
-            disk_hit = disk_cache.get(repo_id, revision, filename)
-            if disk_hit is not None:
-                _PINNED_HEADER_CACHE[key] = disk_hit
-                return disk_hit
-        flight = _PINNED_HEADER_FLIGHTS.get(key)
-        if flight is None:
-            flight = (Event(), [])
-            _PINNED_HEADER_FLIGHTS[key] = flight
-            is_leader = True
-        else:
-            is_leader = False
+class _PinnedGgufHeaderCache:
+    """Callable header cache with the ``cache_clear`` tests and callers expect."""
 
-    if not is_leader:
-        flight[0].wait()
-        outcome = flight[1]
-        if outcome and isinstance(outcome[0], GgufServingMetadata):
-            return outcome[0]
-        if outcome and isinstance(outcome[0], BaseException):
-            raise outcome[0]
-        raise HubLookupIncomplete(f"Could not read the serving layout of {filename}.")
+    def __call__(self, repo_id: str, revision: str, filename: str) -> GgufServingMetadata:
+        key = (repo_id, revision, filename)
+        disk_cache = _ACTIVE_GGUF_HEADER_CACHE.get()
+        with _PINNED_HEADER_LOCK:
+            cached = _PINNED_HEADER_CACHE.get(key)
+            if cached is not None:
+                return cached
+            if disk_cache is not None:
+                disk_hit = disk_cache.get(repo_id, revision, filename)
+                if disk_hit is not None:
+                    _PINNED_HEADER_CACHE[key] = disk_hit
+                    return disk_hit
+            flight = _PINNED_HEADER_FLIGHTS.get(key)
+            if flight is None:
+                flight = (Event(), [])
+                _PINNED_HEADER_FLIGHTS[key] = flight
+                is_leader = True
+            else:
+                is_leader = False
 
-    try:
-        layout = fetch_gguf_serving_metadata(repo_id, None, revision=revision, filename=filename, strict=True)
-        if layout is None or not layout.architecture:
+        if not is_leader:
+            flight[0].wait()
+            outcome = flight[1]
+            if outcome and isinstance(outcome[0], GgufServingMetadata):
+                return outcome[0]
+            if outcome and isinstance(outcome[0], BaseException):
+                raise outcome[0]
             raise HubLookupIncomplete(f"Could not read the serving layout of {filename}.")
-    except BaseException as exc:
-        flight[1].append(exc)
-        raise
-    else:
-        flight[1].append(layout)
-        if disk_cache is not None:
-            disk_cache.record(repo_id, revision, filename, layout)
+
+        try:
+            layout = fetch_gguf_serving_metadata(repo_id, None, revision=revision, filename=filename, strict=True)
+            if layout is None or not layout.architecture:
+                raise HubLookupIncomplete(f"Could not read the serving layout of {filename}.")
+        except BaseException as exc:
+            flight[1].append(exc)
+            raise
+        else:
+            flight[1].append(layout)
+            if disk_cache is not None:
+                disk_cache.record(repo_id, revision, filename, layout)
+            with _PINNED_HEADER_LOCK:
+                if len(_PINNED_HEADER_CACHE) >= _PINNED_HEADER_MEMORY_MAX_ENTRIES:
+                    _PINNED_HEADER_CACHE.pop(next(iter(_PINNED_HEADER_CACHE)))
+                _PINNED_HEADER_CACHE[key] = layout
+            return layout
+        finally:
+            with _PINNED_HEADER_LOCK:
+                _PINNED_HEADER_FLIGHTS.pop(key, None)
+            flight[0].set()
+
+
+    def cache_clear(self) -> None:
         with _PINNED_HEADER_LOCK:
-            if len(_PINNED_HEADER_CACHE) >= _PINNED_HEADER_MEMORY_MAX_ENTRIES:
-                _PINNED_HEADER_CACHE.pop(next(iter(_PINNED_HEADER_CACHE)))
-            _PINNED_HEADER_CACHE[key] = layout
-        return layout
-    finally:
-        with _PINNED_HEADER_LOCK:
-            _PINNED_HEADER_FLIGHTS.pop(key, None)
-        flight[0].set()
+            _PINNED_HEADER_CACHE.clear()
 
 
-def _clear_pinned_gguf_header_cache() -> None:
-    with _PINNED_HEADER_LOCK:
-        _PINNED_HEADER_CACHE.clear()
-
-
-_pinned_gguf_header.cache_clear = _clear_pinned_gguf_header_cache  # type: ignore[attr-defined]
+_pinned_gguf_header = _PinnedGgufHeaderCache()
 
 
 def _fetch_candidates(mode: ModelRankMode, limit: int, target: ModelDiscoveryTarget) -> list[ModelCandidate]:

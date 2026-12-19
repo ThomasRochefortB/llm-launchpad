@@ -522,6 +522,66 @@ class QuickDeployRefreshTests(unittest.TestCase):
         self.assertEqual(repo_id, "unsloth/Fresh Model 8B-GGUF")
         self.assertNotIn("filter", api.last_search_kwargs)
 
+    def test_ggml_org_fallback_only_when_unsloth_misses_in_index(self) -> None:
+        from llm_launchpad.core.quick_deploy_refresh import (
+            _active_gguf_author_indexes,
+            _build_gguf_author_index,
+        )
+
+        class _NoNetworkApi:
+            def model_info(self, **_kwargs: object) -> object:
+                raise AssertionError("index match must not call model_info")
+
+            def list_models(self, **_kwargs: object) -> list[object]:
+                raise AssertionError("index match must not search")
+
+        candidate = _ranked_candidate("NemoChonk Flash 422B", 422, 37.0, rank=3)
+        unsloth_index = _build_gguf_author_index(
+            ["unsloth/Other-Model-GGUF"], "unsloth"
+        )
+        ggml_index = _build_gguf_author_index(
+            ["ggml-org/NemoChonk-Flash-422B-GGUF"], "ggml-org"
+        )
+
+        with _active_gguf_author_indexes(
+            {"unsloth": unsloth_index, "ggml-org": ggml_index}
+        ):
+            self.assertEqual(
+                _find_unsloth_gguf_match(candidate, _NoNetworkApi()),
+                "ggml-org/NemoChonk-Flash-422B-GGUF",
+            )
+
+        # Unsloth still wins when it has the model.
+        with _active_gguf_author_indexes(
+            {
+                "unsloth": _build_gguf_author_index(
+                    ["unsloth/NemoChonk-Flash-422B-GGUF"], "unsloth"
+                ),
+                "ggml-org": ggml_index,
+            }
+        ):
+            self.assertEqual(
+                _find_unsloth_gguf_match(candidate, _NoNetworkApi()),
+                "unsloth/NemoChonk-Flash-422B-GGUF",
+            )
+
+    def test_ggml_org_canonical_probe_fallback_without_index(self) -> None:
+        class _FakeHfApi:
+            def model_info(self, repo_id: str, **_kwargs: object) -> object:
+                if repo_id.casefold().startswith("ggml-org/"):
+                    return SimpleNamespace(id=repo_id)
+                raise RuntimeError(f"404 {repo_id}")
+
+            def list_models(self, **_kwargs: object) -> list[object]:
+                raise AssertionError("canonical probe hit must not need a search")
+
+        candidate = _ranked_candidate("NemoChonk Flash 422B", 422, 37.0, rank=3)
+
+        self.assertEqual(
+            _find_unsloth_gguf_match(candidate, _FakeHfApi()),
+            "ggml-org/NemoChonk-Flash-422B-GGUF",
+        )
+
     def test_catalog_uses_trending_models_without_openrouter_data(self) -> None:
         models = [ModelCandidate(repo_id="unsloth/Test-Model-GGUF")]
         metadata = GgufQuantMetadata(

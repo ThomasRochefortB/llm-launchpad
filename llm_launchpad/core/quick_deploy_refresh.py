@@ -5,10 +5,9 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, as_completed, wait
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import asdict, dataclass, replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, UTC
 from difflib import SequenceMatcher
-import json
 from pathlib import Path
 import re
 from statistics import median
@@ -57,7 +56,6 @@ from .hf_budget import (
     UnlimitedBudget,
 )
 from .hf_repo_matches import RepoMatchStore
-from .json_store import write_json_atomic
 from .naming import slugify_instance_name
 from .quant_quality import quant_bits
 from .quick_deploy import QuickDeployCatalogInfo, QuickDeployProfile
@@ -78,14 +76,28 @@ from .runtime_support import (
     evaluate_llamacpp_architecture,
     evaluate_llamacpp_mtp,
 )
-from ..protocol.enums import BackendType, ServingObjective, SpeculativeDecodingMethod
+from ..protocol.enums import ServingObjective, SpeculativeDecodingMethod
 from ..protocol.models import (
     CatalogExclusion,
     GgufArtifact,
     MemoryEstimate,
-    RuntimeTuning,
-    ServingRequirements,
     SpeculativeDecodingConfig,
+)
+
+# Cache serialization lives in quick_deploy_cache; re-exported here because
+# tests and callers historically import these helpers from this module.
+from .quick_deploy_cache import (
+    QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION as QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION,
+    _quick_deploy_catalog_cache_path as _quick_deploy_catalog_cache_path,
+    _quick_deploy_catalog_info_from_dict as _quick_deploy_catalog_info_from_dict,
+    _quick_deploy_catalog_info_to_dict as _quick_deploy_catalog_info_to_dict,
+    _quick_deploy_profile_from_dict as _quick_deploy_profile_from_dict,
+    _quick_deploy_profile_to_dict as _quick_deploy_profile_to_dict,
+    _memory_estimate_from_dict as _memory_estimate_from_dict,
+    _read_quick_deploy_catalog_cache as _read_quick_deploy_catalog_cache,
+    _runtime_tuning_from_dict as _runtime_tuning_from_dict,
+    _serving_requirements_from_dict as _serving_requirements_from_dict,
+    _write_quick_deploy_catalog_cache as _write_quick_deploy_catalog_cache,
 )
 
 DEFAULT_MODEL_LIMIT = 3
@@ -141,21 +153,35 @@ _T = TypeVar("_T")
 _UNSLOTH_INDEX_TTL_SECONDS = 600.0
 _QUANT_HEADER_WORKERS = 6
 
+# Ranked discovery is default-deny: only these Hugging Face authors are ever
+# considered for an AA-ranked model, in preference order. Unsloth is preferred
+# for its UD quant range and MTP variants; ``ggml-org`` (the llama.cpp
+# maintainers' own conversions) is the fallback when Unsloth has no GGUF.
+# Every other author requires an explicit custom deploy, never catalog
+# inclusion by reputation alone. Downstream validation (exact-name match,
+# complete shard sets, pinned-runtime architecture check, header probe) is
+# what makes a repo deployable; the allowlist decides what is worth checking.
+GGUF_DISCOVERY_AUTHORS: tuple[str, ...] = ("unsloth", "ggml-org")
+
 
 @dataclass(frozen=True)
-class _UnslothGgufIndex:
-    """In-memory index of published ``unsloth/*-GGUF`` repositories."""
+class _GgufAuthorIndex:
+    """In-memory index of one allowlisted author's ``*-GGUF`` repositories."""
 
+    author: str
     repos: tuple[str, ...]
     repos_lower: frozenset[str]
     entries: tuple[tuple[str, str], ...]
     by_model_key: dict[str, tuple[str, ...]]
 
 
-_UNSLOTH_INDEX_LOCK = Lock()
-_UNSLOTH_INDEX_CACHE: tuple[float, _UnslothGgufIndex] | None = None
-_ACTIVE_UNSLOTH_GGUF_INDEX: ContextVar[_UnslothGgufIndex | None] = ContextVar(
-    "_ACTIVE_UNSLOTH_GGUF_INDEX", default=None
+# Backwards-compatible name for the single-author index.
+_UnslothGgufIndex = _GgufAuthorIndex
+
+_GGUF_AUTHOR_INDEX_LOCK = Lock()
+_GGUF_AUTHOR_INDEX_CACHE: dict[str, tuple[float, _GgufAuthorIndex]] = {}
+_ACTIVE_GGUF_AUTHOR_INDEXES: ContextVar[dict[str, _GgufAuthorIndex] | None] = ContextVar(
+    "_ACTIVE_GGUF_AUTHOR_INDEXES", default=None
 )
 _ACTIVE_SHARED_HF_API: ContextVar[Any | None] = ContextVar("_ACTIVE_SHARED_HF_API", default=None)
 _ORIGINAL_FETCH_GGUF_QUANT_METADATA = fetch_gguf_quant_metadata
@@ -178,12 +204,19 @@ def _submit_with_context(
 
 
 @contextmanager
-def _active_unsloth_gguf_index(index: _UnslothGgufIndex | None) -> Generator[None, None, None]:
-    token = _ACTIVE_UNSLOTH_GGUF_INDEX.set(index)
+def _active_gguf_author_indexes(indexes: dict[str, _GgufAuthorIndex] | None) -> Generator[None, None, None]:
+    token = _ACTIVE_GGUF_AUTHOR_INDEXES.set(indexes)
     try:
         yield
     finally:
-        _ACTIVE_UNSLOTH_GGUF_INDEX.reset(token)
+        _ACTIVE_GGUF_AUTHOR_INDEXES.reset(token)
+
+
+@contextmanager
+def _active_unsloth_gguf_index(index: _GgufAuthorIndex | None) -> Generator[None, None, None]:
+    """Activate only the Unsloth index (kept for tests and single-author use)."""
+    with _active_gguf_author_indexes({"unsloth": index} if index is not None else None):
+        yield
 
 
 @contextmanager
@@ -195,18 +228,19 @@ def _active_shared_hf_api(api: Any | None) -> Generator[None, None, None]:
         _ACTIVE_SHARED_HF_API.reset(token)
 
 
-def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
+def _build_gguf_author_index(repos: Sequence[str], author: str) -> _GgufAuthorIndex:
     unique: list[str] = []
     seen: set[str] = set()
     by_key_lists: dict[str, list[str]] = {}
     entries: list[tuple[str, str]] = []
+    prefix = author.casefold() + "/"
     for raw in repos:
         repo_id = clean_string(raw)
         lowered = repo_id.casefold()
         if (
             not repo_id
             or lowered in seen
-            or not lowered.startswith("unsloth/")
+            or not lowered.startswith(prefix)
             or not lowered.endswith("-gguf")
         ):
             continue
@@ -216,7 +250,8 @@ def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
         entries.append((repo_id, repo_key))
         if repo_key:
             by_key_lists.setdefault(repo_key, []).append(repo_id)
-    return _UnslothGgufIndex(
+    return _GgufAuthorIndex(
+        author=author,
         repos=tuple(unique),
         repos_lower=frozenset(seen),
         entries=tuple(entries),
@@ -224,16 +259,17 @@ def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
     )
 
 
-def _load_unsloth_gguf_index(hf_api: Any | None) -> _UnslothGgufIndex | None:
-    """Fetch all ``unsloth/*-GGUF`` repo IDs once and reuse them across matches."""
-    global _UNSLOTH_INDEX_CACHE
+def _build_unsloth_gguf_index(repos: Sequence[str]) -> _GgufAuthorIndex:
+    return _build_gguf_author_index(repos, "unsloth")
+
+
+def _load_gguf_author_index(author: str, hf_api: Any | None) -> _GgufAuthorIndex | None:
+    """Fetch all ``<author>/*-GGUF`` repo IDs once and reuse them across matches."""
     now = time.monotonic()
-    with _UNSLOTH_INDEX_LOCK:
-        if (
-            _UNSLOTH_INDEX_CACHE is not None
-            and now - _UNSLOTH_INDEX_CACHE[0] <= _UNSLOTH_INDEX_TTL_SECONDS
-        ):
-            return _UNSLOTH_INDEX_CACHE[1]
+    with _GGUF_AUTHOR_INDEX_LOCK:
+        cached = _GGUF_AUTHOR_INDEX_CACHE.get(author)
+        if cached is not None and now - cached[0] <= _UNSLOTH_INDEX_TTL_SECONDS:
+            return cached[1]
     api = hf_api
     if api is None:
         try:
@@ -243,19 +279,23 @@ def _load_unsloth_gguf_index(hf_api: Any | None) -> _UnslothGgufIndex | None:
         except Exception:
             return None
     try:
-        # Omit the ``gguf`` tag filter so brand-new untagged Unsloth GGUF repos
-        # are still indexed, and omit ``expand`` so responses stay minimal.
-        rows = api.list_models(author="unsloth")
+        # Omit the ``gguf`` tag filter so brand-new untagged GGUF repos are
+        # still indexed, and omit ``expand`` so responses stay minimal.
+        rows = api.list_models(author=author)
         repo_ids = [_repo_id_from_hf_row(row) for row in rows]
     except Exception as exc:
-        log_debug(f"Could not prefetch Unsloth repository index: {exc}")
+        log_debug(f"Could not prefetch {author} repository index: {exc}")
         return None
-    index = _build_unsloth_gguf_index(repo_ids)
+    index = _build_gguf_author_index(repo_ids, author)
     if not index.repos:
         return None
-    with _UNSLOTH_INDEX_LOCK:
-        _UNSLOTH_INDEX_CACHE = (time.monotonic(), index)
+    with _GGUF_AUTHOR_INDEX_LOCK:
+        _GGUF_AUTHOR_INDEX_CACHE[author] = (time.monotonic(), index)
     return index
+
+
+def _load_unsloth_gguf_index(hf_api: Any | None) -> _GgufAuthorIndex | None:
+    return _load_gguf_author_index("unsloth", hf_api)
 
 
 def _seed_header_cache_from_profiles(
@@ -304,17 +344,7 @@ def _fetch_serving_metadata(repo_id: str) -> GgufQuantMetadata:
     raise RuntimeError(f"Unreachable metadata retry loop for {repo_id}")
 
 
-def _quick_deploy_catalog_cache_path() -> Path:
-    """Resolve the catalog snapshot path from the current settings dir."""
-
-    from .config import SETTINGS_DIR as current_settings_dir
-
-    return current_settings_dir / "quick_deploy_catalog.json"
-
-
 QUICK_DEPLOY_CATALOG_CACHE_TTL = timedelta(hours=6)
-# Rebuild snapshots created with the direct AA ranking feed.
-QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 16
 _MODEL_SIZE_LABELS: dict[ModelSizeBucket, str] = {
     "compact": "Compact ≤40B",
     "medium": "Medium 40–150B",
@@ -461,14 +491,19 @@ def build_live_quick_deploy_catalog(
             elif rankings:
                 trending = _enrich_trending_profiles(trending, models, rankings)
                 seen = {p.benchmark_model_id for p in trending if p.benchmark_model_id}
-                index = None
+                indexes: dict[str, _GgufAuthorIndex] | None = None
                 if (
                     _find_unsloth_gguf_match is _DEFAULT_FIND_UNSLOTH_GGUF_MATCH
                     and fetch_gguf_quant_metadata is _ORIGINAL_FETCH_GGUF_QUANT_METADATA
                     and _fetch_serving_metadata is _DEFAULT_FETCH_SERVING_METADATA
                 ):
-                    index = _load_unsloth_gguf_index(shared_hf_api)
-                with _active_unsloth_gguf_index(index):
+                    loaded = {
+                        author: index
+                        for author in GGUF_DISCOVERY_AUTHORS
+                        if (index := _load_gguf_author_index(author, shared_hf_api)) is not None
+                    }
+                    indexes = loaded or None
+                with _active_gguf_author_indexes(indexes):
                     ranked = _profiles_from_rankings(
                         tuple(row for row in rankings if row.benchmark_model_id not in seen),
                         modal_gpu_catalog,
@@ -698,260 +733,6 @@ def is_fresh_cached_quick_deploy_catalog(
         fetched_at = fetched_at.replace(tzinfo=UTC)
     current_time = now or datetime.now(UTC)
     return current_time - fetched_at.astimezone(UTC) <= QUICK_DEPLOY_CATALOG_CACHE_TTL
-
-
-def _quick_deploy_profile_to_dict(profile: QuickDeployProfile) -> dict[str, Any]:
-    payload = asdict(profile)
-    payload["backend"] = profile.backend.value
-    payload["server_args"] = list(profile.server_args)
-    if profile.speculative_decoding is not None:
-        payload["speculative_decoding"]["method"] = profile.speculative_decoding.method.value
-    if profile.serving_requirements is not None:
-        payload["serving_requirements"]["objective"] = profile.serving_requirements.objective.value
-    if payload["runtime_tuning"] is not None:
-        # The cache stores speculation once, on the profile.
-        del payload["runtime_tuning"]["speculative_decoding"]
-    if profile.memory_estimate is not None:
-        payload["memory_estimate"]["per_device_required_gb"] = list(profile.memory_estimate.per_device_required_gb)
-        payload["memory_estimate"]["layer_cache_bytes"] = list(profile.memory_estimate.layer_cache_bytes)
-    return payload
-
-
-def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
-    if not isinstance(payload, dict):
-        return None
-    try:
-        backend = BackendType(str(payload.get("backend") or "llamacpp"))
-    except ValueError:
-        return None
-    speculative_payload = payload.get("speculative_decoding")
-    speculative = None
-    if isinstance(speculative_payload, dict):
-        try:
-            speculative = SpeculativeDecodingConfig(
-                method=SpeculativeDecodingMethod(str(speculative_payload.get("method") or "mtp")),
-                num_speculative_tokens=int(speculative_payload.get("num_speculative_tokens") or 0),
-                nextn_predict_layers=(
-                    int(speculative_payload["nextn_predict_layers"])
-                    if speculative_payload.get("nextn_predict_layers") is not None
-                    else None
-                ),
-            )
-        except (ValueError, TypeError):
-            speculative = None
-    requirements = _serving_requirements_from_dict(payload.get("serving_requirements"))
-    tuning = _runtime_tuning_from_dict(payload.get("runtime_tuning"), speculative_decoding=speculative)
-    memory = _memory_estimate_from_dict(payload.get("memory_estimate"))
-    try:
-        layout = payload.get("serving_metadata")
-        artifact = payload.get("gguf_artifact")
-        return QuickDeployProfile(
-            gguf_artifact=GgufArtifact(
-                artifact["revision"], tuple((name, size) for name, size in artifact["files"])
-            ) if isinstance(artifact, dict) else None,
-            serving_metadata=GgufServingMetadata.from_dict(layout) if isinstance(layout, dict) else None,
-            context_known=payload.get("context_known") is not False,
-            parameter_count_b=float(payload["parameter_count_b"]) if payload.get("parameter_count_b") else None,
-            active_parameter_count_b=float(payload["active_parameter_count_b"]) if payload.get("active_parameter_count_b") else None,
-            id=str(payload.get("id") or ""),
-            display_name=str(payload.get("display_name") or ""),
-            repo_id=str(payload.get("repo_id") or ""),
-            quant=str(payload.get("quant") or ""),
-            gpu_type=str(payload.get("gpu_type") or ""),
-            gpu_count=int(payload.get("gpu_count") or 0),
-            profile_label=str(payload.get("profile_label") or ""),
-            approx_cost_per_hour_usd=float(payload.get("approx_cost_per_hour_usd") or 0.0),
-            max_context_tokens=int(payload.get("max_context_tokens") or 0),
-            instance_slug_hint=str(payload.get("instance_slug_hint") or ""),
-            summary=str(payload.get("summary") or ""),
-            server_args=tuple(str(arg) for arg in (payload.get("server_args") or ())),
-            required_vram_gb=(
-                float(payload["required_vram_gb"])
-                if payload.get("required_vram_gb") is not None
-                else None
-            ),
-            gpu_memory_gb=(
-                float(payload["gpu_memory_gb"])
-                if payload.get("gpu_memory_gb") is not None
-                else None
-            ),
-            resource_tier=payload.get("resource_tier"),
-            resource_tier_label=payload.get("resource_tier_label"),
-            source_label=str(payload.get("source_label") or "Curated"),
-            benchmark_model_id=payload.get("benchmark_model_id"),
-            benchmark_score=(
-                float(payload["benchmark_score"])
-                if payload.get("benchmark_score") is not None
-                else None
-            ),
-            benchmark_rank=(
-                int(payload["benchmark_rank"]) if payload.get("benchmark_rank") is not None else None
-            ),
-            model_size_label=payload.get("model_size_label"),
-            backend=backend,
-            model_name=payload.get("model_name"),
-            gguf_architecture=payload.get("gguf_architecture"),
-            llamacpp_runtime_id=payload.get("llamacpp_runtime_id"),
-            speculative_decoding=speculative,
-            serving_requirements=requirements,
-            runtime_tuning=tuning,
-            memory_estimate=memory,
-        )
-    except (KeyError, ValueError, TypeError):
-        return None
-
-
-def _serving_requirements_from_dict(payload: Any) -> ServingRequirements | None:
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return ServingRequirements(
-            context_tokens=max(1, int(payload["context_tokens"])),
-            objective=ServingObjective(str(payload.get("objective") or ServingObjective.GENERAL_PURPOSE.value)),
-            full_context_per_request=bool(payload.get("full_context_per_request", True)),
-            gpu_only=bool(payload.get("gpu_only", True)),
-            max_hourly_cost_usd=(
-                float(payload["max_hourly_cost_usd"])
-                if payload.get("max_hourly_cost_usd") is not None
-                else None
-            ),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def _runtime_tuning_from_dict(
-    payload: Any,
-    *,
-    speculative_decoding: SpeculativeDecodingConfig | None,
-) -> RuntimeTuning | None:
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return RuntimeTuning(
-            parallel_slots=max(1, int(payload.get("parallel_slots", 1))),
-            batch_size=max(1, int(payload.get("batch_size", 2048))),
-            ubatch_size=max(1, int(payload.get("ubatch_size", 512))),
-            cache_type_k=str(payload.get("cache_type_k") or "f16"),
-            cache_type_v=str(payload.get("cache_type_v") or "f16"),
-            flash_attention=bool(payload.get("flash_attention", True)),
-            gpu_layers=str(payload.get("gpu_layers") or "all"),
-            fit_target_mib=max(2048, int(payload.get("fit_target_mib", 2048))),
-            speculative_decoding=speculative_decoding,
-        )
-    except (TypeError, ValueError):
-        return None
-
-
-def _memory_estimate_from_dict(payload: Any) -> MemoryEstimate | None:
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return MemoryEstimate(
-            weights_gb=float(payload["weights_gb"]),
-            kv_cache_gb=float(payload["kv_cache_gb"]),
-            compute_gb=float(payload["compute_gb"]),
-            attention_scratch_gb=float(payload.get("attention_scratch_gb", 0.0)),
-            speculative_gb=float(payload.get("speculative_gb", 0.0)),
-            reserve_gb=float(payload.get("reserve_gb", 0.0)),
-            total_gb=float(payload["total_gb"]),
-            per_device_required_gb=tuple(float(value) for value in payload.get("per_device_required_gb", ())),
-            confidence=float(payload.get("confidence", 0.0)),
-            source=str(payload.get("source") or "estimated"),
-            recurrent_gb=float(payload.get("recurrent_gb", 0.0)),
-            recurrent_state_copies=int(payload.get("recurrent_state_copies", 1)),
-            layer_cache_bytes=tuple(int(value) for value in payload.get("layer_cache_bytes", ())),
-            total_layer_count=(
-                int(payload["total_layer_count"])
-                if payload.get("total_layer_count") is not None
-                else None
-            ),
-        )
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
-def _quick_deploy_catalog_info_to_dict(info: QuickDeployCatalogInfo) -> dict[str, Any]:
-    payload = asdict(info)
-    del payload["refreshing"]
-    payload["exclusions"] = list(payload["exclusions"])
-    return payload
-
-
-def _quick_deploy_catalog_info_from_dict(payload: Any) -> QuickDeployCatalogInfo | None:
-    if not isinstance(payload, dict):
-        return None
-    try:
-        return QuickDeployCatalogInfo(
-            source_label=str(payload.get("source_label") or "Cached catalog"),
-            generated_at=payload.get("generated_at"),
-            attribution=payload.get("attribution"),
-            is_fallback=bool(payload.get("is_fallback", False)),
-            is_live=bool(payload.get("is_live", True)),
-            ready=bool(payload.get("ready", True)),
-            error=payload.get("error"),
-            exclusions=tuple(
-                CatalogExclusion(
-                    model_id=str(row.get("model_id") or ""),
-                    display_name=str(row.get("display_name") or ""),
-                    repo_id=str(row.get("repo_id") or ""),
-                    reason=str(row.get("reason") or ""),
-                    rank=row.get("rank"),
-                    unchecked=bool(row.get("unchecked", False)),
-                )
-                for row in payload.get("exclusions", ())
-                if isinstance(row, dict)
-            ),
-        )
-    except (ValueError, TypeError):
-        return None
-
-
-def _write_quick_deploy_catalog_cache(
-    info: QuickDeployCatalogInfo,
-    profiles: Sequence[QuickDeployProfile],
-    *,
-    cache_path: Path | None = None,
-) -> None:
-    envelope = {
-        "schema_version": QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION,
-        "info": _quick_deploy_catalog_info_to_dict(info),
-        "profiles": [_quick_deploy_profile_to_dict(profile) for profile in profiles],
-    }
-    path = cache_path or _quick_deploy_catalog_cache_path()
-    try:
-        write_json_atomic(path, envelope, indent=2, newline=True)
-    except Exception:
-        return
-
-
-def _read_quick_deploy_catalog_cache(
-    path: Path,
-) -> tuple[QuickDeployCatalogInfo, tuple[QuickDeployProfile, ...]] | None:
-    try:
-        envelope = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(envelope, dict):
-        return None
-    if envelope.get("schema_version") != QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION:
-        return None
-    info = _quick_deploy_catalog_info_from_dict(envelope.get("info"))
-    raw_profiles = envelope.get("profiles")
-    if info is None or not isinstance(raw_profiles, list):
-        return None
-    profiles = tuple(
-        profile
-        for raw in raw_profiles
-        if (profile := _quick_deploy_profile_from_dict(raw)) is not None
-        and profile.id
-        and profile.repo_id
-    )
-    if not profiles and not info.exclusions:
-        return None
-    if not info.ready:
-        info = replace(info, ready=True, error=None)
-    return (info, profiles)
 
 
 def _with_unique_ids(
@@ -1504,9 +1285,9 @@ def _size_bucket_from_gguf_metadata(
     return _size_bucket_for_parameters(_total_parameters_b(metadata))
 
 
-def _match_candidate_in_unsloth_index(
+def _match_candidate_in_author_index(
     candidate: RankedModelCandidate,
-    index: _UnslothGgufIndex,
+    index: _GgufAuthorIndex,
 ) -> str | None:
     candidate_keys = tuple(
         key
@@ -1563,32 +1344,67 @@ def _find_unsloth_gguf_match(
     hf_api: Any,
     budget: HubRequestBudget | None = None,
 ) -> str | None:
+    """Find a GGUF for a ranked candidate, allowlisted authors in order.
+
+    Kept under its historical name: callers and tests patch it, and Unsloth
+    remains the first tier. ``ggml-org`` is consulted only after Unsloth
+    misses, so a model Unsloth covers never pays for a second author's
+    probes. Only authors in ``GGUF_DISCOVERY_AUTHORS`` are ever checked.
+    """
     budget = budget or UnlimitedBudget()
     direct_repo = _repo_id_from_huggingface_url(candidate.huggingface_url)
     if direct_repo and direct_repo.casefold().endswith("-gguf"):
         return direct_repo
 
-    unsloth_index = _ACTIVE_UNSLOTH_GGUF_INDEX.get()
-    if unsloth_index is not None:
-        return _match_candidate_in_unsloth_index(candidate, unsloth_index)
+    indexes = _ACTIVE_GGUF_AUTHOR_INDEXES.get()
+    if indexes is not None:
+        for author in GGUF_DISCOVERY_AUTHORS:
+            index = indexes.get(author)
+            if index is not None:
+                match = _match_candidate_in_author_index(candidate, index)
+                if match:
+                    return match
+        return None
 
     # A probe that errors is skipped, but skipping every probe is not the
     # same answer as checking them and finding nothing.
-    attempted = 0
-    failed = 0
-    for repo_id in _canonical_unsloth_gguf_repo_ids(candidate):
+    counters = [0, 0]  # [attempted, failed]
+    for author in GGUF_DISCOVERY_AUTHORS:
+        match = _find_gguf_match_for_author(candidate, hf_api, budget, author, counters)
+        if match:
+            return match
+    if counters[0] and counters[1] == counters[0]:
+        # Every probe and every search errored, so nothing was actually
+        # checked. Reporting that as a miss is how a throttled run wrote
+        # "no weights exist" into the match store and was believed for
+        # days afterwards.
+        raise HubLookupIncomplete(candidate.name)
+    return None
+
+
+def _find_gguf_match_for_author(
+    candidate: RankedModelCandidate,
+    hf_api: Any,
+    budget: HubRequestBudget,
+    author: str,
+    counters: list[int],
+) -> str | None:
+    """Probe canonical names, then search, for one allowlisted author."""
+
+    prefix = author.casefold() + "/"
+    for repo_id in _canonical_gguf_repo_ids(candidate, author):
         if not budget.spend():
             raise HubBudgetExhausted(repo_id)
-        attempted += 1
+        counters[0] += 1
         try:
             row = hf_api.model_info(repo_id=repo_id, timeout=_HF_SEARCH_TIMEOUT_SECONDS)
         except Exception as exc:
             if getattr(getattr(exc, "response", None), "status_code", None) != 404:
-                failed += 1
+                counters[1] += 1
             continue
         resolved_repo_id = _repo_id_from_hf_row(row) or repo_id
         if (
-            resolved_repo_id.casefold().startswith("unsloth/")
+            resolved_repo_id.casefold().startswith(prefix)
             and resolved_repo_id.casefold().endswith("-gguf")
             and _ranked_hf_match_score(candidate, resolved_repo_id) >= 90.0
         ):
@@ -1603,17 +1419,17 @@ def _find_unsloth_gguf_match(
     search_executor = ThreadPoolExecutor(max_workers=_HF_SEARCH_WORKERS)
     try:
         search_futures = [
-            search_executor.submit(_list_unsloth_gguf_search, hf_api, search)
+            search_executor.submit(_list_gguf_author_search, hf_api, author, search)
             for search in search_terms
         ]
         for search_future in as_completed(search_futures):
-            attempted += 1
+            counters[0] += 1
             try:
                 rows.extend(search_future.result())
             except Exception:
-                failed += 1
+                counters[1] += 1
                 continue
-            if _has_strong_unsloth_gguf_match(candidate, rows):
+            if _has_strong_gguf_match(candidate, rows, author):
                 break
     finally:
         search_executor.shutdown(wait=False, cancel_futures=True)
@@ -1626,7 +1442,7 @@ def _find_unsloth_gguf_match(
         if (
             not repo_id
             or repo_key in seen
-            or not repo_key.startswith("unsloth/")
+            or not repo_key.startswith(prefix)
             or not repo_key.endswith("-gguf")
         ):
             continue
@@ -1635,12 +1451,6 @@ def _find_unsloth_gguf_match(
         if score >= 90.0:
             scored.append((score, repo_id))
     if not scored:
-        if attempted and failed == attempted:
-            # Every probe and every search errored, so nothing was actually
-            # checked. Reporting that as a miss is how a throttled run wrote
-            # "no weights exist" into the match store and was believed for
-            # days afterwards.
-            raise HubLookupIncomplete(candidate.name)
         return None
     best = min(scored, key=lambda item: _ranked_hf_match_rank_key(candidate, item[1]))
     return best[1]
@@ -1669,6 +1479,13 @@ def _ranked_hf_match_rank_key(
 def _canonical_unsloth_gguf_repo_ids(
     candidate: RankedModelCandidate,
 ) -> tuple[str, ...]:
+    return _canonical_gguf_repo_ids(candidate, "unsloth")
+
+
+def _canonical_gguf_repo_ids(
+    candidate: RankedModelCandidate,
+    author: str,
+) -> tuple[str, ...]:
     values = [
         _repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or ""),
         _strip_creator_prefix(candidate.name, candidate.creator_name),
@@ -1680,7 +1497,7 @@ def _canonical_unsloth_gguf_repo_ids(
         cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", value).strip()
         cleaned = re.sub(r"(?i)-gguf$", "", cleaned)
         repo_name = re.sub(r"[-_\s/]+", "-", cleaned).strip("-")
-        repo_id = f"unsloth/{repo_name}-GGUF" if repo_name else ""
+        repo_id = f"{author}/{repo_name}-GGUF" if repo_name else ""
         key = repo_id.casefold()
         if repo_id and key not in seen:
             seen.add(key)
@@ -1704,6 +1521,21 @@ def _ranked_hf_search_terms(candidate: RankedModelCandidate) -> list[str]:
             seen.add(key)
             terms.append(cleaned)
     return terms
+
+
+def _list_gguf_author_search(hf_api: Any, author: str, search: str) -> list[Any]:
+    if author.casefold() == "unsloth":
+        return _list_unsloth_gguf_search(hf_api, search)
+    kwargs: dict[str, Any] = {
+        "author": author,
+        "search": search,
+        "limit": _HF_SEARCH_LIMIT,
+    }
+    try:
+        return list(hf_api.list_models(**kwargs))
+    except TypeError:
+        # Older huggingface_hub releases lack author/expand; retry unscoped.
+        return list(hf_api.list_models(search=search, limit=_HF_SEARCH_LIMIT))
 
 
 def _list_unsloth_gguf_search(hf_api: Any, search: str) -> list[Any]:
@@ -1733,12 +1565,23 @@ def _has_strong_unsloth_gguf_match(
 ) -> bool:
     """Return True once an exact-token Unsloth GGUF match is available."""
 
+    return _has_strong_gguf_match(candidate, rows, "unsloth")
+
+
+def _has_strong_gguf_match(
+    candidate: RankedModelCandidate,
+    rows: Sequence[Any],
+    author: str,
+) -> bool:
+    """Return True once an exact-token GGUF match for ``author`` is available."""
+
+    prefix = author.casefold() + "/"
     for row in rows:
         repo_id = _repo_id_from_hf_row(row)
         repo_key = repo_id.casefold()
         if (
             not repo_id
-            or not repo_key.startswith("unsloth/")
+            or not repo_key.startswith(prefix)
             or not repo_key.endswith("-gguf")
         ):
             continue
@@ -1937,7 +1780,8 @@ def _verified_mtp_variant(
     ):
         return None
     variant_repo = f"{repo_id[:-5]}-MTP-GGUF"
-    unsloth_index = _ACTIVE_UNSLOTH_GGUF_INDEX.get()
+    indexes = _ACTIVE_GGUF_AUTHOR_INDEXES.get()
+    unsloth_index = indexes.get("unsloth") if indexes is not None else None
     if unsloth_index is not None and variant_repo.casefold() not in unsloth_index.repos_lower:
         return None
     request_budget = budget if budget is not None else UnlimitedBudget()

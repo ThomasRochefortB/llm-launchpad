@@ -23,10 +23,11 @@ classifiers = [
 # Runtime dependencies for the CLI, TUI, and compute-provider integrations
 dependencies = [
   "modal>=1.3.3",
-  "prime>=0.4.12,<0.21",
   "coolname>=2.2.0",
-  # The bundled Prime CLI requires Typer below 0.26.
-  "typer>=0.12.3,<0.26",
+  # Prime support talks to the REST API directly; `prime-auth login` writes
+  # ~/.prime/config.json, so the Prime CLI package (which pinned Typer
+  # below 0.26) is no longer a dependency.
+  "typer>=0.12.3",
   "rich>=13.7.1",
   "textual>=3.0.0",
   "requests>=2.32.0",
@@ -53,14 +54,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Keep the extra name compatible, but do not install AIPerf until its Pillow
-# constraint allows a patched release. CLI/TUI benchmarking is disabled too.
+# Keep the extra name compatible, but do not install AIPerf until it drops
+# its `huggingface-hub<2.0` pin: this project uses huggingface-hub 2.x, and
+# aiperf 0.15 still requires <2.0 (its Pillow pin is fixed at ~=13.0.0).
+# CLI/TUI benchmarking is disabled too; the command construction and summary
+# parsing in core/benchmark.py are kept for re-enablement.
 benchmark = []
 
 [project.scripts]
 llm-launchpad = "llm_launchpad.cli.main:main"
 modal = "modal.__main__:main"
-prime = "prime_cli.main:run"
 
 [project.urls]
 Homepage = "https://github.com/ThomasRochefortB/llm-launchpad"
@@ -95,7 +98,12 @@ dev = [
 exclude-dependencies = ["orjson"]
 
 [tool.pytest.ini_options]
-addopts = ["-n", "auto", "--maxprocesses=40", "--dist", "worksteal", "-p", "no:anyio"]
+addopts = [
+    "-n", "auto", "--maxprocesses=40", "--dist", "worksteal", "-p", "no:anyio",
+    # Ratchet floor: measured 85% on 2026-12-19; raise as coverage grows,
+    # never lower it to make a change pass.
+    "--cov=llm_launchpad", "--cov-fail-under=80",
+]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 pythonpath = ["."]
@@ -105,7 +113,9 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-select = ["E", "F", "B", "C4", "RET", "SIM"]
+# UP006/UP007 enforce the PEP 585/604 annotation style (list[str], str | None)
+# that prose docs used to describe; the linter is the single source of truth.
+select = ["E", "F", "B", "C4", "RET", "SIM", "UP006", "UP007"]
 ignore = [
   "E501",     # line length is not enforced; the formatter is not run here
   "B008",     # `typer.Option(...)` in a default is the Typer idiom
@@ -118,7 +128,3 @@ python-version = "3.12"
 
 [tool.ty.src]
 include = ["llm_launchpad", "tests/smoke_test.py", "tests/test_release_metadata.py"]
-exclude = [
-    "llm_launchpad/backends",
-    "llm_launchpad/core/hf_models.py",
-]

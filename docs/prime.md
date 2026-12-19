@@ -1,7 +1,7 @@
 # Prime Intellect provider
 
 Prime Intellect support uses the REST API and the credentials written by
-`prime login` (`PRIME_API_KEY` takes precedence). Launchpad resolves the Prime
+`llm-launchpad prime-auth login` (`PRIME_API_KEY` takes precedence). Launchpad resolves the Prime
 runtime behind the provider adapter. Its default path provisions Prime's
 `ubuntu_22_cuda_12` image, creates and registers a dedicated Launchpad SSH key,
 and starts the configured upstream vLLM or llama.cpp container over SSH. The

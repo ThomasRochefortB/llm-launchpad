@@ -34,7 +34,8 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 300
 BENCHMARKS_DIR = SETTINGS_DIR / "benchmarks"
 SUMMARY_FILENAME = "benchmark_summary.json"
 BENCHMARK_UNAVAILABLE_REASON = (
-    "Benchmarking is temporarily unavailable while its dependencies receive security updates."
+    "Benchmarking is temporarily unavailable: AIPerf still requires "
+    "huggingface-hub <2.0, which conflicts with this project's huggingface-hub 2.x."
 )
 
 # AIPerf runs one artifact directory per concurrency; each directory holds a

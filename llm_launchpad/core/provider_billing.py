@@ -54,7 +54,7 @@ class BalanceKind(str, Enum):
 # renamed command cannot be corrected in one panel and left stale in the other.
 PROVIDER_SETUP_COMMANDS: dict[ComputeProvider, str] = {
     ComputeProvider.MODAL: "modal setup",
-    ComputeProvider.PRIME: "prime login",
+    ComputeProvider.PRIME: "llm-launchpad prime-auth login",
     ComputeProvider.VAST: "llm-launchpad vast-auth login",
 }
 

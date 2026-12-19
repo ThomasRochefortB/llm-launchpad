@@ -1,6 +1,6 @@
 <h1 align="center">LLM-Launchpad</h1>
 
-Benchmarking is temporarily unavailable while AIPerf's dependencies receive security updates.
+Benchmarking is temporarily unavailable: AIPerf still requires `huggingface-hub <2.0`.
 The `benchmark` extra currently installs no additional packages.
 
 <p align="center">Spin up personal LLM endpoints on Modal, Prime Intellect, or Vast.ai</p>
@@ -32,7 +32,7 @@ Get up and running in five steps:
    ```bash
    modal setup
    # or
-   prime login
+   llm-launchpad prime-auth login
    # or
    llm-launchpad vast-auth login
    ```

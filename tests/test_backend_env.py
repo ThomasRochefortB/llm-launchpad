@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from llm_launchpad.core.backend import ModalBackend
 from llm_launchpad.protocol.enums import BackendType
@@ -50,6 +51,29 @@ class BackendEnvTests(unittest.TestCase):
             )
         )
         self.assertEqual(env["VLLM_API_KEY"], "minted-endpoint-key")
+
+    def test_llamacpp_endpoint_key_is_passed_by_environment(self) -> None:
+        """llama.cpp reads LLAMA_ARG_API_KEY itself; the local entrypoint
+        persists it into the volume config for the deployed web server."""
+        env = ModalBackend.env_for_backend(
+            DeploymentConfig(
+                backend=BackendType.LLAMACPP,
+                repo_id="unsloth/Qwen3-4B-GGUF",
+                quant="Q4_K_M",
+                endpoint_api_key="minted-endpoint-key",
+            )
+        )
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], "minted-endpoint-key")
+
+    def test_llamacpp_endpoint_key_is_omitted_when_unset(self) -> None:
+        env = ModalBackend.env_for_backend(
+            DeploymentConfig(
+                backend=BackendType.LLAMACPP,
+                repo_id="unsloth/Qwen3-4B-GGUF",
+                quant="Q4_K_M",
+            )
+        )
+        self.assertNotIn("LLAMA_ARG_API_KEY", env)
 
     def test_vllm_context_cap_reaches_the_modal_app(self) -> None:
         """The served context has to cross into the app as an env var."""
@@ -126,6 +150,58 @@ class BackendEnvTests(unittest.TestCase):
         env = ModalBackend.env_for_backend(config)
         self.assertEqual(env["MODAL_APP_NAME"], "llamacpp-prod")
         self.assertEqual(env["MODAL_FUNCTION_SLUG"], "alpha-bravo")
+
+
+class ModalDeployMintingTests(unittest.TestCase):
+    """deploy_modal mints an endpoint key for every public-URL deploy."""
+
+    def _deploy(self, config: DeploymentConfig) -> dict[str, str]:
+        from llm_launchpad.core.modal_deployment import deploy_modal
+
+        captured: dict[str, str] = {}
+
+        def capture(_config: DeploymentConfig, env: dict[str, str]):
+            captured.update(env)
+            return iter(())
+
+        store = mock.MagicMock()
+        store.load.return_value = LaunchpadSettings()
+        with mock.patch("llm_launchpad.core.modal_deployment.ConfigStore", return_value=store):
+            list(
+                deploy_modal(
+                    config,
+                    config_store=store,
+                    slug_factory=lambda: "test-slug",
+                    llamacpp_deployer=capture,
+                    vllm_deployer=capture,
+                )
+            )
+        return captured
+
+    def test_llamacpp_deploy_mints_key_into_env(self) -> None:
+        config = DeploymentConfig(backend=BackendType.LLAMACPP, repo_id="x/y", do_deploy=True)
+        env = self._deploy(config)
+        self.assertTrue(config.endpoint_api_key)
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], config.endpoint_api_key)
+
+    def test_llamacpp_prep_mints_key_so_switch_keeps_auth(self) -> None:
+        config = DeploymentConfig(backend=BackendType.LLAMACPP, repo_id="x/y", do_deploy=False)
+        env = self._deploy(config)
+        self.assertTrue(config.endpoint_api_key)
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], config.endpoint_api_key)
+
+    def test_caller_chosen_key_is_kept(self) -> None:
+        config = DeploymentConfig(
+            backend=BackendType.LLAMACPP, repo_id="x/y", do_deploy=True, endpoint_api_key="chosen",
+        )
+        env = self._deploy(config)
+        self.assertEqual(config.endpoint_api_key, "chosen")
+        self.assertEqual(env["LLAMA_ARG_API_KEY"], "chosen")
+
+    def test_vllm_non_deploy_run_does_not_mint(self) -> None:
+        config = DeploymentConfig(backend=BackendType.VLLM, model_name="x/y", do_deploy=False)
+        self._deploy(config)
+        self.assertIsNone(config.endpoint_api_key)
 
 
 if __name__ == "__main__":

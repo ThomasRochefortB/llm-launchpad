@@ -66,7 +66,7 @@ from ..protocol.events import (
 )
 from ..protocol.models import DeploymentConfig, EndpointInfo, PrimeProviderOptions, VastProviderOptions
 from .jobs import jobs_app
-from .prime import prime_disks_app
+from .prime import prime_auth_app, prime_disks_app
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
 app = typer.Typer(help="llm-launchpad CLI - configure and deploy LLM backends on Modal.", invoke_without_command=True)
@@ -74,6 +74,7 @@ opencode_app = typer.Typer(help="OpenCode integration commands.")
 app.add_typer(opencode_app, name="opencode")
 app.add_typer(vast_auth_app, name="vast-auth")
 app.add_typer(vast_app, name="vast")
+app.add_typer(prime_auth_app, name="prime-auth")
 app.add_typer(prime_disks_app, name="prime-disks")
 app.add_typer(jobs_app, name="jobs")
 
@@ -1204,7 +1205,7 @@ def benchmark(
     output_dir: str | None = typer.Option(None, help="Benchmark run output directory"),
     aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", help="Extra argument passed through to `aiperf profile`; repeat for multiple args")] = None,
 ) -> None:
-    """Benchmarking is temporarily unavailable pending dependency security updates."""
+    """Benchmarking is temporarily unavailable: AIPerf requires huggingface-hub <2.0."""
     typer.echo(BENCHMARK_UNAVAILABLE_REASON, err=True)
     raise typer.Exit(code=1)
 
@@ -1600,7 +1601,7 @@ def opencode_sync(
             raise typer.Exit(code=1)
     elif current_rows is None:
         typer.echo(
-            "Could not load deployments for OpenCode sync. Check provider auth (`modal setup`, `prime login`) and retry.",
+            "Could not load deployments for OpenCode sync. Check provider auth (`modal setup`, `llm-launchpad prime-auth login`) and retry.",
             err=True,
         )
         raise typer.Exit(code=1)

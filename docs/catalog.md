@@ -43,6 +43,14 @@ recommendations are also filtered by their `general.architecture` against a
 generated support manifest for the exact pinned llama.cpp image. Models with
 missing or unsupported architecture metadata are not recommended.
 
+Ranked discovery is default-deny: only `unsloth` and `ggml-org` GGUF
+repositories are considered, Unsloth first and `ggml-org` (the llama.cpp
+maintainers' own conversions) only when Unsloth has no matching GGUF.
+Architecture support comes from the pinned-runtime manifest, so a new
+upstream architecture stays invisible until the pin is bumped;
+`scripts/check_llamacpp_drift.py` (weekly CI) reports build and architecture
+gaps against the newest upstream build.
+
 ### MTP speculative decoding
 
 For Unsloth models whose architecture supports native MTP in the pinned runtime,
@@ -64,11 +72,12 @@ Catalog discovery and ranking use public requests and require no API keys.
 
 ## llama.cpp runtime support
 
-The default CUDA 12 server is pinned to upstream build **b12464**. Its registry includes
-DeepSeek V4.1 Flash (`deepseek41`), current GLM-5.3-Flash (`glm5-next`), and
-Inkling 2 (`inkling2`). Older GLM files declaring `glm5next` still use their
-dedicated source build. Upgrading from b10689 rebuilds the cached catalog
-so its runtime IDs and exclusion reasons match the new server.
+The default CUDA 12 server is pinned to upstream build **b13499**, which
+includes NemoChonk (`nemochonk`, Mistral 5) alongside DeepSeek V4.1 Flash
+(`deepseek41`), current GLM-5.3-Flash (`glm5-next`), and Inkling 2
+(`inkling2`). Older GLM files declaring `glm5next` still use their dedicated
+source build. Upgrading the pin rebuilds the cached catalog so its runtime
+IDs and exclusion reasons match the new server.
 
 Launchpad verifies GGUF `general.architecture` compatibility before every
 deploy, on Modal and Prime alike:

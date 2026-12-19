@@ -1,7 +1,8 @@
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
+from typing import TypedDict
 import json
 import os
 import threading
@@ -75,6 +76,21 @@ def _server_args_define_alias(args: list[str] | None) -> bool:
     return any(token in {"--alias", "-a"} for token in args)
 
 
+def _server_args_define_api_key(args: list[str] | None) -> bool:
+    if not args:
+        return False
+    return any(token == "--api-key" or token.startswith("--api-key=") for token in args)
+
+
+def _config_for_log(config: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy safe to print: the endpoint key is dropped, not masked.
+
+    The key is removed outright (rather than replaced) so the printed JSON
+    cannot carry it in any form.
+    """
+    return {key: value for key, value in config.items() if key != "api_key"}
+
+
 PREDOWNLOAD_TIMEOUT_MINUTES = _read_int_env("PREDOWNLOAD_TIMEOUT_MINUTES", 6 * 60)
 SNAPSHOT_MAX_WORKERS = _read_int_env("HF_SNAPSHOT_MAX_WORKERS", 32)
 DOWNLOAD_CPU = _read_int_env("HF_DOWNLOAD_CPU", 4)
@@ -91,8 +107,8 @@ VOLUME_WARM_LOG_INTERVAL_SECONDS = _read_int_env("LLAMACPP_VOLUME_WARM_LOG_INTER
 HF_HUB_DISABLE_XET_DEFAULT = _read_bool_env("HF_HUB_DISABLE_XET", False)
 HF_XET_HIGH_PERFORMANCE_DEFAULT = _read_bool_env("HF_XET_HIGH_PERFORMANCE", True)
 LLAMA_CPP_IMAGE_REF = (
-    os.environ.get("LLAMA_CPP_IMAGE_REF", "ghcr.io/ggml-org/llama.cpp:server-cuda-b12464").strip()
-    or "ghcr.io/ggml-org/llama.cpp:server-cuda-b12464"
+    os.environ.get("LLAMA_CPP_IMAGE_REF", "ghcr.io/ggml-org/llama.cpp:server-cuda-b13499").strip()
+    or "ghcr.io/ggml-org/llama.cpp:server-cuda-b13499"
 )
 LLAMA_CPP_IMAGE_NO_CACHE = _read_optional_bool_env("LLAMA_CPP_IMAGE_NO_CACHE")
 # Prefer cached image layers by default. Set LLAMA_CPP_IMAGE_NO_CACHE=true (or LLAMA_CPP_IMAGE_FORCE_BUILD=true)
@@ -153,6 +169,7 @@ def _load_config() -> dict[str, Any]:
         "port": SERVE_PORT,
         "host": "0.0.0.0",
         "n_gpu_layers": None,
+        "api_key": None,
     }
 
 
@@ -255,7 +272,8 @@ def _fetch_expected_gguf_sizes(
     excluded = _normalize_excluded_files(exclude_files)
     info = HfApi().repo_info(repo_id=repo_id, revision=revision, files_metadata=True)
     expected: dict[str, int] = {}
-    for sibling in info.siblings or []:
+    # repo_info's union includes KernelInfo, which has no siblings.
+    for sibling in getattr(info, "siblings", None) or []:
         repo_path = str(getattr(sibling, "rfilename", "") or "").strip()
         if not is_target_gguf(repo_path):
             continue
@@ -382,11 +400,19 @@ def _matched_snapshot_gguf_candidates(snapshot_dir: Path, allow_patterns: list[s
     return candidates
 
 
+class _SplitGroup(TypedDict):
+    parent: str
+    prefix: str
+    expected_total: int
+    indices: set[int]
+    paths: list[Path]
+
+
 def _partition_complete_gguf_candidates(
     candidates: list[Path], *, exclude_files: Sequence[str] | None = None,
 ) -> tuple[list[Path], list[dict[str, Any]]]:
     complete: list[Path] = []
-    split_groups: dict[tuple[str, str], dict[str, Any]] = {}
+    split_groups: dict[tuple[str, str], _SplitGroup] = {}
     excluded_splits = _excluded_split_keys(exclude_files)
 
     for candidate in candidates:
@@ -403,13 +429,13 @@ def _partition_complete_gguf_candidates(
         group_key = (str(candidate.parent), candidate.name[: match.start()])
         group = split_groups.get(group_key)
         if group is None:
-            group = {
-                "parent": str(candidate.parent),
-                "prefix": candidate.name[: match.start()],
-                "expected_total": shard_total,
-                "indices": set(),
-                "paths": [],
-            }
+            group = _SplitGroup(
+                parent=str(candidate.parent),
+                prefix=candidate.name[: match.start()],
+                expected_total=shard_total,
+                indices=set(),
+                paths=[],
+            )
             split_groups[group_key] = group
         else:
             group["expected_total"] = max(int(group["expected_total"]), shard_total)
@@ -805,7 +831,7 @@ def _release_download_lease(lease_key: str, owner_id: str) -> None:
 @contextmanager
 def _acquire_download_lease(
     repo_id: str, revision: str | None, allow_patterns: list[str],
-) -> Iterator[Callable[[], None]]:
+) -> Generator[Callable[[], None], None, None]:
     lease_key = _download_lease_key(repo_id, revision)
     owner_id = f"{FUNCTION_SLUG}:{os.getpid()}:{uuid4().hex[:8]}"
     wait_started = time.time()
@@ -1312,10 +1338,21 @@ def predownload_model(repo_id: str, quant: str | None = None, revision: str | No
     return _download_model_files(repo_id, allow_patterns, revision)
 
 
+class _DownloadedModelEntry(TypedDict):
+    backend: str
+    model_id: str
+    revision: str | None
+    quant: str | None
+    size_bytes: int
+    file_count: int
+    source_volume: str
+    paths: list[str]
+
+
 @app.function(image=download_image, volumes={cache_dir: model_cache})
-def list_downloaded_models() -> list[dict[str, Any]]:
+def list_downloaded_models() -> list[_DownloadedModelEntry]:
     """List cached llama.cpp GGUF entries from Hugging Face Hub cache layout."""
-    grouped: dict[tuple[str, str | None, str | None], dict[str, Any]] = {}
+    grouped: dict[tuple[str, str | None, str | None], _DownloadedModelEntry] = {}
     if HF_HUB_DIR.exists():
         for model_dir in sorted(HF_HUB_DIR.glob("models--*")):
             if not model_dir.is_dir():
@@ -1343,16 +1380,16 @@ def list_downloaded_models() -> list[dict[str, Any]]:
                     key = (model_id, revision, quant)
                     entry = grouped.get(key)
                     if entry is None:
-                        entry = {
-                            "backend": "llamacpp",
-                            "model_id": model_id,
-                            "revision": revision,
-                            "quant": quant,
-                            "size_bytes": 0,
-                            "file_count": 0,
-                            "source_volume": HF_CACHE_VOLUME_NAME,
-                            "paths": [],
-                        }
+                        entry = _DownloadedModelEntry(
+                            backend="llamacpp",
+                            model_id=model_id,
+                            revision=revision,
+                            quant=quant,
+                            size_bytes=0,
+                            file_count=0,
+                            source_volume=HF_CACHE_VOLUME_NAME,
+                            paths=[],
+                        )
                         grouped[key] = entry
                     entry["size_bytes"] += size_bytes
                     entry["file_count"] += 1
@@ -1602,8 +1639,15 @@ def serve():
     # requested context into available device memory. Only an explicit user
     # override should disable that automatic placement.
     n_gpu_layers_cfg = cfg.get("n_gpu_layers")
+    # Prefer the persisted config; fall back to the deploy-time env for a
+    # manual `modal deploy` that never ran the local entrypoint.
+    api_key = str(cfg.get("api_key") or os.environ.get("LLAMA_ARG_API_KEY", "")).strip() or None
     server_bin = _resolve_llama_server_binary()
     server_env, server_cwd = _llama_server_runtime_env(server_bin)
+    if api_key:
+        # llama.cpp reads LLAMA_ARG_API_KEY natively; setting it here keeps
+        # the key available without relying on the --api-key flag alone.
+        server_env["LLAMA_ARG_API_KEY"] = api_key
     print(f"🦙 using llama-server binary: {server_bin}")
     if server_cwd:
         print(f"🦙 using llama-server cwd: {server_cwd}")
@@ -1678,6 +1722,12 @@ def serve():
         )
         _print_fit_output(result.stdout or "", result.stderr or "", result.returncode)
 
+    if serving_fingerprint:
+        # Arm the calibration recorder before any fit output, not just for the
+        # pinned-artifact path: without the marker the recorder stays inactive
+        # and a refused fit leaves nothing behind for the next placement.
+        print(f"{LLAMACPP_FIT_START_MARKER} {serving_fingerprint}", flush=True)
+
     if hydrate and fit_command is not None:
         # Both steps are read-only on the volume (sequential warm read plus the
         # planner's header/sizing pass), so run them together instead of paying
@@ -1686,9 +1736,11 @@ def serve():
         print(" ", " ".join(fit_command))
         fit_error: list[BaseException | None] = [None]
 
+        active_fit_command = fit_command
+
         def _run_fit_check() -> None:
             try:
-                _run_fit_command(fit_command)
+                _run_fit_command(active_fit_command)
             except BaseException as exc:  # keep the warm read from masking it
                 fit_error[0] = exc
 
@@ -1706,6 +1758,7 @@ def serve():
 
     if serving_fingerprint and fit_command is not None:
         assert fit_binary is not None
+        assert fit_command is not None
         print("🧭 verifying full-context device fit:")
         print(" ", " ".join(fit_command))
         _run_fit_command(fit_command)
@@ -1736,10 +1789,15 @@ def serve():
         command += ["--spec-type", "draft-dspark", "--spec-draft-model", draft_path, "--spec-draft-ngl", "all"]
     if engram_path:
         command += ["--ple", engram_path]
+    if api_key and not _server_args_define_api_key(server_args):
+        # A caller-supplied --api-key in server_args wins; duplicating the
+        # flag would make the effective key ambiguous.
+        command += ["--api-key", api_key]
     command += server_args
 
     print("🦙 starting llama-server:")
-    print(" ", " ".join(command))
+    display_command = [token if token != api_key else "[redacted]" for token in command]
+    print(" ", " ".join(display_command))
     if serving_fingerprint:
         requested_context = None
         for index, argument in enumerate(command[:-1]):
@@ -1758,8 +1816,6 @@ def serve():
         print("LLM_LAUNCHPAD_ATTESTATION_JSON_BEGIN")
         print(json.dumps(marker, separators=(",", ":")))
         print("LLM_LAUNCHPAD_ATTESTATION_JSON_END")
-        if artifact and not engram:
-            print(f"{LLAMACPP_FIT_START_MARKER} {serving_fingerprint}", flush=True)
 
     # Start server process; the web_server decorator will keep the container alive
     subprocess.Popen(command, env=server_env, cwd=server_cwd)
@@ -1831,6 +1887,13 @@ def main(
         )
     cfg["n_gpu_layers"] = n_gpu_layers if n_gpu_layers is not None else None
     cfg["serving_fingerprint"] = (serving_fingerprint or "").strip() or None
+    # Carried by env (see env_for_backend), not argv, so it never appears in
+    # `modal run`'s process list. Persist it with the rest of the config so
+    # the deployed web server can enforce it; `modal deploy` itself runs
+    # without this env.
+    api_key = os.environ.get("LLAMA_ARG_API_KEY", "").strip()
+    if api_key:
+        cfg["api_key"] = api_key
 
     if server_args:
         # Tokenize simple space-separated string to list; respect quotes
@@ -1839,14 +1902,19 @@ def main(
 
     # Save the config inside the Modal Volume (remote) to avoid local filesystem issues
     save_config_remote.remote(cfg)
-    print(f"📝 Saved config (remote volume): {json.dumps(cfg, indent=2)}")
+    # codeql[py/clear-text-logging-sensitive-data]: _config_for_log drops
+    # the api_key entry before serialization; no secret reaches this log.
+    print(f"📝 Saved config (remote volume): {json.dumps(_config_for_log(cfg), indent=2)}")
 
-    if preload and (cfg.get("vision") or {}).get("projector"):
-        download_projector.remote(cfg["vision"]["projector"])
-    if preload and cfg.get("dspark"):
-        download_dspark.remote(cfg["dspark"])
-    if preload and cfg.get("engram"):
-        download_engram.remote(cfg["engram"])
+    vision_cfg = cfg.get("vision")
+    if preload and isinstance(vision_cfg, dict) and vision_cfg.get("projector"):
+        download_projector.remote(vision_cfg["projector"])
+    dspark_cfg = cfg.get("dspark")
+    if preload and isinstance(dspark_cfg, dict):
+        download_dspark.remote(dspark_cfg)
+    engram_cfg = cfg.get("engram")
+    if preload and isinstance(engram_cfg, dict):
+        download_engram.remote(engram_cfg)
     if preload and artifact is not None:
         replaced = (cfg["engram"] or {}).get("replaced_shard")
         expected_sizes = {name: size for name, size in artifact.files if name != replaced}
@@ -1873,9 +1941,13 @@ def main(
     print("2) Once deployed, curl the server (OpenAI-compatible):")
     print("   Use the exact URL from the `Created web function serve => ...` line above.")
     print("   (Modal may truncate long labels and append a hash, so guessed hostnames can be wrong.)")
+    # The example stays copy-pasteable without printing the key: this output
+    # is captured into job logs. The real key is shown on the connection card.
+    auth_header = " -H 'Authorization: Bearer <endpoint-api-key>' " if cfg.get("api_key") else ""
     print(
         "   curl -sS -X POST "
         "-H 'Content-Type: application/json' "
+        f"{auth_header}"
         f"-d '{{\"model\": \"{cfg['served_model_name']}\", \"prompt\": \"Hello!\", \"max_tokens\": 64, \"temperature\": 0.7}}' "
         "https://<ACTUAL_MODAL_WEB_URL>/v1/completions"
     )

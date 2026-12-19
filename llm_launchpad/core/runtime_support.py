@@ -14,7 +14,7 @@ from collections.abc import Iterable
 from .coerce import positive_int
 
 
-DEFAULT_LLAMACPP_IMAGE_REF = "ghcr.io/ggml-org/llama.cpp:server-cuda-b12464"
+DEFAULT_LLAMACPP_IMAGE_REF = "ghcr.io/ggml-org/llama.cpp:server-cuda-b13499"
 LLAMACPP_SUPPORT_MANIFEST_FILENAME = "llamacpp_runtime_support.json"
 
 # Draft length requested whenever MTP is resolved without an explicit ask. The
