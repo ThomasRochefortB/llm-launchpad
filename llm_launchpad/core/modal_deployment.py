@@ -183,7 +183,12 @@ def deploy_modal(
 
     if config.do_deploy and config.backend != BackendType.VLLM and not config.function_slug:
         config.function_slug = slug_factory()
-    if config.backend == BackendType.VLLM and config.do_deploy:
+    if config.do_deploy or config.backend == BackendType.LLAMACPP:
+        # Both backends publish a public URL, so both need a key. llama.cpp
+        # mints even for non-deploy runs because the local entrypoint
+        # persists the key into the volume config, and a `switch` prep must
+        # not overwrite a keyed config with an unkeyed one. vLLM keeps the
+        # do_deploy-only mint: its key travels by env at deploy time.
         config.endpoint_api_key = config.endpoint_api_key or secrets.token_urlsafe(32)
 
     store = config_store or ConfigStore()
