@@ -82,7 +82,7 @@ DOWNLOAD_CPU = _read_int_env("HF_DOWNLOAD_CPU", 4)
 HF_HUB_DISABLE_XET = _read_bool_env("HF_HUB_DISABLE_XET", False)
 HF_XET_HIGH_PERFORMANCE = _read_bool_env("HF_XET_HIGH_PERFORMANCE", True)
 
-RUNTIME_ENV = {
+RUNTIME_ENV: dict[str, str | None] = {
     "LIMIT_MM_PER_PROMPT": os.environ.get("LIMIT_MM_PER_PROMPT", '{"image":1,"video":0,"audio":0}'),
     "MM_PROCESSOR_KWARGS": os.environ.get("MM_PROCESSOR_KWARGS", ""),
     "MODEL_NAME": DEPLOY_MODEL_NAME,
@@ -254,7 +254,7 @@ def serve() -> None:
         # Left unset, vLLM serves the model's own maximum position count and
         # refuses to start when that KV cache does not fit the attached GPUs.
         cmd += ["--max-model-len", str(max_model_len)]
-    cmd += ["--limit-mm-per-prompt", os.environ.get("LIMIT_MM_PER_PROMPT", RUNTIME_ENV["LIMIT_MM_PER_PROMPT"])]
+    cmd += ["--limit-mm-per-prompt", str(os.environ.get("LIMIT_MM_PER_PROMPT", RUNTIME_ENV["LIMIT_MM_PER_PROMPT"] or ""))]
     processor_kwargs = os.environ.get("MM_PROCESSOR_KWARGS", RUNTIME_ENV["MM_PROCESSOR_KWARGS"])
     if processor_kwargs:
         cmd += ["--mm-processor-kwargs", processor_kwargs]
