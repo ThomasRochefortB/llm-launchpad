@@ -1,0 +1,35 @@
+name: llama.cpp drift check
+
+# The support manifest is pinned to one llama.cpp build. New architectures
+# (e.g. nemochonk) stay invisible to the catalog until the pin is bumped, so
+# fail loudly on a schedule instead of discovering drift by missing models.
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  drift:
+    name: Pinned llama.cpp is current
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
+        with:
+          python-version-file: "pyproject.toml"
+      - name: Set up uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.10.0"
+      - name: Check pinned llama.cpp against upstream
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: uv run python scripts/check_llamacpp_drift.py

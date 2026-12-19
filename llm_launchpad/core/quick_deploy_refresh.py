@@ -141,21 +141,35 @@ _T = TypeVar("_T")
 _UNSLOTH_INDEX_TTL_SECONDS = 600.0
 _QUANT_HEADER_WORKERS = 6
 
+# Ranked discovery is default-deny: only these Hugging Face authors are ever
+# considered for an AA-ranked model, in preference order. Unsloth is preferred
+# for its UD quant range and MTP variants; ``ggml-org`` (the llama.cpp
+# maintainers' own conversions) is the fallback when Unsloth has no GGUF.
+# Every other author requires an explicit custom deploy, never catalog
+# inclusion by reputation alone. Downstream validation (exact-name match,
+# complete shard sets, pinned-runtime architecture check, header probe) is
+# what makes a repo deployable; the allowlist decides what is worth checking.
+GGUF_DISCOVERY_AUTHORS: tuple[str, ...] = ("unsloth", "ggml-org")
+
 
 @dataclass(frozen=True)
-class _UnslothGgufIndex:
-    """In-memory index of published ``unsloth/*-GGUF`` repositories."""
+class _GgufAuthorIndex:
+    """In-memory index of one allowlisted author's ``*-GGUF`` repositories."""
 
+    author: str
     repos: tuple[str, ...]
     repos_lower: frozenset[str]
     entries: tuple[tuple[str, str], ...]
     by_model_key: dict[str, tuple[str, ...]]
 
 
-_UNSLOTH_INDEX_LOCK = Lock()
-_UNSLOTH_INDEX_CACHE: tuple[float, _UnslothGgufIndex] | None = None
-_ACTIVE_UNSLOTH_GGUF_INDEX: ContextVar[_UnslothGgufIndex | None] = ContextVar(
-    "_ACTIVE_UNSLOTH_GGUF_INDEX", default=None
+# Backwards-compatible name for the single-author index.
+_UnslothGgufIndex = _GgufAuthorIndex
+
+_GGUF_AUTHOR_INDEX_LOCK = Lock()
+_GGUF_AUTHOR_INDEX_CACHE: dict[str, tuple[float, _GgufAuthorIndex]] = {}
+_ACTIVE_GGUF_AUTHOR_INDEXES: ContextVar[dict[str, _GgufAuthorIndex] | None] = ContextVar(
+    "_ACTIVE_GGUF_AUTHOR_INDEXES", default=None
 )
 _ACTIVE_SHARED_HF_API: ContextVar[Any | None] = ContextVar("_ACTIVE_SHARED_HF_API", default=None)
 _ORIGINAL_FETCH_GGUF_QUANT_METADATA = fetch_gguf_quant_metadata
@@ -178,12 +192,19 @@ def _submit_with_context(
 
 
 @contextmanager
-def _active_unsloth_gguf_index(index: _UnslothGgufIndex | None) -> Generator[None, None, None]:
-    token = _ACTIVE_UNSLOTH_GGUF_INDEX.set(index)
+def _active_gguf_author_indexes(indexes: dict[str, _GgufAuthorIndex] | None) -> Generator[None, None, None]:
+    token = _ACTIVE_GGUF_AUTHOR_INDEXES.set(indexes)
     try:
         yield
     finally:
-        _ACTIVE_UNSLOTH_GGUF_INDEX.reset(token)
+        _ACTIVE_GGUF_AUTHOR_INDEXES.reset(token)
+
+
+@contextmanager
+def _active_unsloth_gguf_index(index: _GgufAuthorIndex | None) -> Generator[None, None, None]:
+    """Activate only the Unsloth index (kept for tests and single-author use)."""
+    with _active_gguf_author_indexes({"unsloth": index} if index is not None else None):
+        yield
 
 
 @contextmanager
@@ -195,18 +216,19 @@ def _active_shared_hf_api(api: Any | None) -> Generator[None, None, None]:
         _ACTIVE_SHARED_HF_API.reset(token)
 
 
-def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
+def _build_gguf_author_index(repos: Sequence[str], author: str) -> _GgufAuthorIndex:
     unique: list[str] = []
     seen: set[str] = set()
     by_key_lists: dict[str, list[str]] = {}
     entries: list[tuple[str, str]] = []
+    prefix = author.casefold() + "/"
     for raw in repos:
         repo_id = clean_string(raw)
         lowered = repo_id.casefold()
         if (
             not repo_id
             or lowered in seen
-            or not lowered.startswith("unsloth/")
+            or not lowered.startswith(prefix)
             or not lowered.endswith("-gguf")
         ):
             continue
@@ -216,7 +238,8 @@ def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
         entries.append((repo_id, repo_key))
         if repo_key:
             by_key_lists.setdefault(repo_key, []).append(repo_id)
-    return _UnslothGgufIndex(
+    return _GgufAuthorIndex(
+        author=author,
         repos=tuple(unique),
         repos_lower=frozenset(seen),
         entries=tuple(entries),
@@ -224,16 +247,17 @@ def _build_unsloth_gguf_index(repos: Sequence[str]) -> _UnslothGgufIndex:
     )
 
 
-def _load_unsloth_gguf_index(hf_api: Any | None) -> _UnslothGgufIndex | None:
-    """Fetch all ``unsloth/*-GGUF`` repo IDs once and reuse them across matches."""
-    global _UNSLOTH_INDEX_CACHE
+def _build_unsloth_gguf_index(repos: Sequence[str]) -> _GgufAuthorIndex:
+    return _build_gguf_author_index(repos, "unsloth")
+
+
+def _load_gguf_author_index(author: str, hf_api: Any | None) -> _GgufAuthorIndex | None:
+    """Fetch all ``<author>/*-GGUF`` repo IDs once and reuse them across matches."""
     now = time.monotonic()
-    with _UNSLOTH_INDEX_LOCK:
-        if (
-            _UNSLOTH_INDEX_CACHE is not None
-            and now - _UNSLOTH_INDEX_CACHE[0] <= _UNSLOTH_INDEX_TTL_SECONDS
-        ):
-            return _UNSLOTH_INDEX_CACHE[1]
+    with _GGUF_AUTHOR_INDEX_LOCK:
+        cached = _GGUF_AUTHOR_INDEX_CACHE.get(author)
+        if cached is not None and now - cached[0] <= _UNSLOTH_INDEX_TTL_SECONDS:
+            return cached[1]
     api = hf_api
     if api is None:
         try:
@@ -243,19 +267,23 @@ def _load_unsloth_gguf_index(hf_api: Any | None) -> _UnslothGgufIndex | None:
         except Exception:
             return None
     try:
-        # Omit the ``gguf`` tag filter so brand-new untagged Unsloth GGUF repos
-        # are still indexed, and omit ``expand`` so responses stay minimal.
-        rows = api.list_models(author="unsloth")
+        # Omit the ``gguf`` tag filter so brand-new untagged GGUF repos are
+        # still indexed, and omit ``expand`` so responses stay minimal.
+        rows = api.list_models(author=author)
         repo_ids = [_repo_id_from_hf_row(row) for row in rows]
     except Exception as exc:
-        log_debug(f"Could not prefetch Unsloth repository index: {exc}")
+        log_debug(f"Could not prefetch {author} repository index: {exc}")
         return None
-    index = _build_unsloth_gguf_index(repo_ids)
+    index = _build_gguf_author_index(repo_ids, author)
     if not index.repos:
         return None
-    with _UNSLOTH_INDEX_LOCK:
-        _UNSLOTH_INDEX_CACHE = (time.monotonic(), index)
+    with _GGUF_AUTHOR_INDEX_LOCK:
+        _GGUF_AUTHOR_INDEX_CACHE[author] = (time.monotonic(), index)
     return index
+
+
+def _load_unsloth_gguf_index(hf_api: Any | None) -> _GgufAuthorIndex | None:
+    return _load_gguf_author_index("unsloth", hf_api)
 
 
 def _seed_header_cache_from_profiles(
@@ -461,14 +489,19 @@ def build_live_quick_deploy_catalog(
             elif rankings:
                 trending = _enrich_trending_profiles(trending, models, rankings)
                 seen = {p.benchmark_model_id for p in trending if p.benchmark_model_id}
-                index = None
+                indexes: dict[str, _GgufAuthorIndex] | None = None
                 if (
                     _find_unsloth_gguf_match is _DEFAULT_FIND_UNSLOTH_GGUF_MATCH
                     and fetch_gguf_quant_metadata is _ORIGINAL_FETCH_GGUF_QUANT_METADATA
                     and _fetch_serving_metadata is _DEFAULT_FETCH_SERVING_METADATA
                 ):
-                    index = _load_unsloth_gguf_index(shared_hf_api)
-                with _active_unsloth_gguf_index(index):
+                    loaded = {
+                        author: index
+                        for author in GGUF_DISCOVERY_AUTHORS
+                        if (index := _load_gguf_author_index(author, shared_hf_api)) is not None
+                    }
+                    indexes = loaded or None
+                with _active_gguf_author_indexes(indexes):
                     ranked = _profiles_from_rankings(
                         tuple(row for row in rankings if row.benchmark_model_id not in seen),
                         modal_gpu_catalog,
@@ -1504,9 +1537,9 @@ def _size_bucket_from_gguf_metadata(
     return _size_bucket_for_parameters(_total_parameters_b(metadata))
 
 
-def _match_candidate_in_unsloth_index(
+def _match_candidate_in_author_index(
     candidate: RankedModelCandidate,
-    index: _UnslothGgufIndex,
+    index: _GgufAuthorIndex,
 ) -> str | None:
     candidate_keys = tuple(
         key
@@ -1563,32 +1596,67 @@ def _find_unsloth_gguf_match(
     hf_api: Any,
     budget: HubRequestBudget | None = None,
 ) -> str | None:
+    """Find a GGUF for a ranked candidate, allowlisted authors in order.
+
+    Kept under its historical name: callers and tests patch it, and Unsloth
+    remains the first tier. ``ggml-org`` is consulted only after Unsloth
+    misses, so a model Unsloth covers never pays for a second author's
+    probes. Only authors in ``GGUF_DISCOVERY_AUTHORS`` are ever checked.
+    """
     budget = budget or UnlimitedBudget()
     direct_repo = _repo_id_from_huggingface_url(candidate.huggingface_url)
     if direct_repo and direct_repo.casefold().endswith("-gguf"):
         return direct_repo
 
-    unsloth_index = _ACTIVE_UNSLOTH_GGUF_INDEX.get()
-    if unsloth_index is not None:
-        return _match_candidate_in_unsloth_index(candidate, unsloth_index)
+    indexes = _ACTIVE_GGUF_AUTHOR_INDEXES.get()
+    if indexes is not None:
+        for author in GGUF_DISCOVERY_AUTHORS:
+            index = indexes.get(author)
+            if index is not None:
+                match = _match_candidate_in_author_index(candidate, index)
+                if match:
+                    return match
+        return None
 
     # A probe that errors is skipped, but skipping every probe is not the
     # same answer as checking them and finding nothing.
-    attempted = 0
-    failed = 0
-    for repo_id in _canonical_unsloth_gguf_repo_ids(candidate):
+    counters = [0, 0]  # [attempted, failed]
+    for author in GGUF_DISCOVERY_AUTHORS:
+        match = _find_gguf_match_for_author(candidate, hf_api, budget, author, counters)
+        if match:
+            return match
+    if counters[0] and counters[1] == counters[0]:
+        # Every probe and every search errored, so nothing was actually
+        # checked. Reporting that as a miss is how a throttled run wrote
+        # "no weights exist" into the match store and was believed for
+        # days afterwards.
+        raise HubLookupIncomplete(candidate.name)
+    return None
+
+
+def _find_gguf_match_for_author(
+    candidate: RankedModelCandidate,
+    hf_api: Any,
+    budget: HubRequestBudget,
+    author: str,
+    counters: list[int],
+) -> str | None:
+    """Probe canonical names, then search, for one allowlisted author."""
+
+    prefix = author.casefold() + "/"
+    for repo_id in _canonical_gguf_repo_ids(candidate, author):
         if not budget.spend():
             raise HubBudgetExhausted(repo_id)
-        attempted += 1
+        counters[0] += 1
         try:
             row = hf_api.model_info(repo_id=repo_id, timeout=_HF_SEARCH_TIMEOUT_SECONDS)
         except Exception as exc:
             if getattr(getattr(exc, "response", None), "status_code", None) != 404:
-                failed += 1
+                counters[1] += 1
             continue
         resolved_repo_id = _repo_id_from_hf_row(row) or repo_id
         if (
-            resolved_repo_id.casefold().startswith("unsloth/")
+            resolved_repo_id.casefold().startswith(prefix)
             and resolved_repo_id.casefold().endswith("-gguf")
             and _ranked_hf_match_score(candidate, resolved_repo_id) >= 90.0
         ):
@@ -1603,17 +1671,17 @@ def _find_unsloth_gguf_match(
     search_executor = ThreadPoolExecutor(max_workers=_HF_SEARCH_WORKERS)
     try:
         search_futures = [
-            search_executor.submit(_list_unsloth_gguf_search, hf_api, search)
+            search_executor.submit(_list_gguf_author_search, hf_api, author, search)
             for search in search_terms
         ]
         for search_future in as_completed(search_futures):
-            attempted += 1
+            counters[0] += 1
             try:
                 rows.extend(search_future.result())
             except Exception:
-                failed += 1
+                counters[1] += 1
                 continue
-            if _has_strong_unsloth_gguf_match(candidate, rows):
+            if _has_strong_gguf_match(candidate, rows, author):
                 break
     finally:
         search_executor.shutdown(wait=False, cancel_futures=True)
@@ -1669,6 +1737,13 @@ def _ranked_hf_match_rank_key(
 def _canonical_unsloth_gguf_repo_ids(
     candidate: RankedModelCandidate,
 ) -> tuple[str, ...]:
+    return _canonical_gguf_repo_ids(candidate, "unsloth")
+
+
+def _canonical_gguf_repo_ids(
+    candidate: RankedModelCandidate,
+    author: str,
+) -> tuple[str, ...]:
     values = [
         _repo_model_name(_repo_id_from_huggingface_url(candidate.huggingface_url) or ""),
         _strip_creator_prefix(candidate.name, candidate.creator_name),
@@ -1706,6 +1781,21 @@ def _ranked_hf_search_terms(candidate: RankedModelCandidate) -> list[str]:
     return terms
 
 
+def _list_gguf_author_search(hf_api: Any, author: str, search: str) -> list[Any]:
+    if author.casefold() == "unsloth":
+        return _list_unsloth_gguf_search(hf_api, search)
+    kwargs: dict[str, Any] = {
+        "author": author,
+        "search": search,
+        "limit": _HF_SEARCH_LIMIT,
+    }
+    try:
+        return list(hf_api.list_models(**kwargs))
+    except TypeError:
+        # Older huggingface_hub releases lack author/expand; retry unscoped.
+        return list(hf_api.list_models(search=search, limit=_HF_SEARCH_LIMIT))
+
+
 def _list_unsloth_gguf_search(hf_api: Any, search: str) -> list[Any]:
     """Run one Unsloth-scoped Hub search with lightweight result rows.
 
@@ -1733,12 +1823,23 @@ def _has_strong_unsloth_gguf_match(
 ) -> bool:
     """Return True once an exact-token Unsloth GGUF match is available."""
 
+    return _has_strong_gguf_match(candidate, rows, "unsloth")
+
+
+def _has_strong_gguf_match(
+    candidate: RankedModelCandidate,
+    rows: Sequence[Any],
+    author: str,
+) -> bool:
+    """Return True once an exact-token GGUF match for ``author`` is available."""
+
+    prefix = author.casefold() + "/"
     for row in rows:
         repo_id = _repo_id_from_hf_row(row)
         repo_key = repo_id.casefold()
         if (
             not repo_id
-            or not repo_key.startswith("unsloth/")
+            or not repo_key.startswith(prefix)
             or not repo_key.endswith("-gguf")
         ):
             continue
@@ -1937,7 +2038,8 @@ def _verified_mtp_variant(
     ):
         return None
     variant_repo = f"{repo_id[:-5]}-MTP-GGUF"
-    unsloth_index = _ACTIVE_UNSLOTH_GGUF_INDEX.get()
+    indexes = _ACTIVE_GGUF_AUTHOR_INDEXES.get()
+    unsloth_index = indexes.get("unsloth") if indexes is not None else None
     if unsloth_index is not None and variant_repo.casefold() not in unsloth_index.repos_lower:
         return None
     request_budget = budget if budget is not None else UnlimitedBudget()

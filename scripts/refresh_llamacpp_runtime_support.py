@@ -20,9 +20,9 @@ from llm_launchpad.core.runtime_support import (
 )
 
 
-DEFAULT_SOURCE_REVISION = "d3c3e242c16b8cbf51400fad410cd69b22d64f35"
-DEFAULT_IMAGE_DIGEST = "sha256:ae96e52f8b2106ea82bad786ee2d08bb9b0a8c93403df9c27ae1bf065a118089"
-DEFAULT_RUNTIME_BUILD = "b12464"
+DEFAULT_SOURCE_REVISION = "79513e8fbb9d1d668b5d5f085789576aa077b061"
+DEFAULT_IMAGE_DIGEST = "sha256:be3d4d956db624268f4d5cbe265b699a2b24c0c23e3fb24e578dcae5b06c89d5"
+DEFAULT_RUNTIME_BUILD = "b13499"
 DEFAULT_OUTPUT = (
     Path(__file__).resolve().parents[1]
     / "llm_launchpad"

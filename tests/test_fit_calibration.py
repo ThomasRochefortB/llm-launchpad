@@ -20,7 +20,7 @@ from llm_launchpad.protocol.models import (
 _MIB = 1024**2
 _ARTIFACT = GgufArtifact("a" * 40, (("model-UD-Q2_K_XL.gguf", 117_000_000_000),))
 _MEMORY = MemoryEstimate(109.0, 21.28, 0.5, 0, 0, 130.78, total_layer_count=45)
-_BUILD = "0.00.096.528 I cmn common_param: common_params_print_info: build 12464 (d3c3e242c) with GNU 13.3.0"
+_BUILD = "0.00.096.528 I cmn common_param: common_params_print_info: build 13499 (79513e8fb) with GNU 13.3.0"
 _DEVICE_ROWS = (
     "0.01.823.408 I common_params_fit_impl:   - CUDA0 (NVIDIA A100-SXM4-80GB): "
     "81152 total, 78810 used, 1839 free vs. target of 4096",
@@ -39,7 +39,7 @@ def _placement(**overrides) -> PlacementAssessment:
         "revision": None,
         "artifact": _ARTIFACT,
         "quant": "UD-Q2_K_XL",
-        "runtime_id": "llama.cpp-b12464-cuda12",
+        "runtime_id": "llama.cpp-b13499-cuda12",
         "provider": ComputeProvider.MODAL,
         "requirements": serving_requirements(1_048_576),
         "tuning": RuntimeTuning(),
@@ -110,7 +110,7 @@ class FitCalibrationTests(unittest.TestCase):
                 (marker, _BUILD, _DEVICE_ROWS[0].replace("4096", "2048"), _DEVICE_ROWS[1], _PROJECTION),
                 (marker, _BUILD, *[line.replace("A100-SXM4", "H100") for line in _DEVICE_ROWS], _PROJECTION),
                 (marker, *_DEVICE_ROWS, _PROJECTION),
-                (marker, _BUILD.replace("d3c3e242c", "ccccccccc"), *_DEVICE_ROWS, _PROJECTION),
+                (marker, _BUILD.replace("79513e8fb", "ccccccccc"), *_DEVICE_ROWS, _PROJECTION),
                 (marker, _BUILD, "failed to measure the memory of the extra model, fitting without it",
                  *_DEVICE_ROWS, _PROJECTION),
             ):
