@@ -43,6 +43,14 @@ dependencies = [
   "opentelemetry-api>=1.45.1,<2",
   "PyJWT>=2.15.1,<3",
   "urllib3>=2.8.0,<3",
+  # orjson (pulled in transitively by prime -> prime-traces) has unpatched
+  # critical vulnerabilities (PYSEC-2026-4403..4406 / CVE-2026-111182): no
+  # fixed release exists and the maintainer is unresponsive. meteorjson is
+  # Trail of Bits' patched, API-compatible fork; its [orjson] extra installs
+  # an import shim so prime-traces' `import orjson` keeps working, and the
+  # [tool.uv] exclude-dependencies setting below keeps orjson out of the lock.
+  # Drop both once prime-traces no longer depends on orjson.
+  "meteorjson[orjson]>=3.13.0",
 ]
 
 [project.optional-dependencies]
@@ -83,6 +91,11 @@ dev = [
     "ruff>=0.11.0",
     "ty>=0.0.17",
 ]
+
+[tool.uv]
+# Keep the vulnerable orjson out of the lockfile entirely; the
+# meteorjson[orjson] shim above provides the `orjson` module at runtime.
+exclude-dependencies = ["orjson"]
 
 [tool.pytest.ini_options]
 addopts = [
