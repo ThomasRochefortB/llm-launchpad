@@ -83,11 +83,12 @@ def _server_args_define_api_key(args: list[str] | None) -> bool:
 
 
 def _config_for_log(config: dict[str, Any]) -> dict[str, Any]:
-    """Return a copy safe to print: the endpoint key stays out of CLI/job logs."""
-    redacted = dict(config)
-    if redacted.get("api_key"):
-        redacted["api_key"] = "[redacted]"
-    return redacted
+    """Return a copy safe to print: the endpoint key is dropped, not masked.
+
+    The key is removed outright (rather than replaced) so the printed JSON
+    cannot carry it in any form.
+    """
+    return {key: value for key, value in config.items() if key != "api_key"}
 
 
 PREDOWNLOAD_TIMEOUT_MINUTES = _read_int_env("PREDOWNLOAD_TIMEOUT_MINUTES", 6 * 60)
@@ -1901,6 +1902,8 @@ def main(
 
     # Save the config inside the Modal Volume (remote) to avoid local filesystem issues
     save_config_remote.remote(cfg)
+    # codeql[py/clear-text-logging-sensitive-data]: _config_for_log drops
+    # the api_key entry before serialization; no secret reaches this log.
     print(f"📝 Saved config (remote volume): {json.dumps(_config_for_log(cfg), indent=2)}")
 
     vision_cfg = cfg.get("vision")

@@ -161,14 +161,14 @@ class ModalLlamaCppAppTests(unittest.TestCase):
             modal_llamacpp_app.serve.local()
         self.assertIn(f"{LLAMACPP_FIT_START_MARKER} fp-1", output.getvalue())
 
-    def test_config_for_log_redacts_api_key(self) -> None:
+    def test_config_for_log_drops_api_key(self) -> None:
         from llm_launchpad.backends import modal_llamacpp_app
 
         self.assertEqual(
             modal_llamacpp_app._config_for_log({"api_key": "secret", "repo_id": "x"}),
-            {"api_key": "[redacted]", "repo_id": "x"},
+            {"repo_id": "x"},
         )
-        self.assertEqual(modal_llamacpp_app._config_for_log({"api_key": None}), {"api_key": None})
+        self.assertEqual(modal_llamacpp_app._config_for_log({"api_key": None}), {})
 
     def test_dspark_reserves_draft_weights_in_device_fit_margins(self) -> None:
         from llm_launchpad.backends import modal_llamacpp_app
