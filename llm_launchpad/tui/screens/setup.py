@@ -17,7 +17,7 @@ from ..visual import screen_title
 
 _SETUP_COMMANDS = {
     ComputeProvider.MODAL: "modal setup",
-    ComputeProvider.PRIME: "prime login",
+    ComputeProvider.PRIME: "llm-launchpad prime-auth login",
     ComputeProvider.VAST: "llm-launchpad vast-auth login",
 }
 

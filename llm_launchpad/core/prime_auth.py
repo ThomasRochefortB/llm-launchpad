@@ -78,6 +78,48 @@ def load_prime_config(config_path: Path | None = None) -> PrimeConfig:
     )
 
 
+def normalize_prime_api_key(value: str) -> str:
+    """Validate a key before it is persisted or sent as an HTTP header."""
+    key = value.strip()
+    if not key or any(ord(char) < 33 or ord(char) > 126 for char in key):
+        raise ValueError("A non-empty Prime API key without whitespace is required.")
+    return key
+
+
+def save_prime_api_key(api_key: str, config_path: Path | None = None) -> Path:
+    """Store a key in ``~/.prime/config.json``, preserving other settings.
+
+    This is the write ``prime login`` performed; Launchpad's own auth reads
+    the same file (and ``PRIME_API_KEY``, which takes precedence).
+    """
+    from .json_store import write_json_atomic
+
+    target = config_path or PRIME_CONFIG_PATH
+    payload = _read_json_object(target)
+    payload["api_key"] = normalize_prime_api_key(api_key)
+    write_json_atomic(target, payload, indent=2, newline=True)
+    return target
+
+
+def clear_prime_api_key(config_path: Path | None = None) -> bool:
+    """Remove the stored key, leaving other config (environments, ids) intact."""
+    from .json_store import write_json_atomic
+
+    target = config_path or PRIME_CONFIG_PATH
+    try:
+        payload = json.loads(target.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return False
+    if not isinstance(payload, dict) or not payload.get("api_key"):
+        return False
+    payload.pop("api_key", None)
+    if payload:
+        write_json_atomic(target, payload, indent=2, newline=True)
+    else:
+        target.unlink(missing_ok=True)
+    return True
+
+
 def get_prime_auth_status(config_path: Path | None = None) -> PrimeAuthStatus:
     """Return whether a Prime API key is available locally."""
 

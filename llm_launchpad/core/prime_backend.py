@@ -232,7 +232,7 @@ class PrimeBackend:
 
     def preflight(self) -> tuple[bool, str]:
         if not self.config.api_key:
-            return False, "Prime authentication missing. Run: prime login"
+            return False, "Prime authentication missing. Run: llm-launchpad prime-auth login"
         try:
             self._request("GET", "/pods", params={"offset": 0, "limit": 1})
         except PrimeApiError as exc:

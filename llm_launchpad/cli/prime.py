@@ -9,9 +9,74 @@ existed on the backend, and no command reached it.
 
 from __future__ import annotations
 
+import os
+import sys
+
 import typer
 
+prime_auth_app = typer.Typer(help="Manage Prime Intellect credentials.")
 prime_disks_app = typer.Typer(help="Inspect and remove persistent Prime cache disks.")
+
+
+@prime_auth_app.command("login")
+def prime_login(
+    key_stdin: bool = typer.Option(False, "--key-stdin", help="Read the key from standard input."),
+) -> None:
+    """Store a Prime API key in ~/.prime/config.json; prompt with hidden input by default."""
+    from ..core.prime_auth import normalize_prime_api_key, save_prime_api_key
+
+    key = sys.stdin.read() if key_stdin else typer.prompt("Prime API key", hide_input=True)
+    try:
+        path = save_prime_api_key(normalize_prime_api_key(key))
+    except (ValueError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo(f"Prime API key stored at {path}.")
+    if os.getenv("PRIME_API_KEY", "").strip():
+        typer.echo("PRIME_API_KEY takes precedence over the stored key.")
+
+
+@prime_auth_app.command("status")
+def prime_status(
+    local: bool = typer.Option(False, "--local", help="Show credential presence without contacting Prime."),
+) -> None:
+    """Show whether a Prime API key is configured, verifying it unless --local is given."""
+    from ..core.prime_auth import get_prime_auth_status, load_prime_config
+
+    status = get_prime_auth_status()
+    if not status.authenticated:
+        typer.echo("No Prime API key configured. Run llm-launchpad prime-auth login.", err=True)
+        raise typer.Exit(code=1)
+    if local:
+        source = "PRIME_API_KEY" if os.getenv("PRIME_API_KEY", "").strip() else "stored"
+        typer.echo(f"Prime API key configured ({source}); not verified.")
+        return
+    from ..core.prime_backend import PrimeBackend
+
+    try:
+        ok, message = PrimeBackend(config=load_prime_config()).preflight()
+    except Exception as exc:
+        typer.echo(f"Error: Prime verification failed: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    if not ok:
+        typer.echo(f"Error: Prime verification failed: {message or 'unknown error'}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("Prime API key verified.")
+
+
+@prime_auth_app.command("logout")
+def prime_logout() -> None:
+    """Remove the stored Prime API key; environment keys and other config stay intact."""
+    from ..core.prime_auth import clear_prime_api_key, get_prime_auth_status
+
+    try:
+        removed = clear_prime_api_key()
+    except (ValueError, OSError) as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    typer.echo("Removed stored Prime API key." if removed else "No stored Prime API key to remove.")
+    if get_prime_auth_status().authenticated:
+        typer.echo("A key remains configured via PRIME_API_KEY.")
 
 
 def _backend():  # type: ignore[no-untyped-def]

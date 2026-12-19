@@ -86,7 +86,7 @@ def run_doctor_checks(
         prime_readiness = check_prime_readiness(verify=True)
     except Exception as exc:  # pragma: no cover - defensive around auth probing
         checks.append(
-            DoctorCheck(name="Prime Intellect auth", ok=False, required=False, detail=str(exc), hint="run: prime login (or set PRIME_API_KEY)")
+            DoctorCheck(name="Prime Intellect auth", ok=False, required=False, detail=str(exc), hint="run: llm-launchpad prime-auth login (or set PRIME_API_KEY)")
         )
         prime_available = False
     else:
@@ -120,7 +120,7 @@ def run_doctor_checks(
         name="Compute provider",
         ok=bool(configured),
         detail=", ".join(configured) if configured else "none verified",
-        hint="authenticate one: modal setup | prime login | llm-launchpad vast-auth login",
+        hint="authenticate one: modal setup | llm-launchpad prime-auth login | llm-launchpad vast-auth login",
     ))
 
     hf_status = get_huggingface_auth_status()

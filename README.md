@@ -32,7 +32,7 @@ Get up and running in five steps:
    ```bash
    modal setup
    # or
-   prime login
+   llm-launchpad prime-auth login
    # or
    llm-launchpad vast-auth login
    ```

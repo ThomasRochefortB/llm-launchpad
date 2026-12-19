@@ -755,7 +755,7 @@ class SetupScreenTests(unittest.IsolatedAsyncioTestCase):
                     )
                     for provider, command in (
                         ("Modal", "modal setup"),
-                        ("Prime Intellect", "prime login"),
+                        ("Prime Intellect", "llm-launchpad prime-auth login"),
                         ("Vast.ai", "llm-launchpad vast-auth login"),
                     ):
                         status = next(index for index, row in enumerate(rendered) if f"{provider} · Checking" in row)
