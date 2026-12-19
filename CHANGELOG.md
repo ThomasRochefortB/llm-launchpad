@@ -7,6 +7,22 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- Modal llama.cpp endpoints are no longer open to anyone who learns the URL. The Modal vLLM fix in 1.1.2 minted a token and passed it as `VLLM_API_KEY`, but the llama.cpp path took its configuration from a JSON file on the shared volume and forwarded nothing, so every `*.modal.run` llama.cpp endpoint served chat completions to any unauthenticated caller. `deploy_modal` now mints the same `secrets.token_urlsafe(32)` token for llama.cpp (including the non-deploy prep/switch path, whose local entrypoint rewrites the volume config), carries it by environment as `LLAMA_ARG_API_KEY` — the convention Prime's env-file already uses — and the entrypoint persists it into the volume config so the deployed web server enforces it after `modal deploy` runs without that env. `serve()` sets the env var and passes `--api-key` (unless a caller-supplied `--api-key` already does), with the key redacted from the printed command and from the saved-config log line. A caller-chosen key is kept. This closes the last of the four provider/runtime paths without a bearer token; existing endpoints deployed before this change keep their (absent) key until redeployed.
+
+### Added
+- `llm-launchpad prime-auth login|status|logout`, which stores, verifies and removes the Prime API key in `~/.prime/config.json` — the write `prime login` performed. Launchpad talked to the Prime REST API directly and never imported the `prime` package, so that package (and its `typer<0.26` pin) is no longer a dependency; `typer` is now unconstrained and the lock resolves 0.29.5. Every `prime login` hint in the CLI, TUI, `doctor` and docs now points at `prime-auth login`.
+- A supported Python facade, `llm_launchpad.Launchpad` (with `DeploymentConfig`, `BackendType` and `ComputeProvider` re-exported at package level), that drains `Orchestrator` event streams into plain lists for `deploy`, `warmup`, `status`, `logs`, `list_deployments` and `stop`.
+- A coverage floor in CI: pytest now runs with `--cov=llm_launchpad --cov-fail-under=80` (measured 85%).
+
+### Fixed
+- Fast Deploy memory calibrations are now recorded for Modal llama.cpp fits. `serve()` printed the fit-start marker only on the pinned-artifact path, so the calibration recorder stayed inactive through the `llama-fit-params` check on the ordinary planner path — a refused fit left nothing behind for the next placement. The marker is now printed before any fit output whenever a serving fingerprint is present.
+- `ty` now checks the whole package: the exclusions for `llm_launchpad/backends` and `llm_launchpad/core/hf_models.py` are removed. The 17 errors found were local typing issues (untyped dict accumulators, an `lru_cache`-style `cache_clear` monkey-patch, `HfApi` literal arguments), fixed without behavior changes.
+- The benchmark-disabled message now names the real blocker: AIPerf 0.15 fixed its Pillow pin but still requires `huggingface-hub<2.0`, conflicting with this project's huggingface-hub 2.x. The command construction and summary parsing are kept for re-enablement.
+
+### Changed
+- Extracted the Fast Deploy catalog cache serialization (profiles, tunings, memory estimates and the snapshot file) from `core/quick_deploy_refresh.py` into `core/quick_deploy_cache.py` (2,545 → 2,297 lines), re-exporting the helpers from the original module.
+
 ## [1.2.0] - 2026-11-24
 
 ### Added

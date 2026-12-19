@@ -85,7 +85,12 @@ dev = [
 ]
 
 [tool.pytest.ini_options]
-addopts = ["-n", "auto", "--maxprocesses=40", "--dist", "worksteal", "-p", "no:anyio"]
+addopts = [
+    "-n", "auto", "--maxprocesses=40", "--dist", "worksteal", "-p", "no:anyio",
+    # Ratchet floor: measured 85% on 2026-12-19; raise as coverage grows,
+    # never lower it to make a change pass.
+    "--cov=llm_launchpad", "--cov-fail-under=80",
+]
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 pythonpath = ["."]

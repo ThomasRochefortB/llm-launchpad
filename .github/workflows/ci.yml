@@ -79,7 +79,7 @@ jobs:
         run: uv sync --locked --group dev
 
       - name: Run pytest
-        run: uv run pytest
+        run: uv run pytest --cov-report=term
 
   build:
     name: Build package

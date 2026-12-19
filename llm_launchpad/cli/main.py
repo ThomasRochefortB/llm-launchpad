@@ -1205,7 +1205,7 @@ def benchmark(
     output_dir: str | None = typer.Option(None, help="Benchmark run output directory"),
     aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", help="Extra argument passed through to `aiperf profile`; repeat for multiple args")] = None,
 ) -> None:
-    """Benchmarking is temporarily unavailable pending dependency security updates."""
+    """Benchmarking is temporarily unavailable: AIPerf requires huggingface-hub <2.0."""
     typer.echo(BENCHMARK_UNAVAILABLE_REASON, err=True)
     raise typer.Exit(code=1)
 
