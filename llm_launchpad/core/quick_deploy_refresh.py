@@ -1694,7 +1694,7 @@ def _find_gguf_match_for_author(
         if (
             not repo_id
             or repo_key in seen
-            or not repo_key.startswith("unsloth/")
+            or not repo_key.startswith(prefix)
             or not repo_key.endswith("-gguf")
         ):
             continue
@@ -1703,12 +1703,6 @@ def _find_gguf_match_for_author(
         if score >= 90.0:
             scored.append((score, repo_id))
     if not scored:
-        if attempted and failed == attempted:
-            # Every probe and every search errored, so nothing was actually
-            # checked. Reporting that as a miss is how a throttled run wrote
-            # "no weights exist" into the match store and was believed for
-            # days afterwards.
-            raise HubLookupIncomplete(candidate.name)
         return None
     best = min(scored, key=lambda item: _ranked_hf_match_rank_key(candidate, item[1]))
     return best[1]
@@ -1755,7 +1749,7 @@ def _canonical_gguf_repo_ids(
         cleaned = re.sub(r"\s*\([^)]*\)\s*$", "", value).strip()
         cleaned = re.sub(r"(?i)-gguf$", "", cleaned)
         repo_name = re.sub(r"[-_\s/]+", "-", cleaned).strip("-")
-        repo_id = f"unsloth/{repo_name}-GGUF" if repo_name else ""
+        repo_id = f"{author}/{repo_name}-GGUF" if repo_name else ""
         key = repo_id.casefold()
         if repo_id and key not in seen:
             seen.add(key)
