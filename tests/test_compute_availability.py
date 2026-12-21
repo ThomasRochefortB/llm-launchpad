@@ -19,6 +19,7 @@ from llm_launchpad.core.compute_availability import (
 from llm_launchpad.core.llamacpp_planner import compile_server_args
 from llm_launchpad.core.quick_deploy import quick_deploy_recipe
 from llm_launchpad.core.modal_gpu import ModalGpuSpec
+from llm_launchpad.core.prime_auth import PrimeConfig
 from llm_launchpad.core.prime_backend import PrimeBackend, preferred_prime_offer_image
 from llm_launchpad.core.quick_deploy import QuickDeployProfile
 from llm_launchpad.protocol.enums import BackendType, ComputeProvider
@@ -94,13 +95,25 @@ class ComputeAvailabilityTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_public_prime_skips_retired_endpoint(self) -> None:
+        module = "llm_launchpad.core.compute_availability"
+        with (
+            patch(f"{module}.load_prime_config", return_value=PrimeConfig(api_key="test")),
+            patch(f"{module}.resolve_modal_cli_path", return_value=None),
+            patch.object(PrimeBackend, "list_offers") as offers,
+        ):
+            snapshot = load_compute_availability()
+        offers.assert_not_called()
+        self.assertFalse(snapshot.providers)
+        self.assertIn("Prime no longer offers new GPU pods", snapshot.errors[0])
+
     def test_load_records_authenticated_provider_when_fetch_fails(self) -> None:
         with patch(
             "llm_launchpad.core.compute_availability.resolve_modal_cli_path",
             return_value=None,
         ), patch(
-            "llm_launchpad.core.compute_availability.get_prime_auth_status",
-            return_value=SimpleNamespace(authenticated=True),
+            "llm_launchpad.core.compute_availability.load_prime_config",
+            return_value=PrimeConfig(api_key="test", base_url="https://private.example"),
         ), patch.object(
             PrimeBackend,
             "list_offers",
@@ -116,8 +129,8 @@ class ComputeAvailabilityTests(unittest.TestCase):
             "llm_launchpad.core.compute_availability.resolve_modal_cli_path",
             return_value="/usr/bin/modal",
         ), patch(
-            "llm_launchpad.core.compute_availability.get_prime_auth_status",
-            return_value=SimpleNamespace(authenticated=False),
+            "llm_launchpad.core.compute_availability.load_prime_config",
+            return_value=PrimeConfig(api_key="test"),
         ), patch(
             "llm_launchpad.core.compute_availability.fetch_modal_gpu_catalog",
             return_value=[ModalGpuSpec("H100", price_per_hour_usd=3.95)],
@@ -125,6 +138,7 @@ class ComputeAvailabilityTests(unittest.TestCase):
             snapshot = load_compute_availability()
 
         self.assertEqual(snapshot.providers, (ComputeProvider.MODAL,))
+        self.assertFalse(snapshot.errors)
         self.assertEqual(snapshot.configurations[0].gpu_type, "H100 80GB")
 
     def test_partial_snapshot_publishes_fast_provider_while_modal_is_pending(self) -> None:
@@ -143,7 +157,7 @@ class ComputeAvailabilityTests(unittest.TestCase):
         module = "llm_launchpad.core.compute_availability"
         with (
             patch(f"{module}.resolve_modal_cli_path", return_value="/usr/bin/modal"),
-            patch(f"{module}.get_prime_auth_status", return_value=SimpleNamespace(authenticated=True)),
+            patch(f"{module}.load_prime_config", return_value=PrimeConfig(api_key="test", base_url="https://private.example")),
             patch(f"{module}.fetch_modal_gpu_catalog", side_effect=modal_catalog),
             patch.object(PrimeBackend, "list_offers", return_value=[_prime_offer()]),
         ):
@@ -179,8 +193,8 @@ class ComputeAvailabilityTests(unittest.TestCase):
             "llm_launchpad.core.compute_availability.resolve_modal_cli_path",
             return_value="/usr/bin/modal",
         ), patch(
-            "llm_launchpad.core.compute_availability.get_prime_auth_status",
-            return_value=SimpleNamespace(authenticated=True),
+            "llm_launchpad.core.compute_availability.load_prime_config",
+            return_value=PrimeConfig(api_key="test", base_url="https://private.example"),
         ), patch(
             "llm_launchpad.core.compute_availability.fetch_modal_gpu_catalog",
             return_value=[ModalGpuSpec("H100", price_per_hour_usd=3.95)],

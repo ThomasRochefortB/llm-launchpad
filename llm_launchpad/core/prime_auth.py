@@ -25,6 +25,11 @@ class PrimeConfig:
     ssh_key_path: str | None = None
     context: str = "production"
 
+    @property
+    def supports_pod_creation(self) -> bool:
+        # Prime removed availability and pod creation; compatible private APIs may retain them.
+        return self.base_url.rstrip("/").lower() != DEFAULT_PRIME_BASE_URL
+
 
 @dataclass(frozen=True)
 class PrimeAuthStatus:

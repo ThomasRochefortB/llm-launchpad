@@ -532,9 +532,16 @@ class PrimeBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(PrimeApiError, "Image is not compatible"):
             backend._request("POST", "/pods", json_payload={})
 
-    def test_list_offers_uses_documented_paginated_gpu_endpoint(self) -> None:
-        session = _FakeSession([_FakeResponse(200, {"items": [_offer_payload()], "totalCount": 1})])
+    def test_public_prime_explains_retired_gpu_offers(self) -> None:
+        session = _FakeSession([])
         backend = PrimeBackend(PrimeConfig(api_key="secret"), session=session)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(PrimeApiError, "Prime no longer offers new GPU pods"):
+            backend.list_offers()
+        self.assertFalse(session.calls)
+
+    def test_list_offers_uses_legacy_paginated_gpu_endpoint(self) -> None:
+        session = _FakeSession([_FakeResponse(200, {"items": [_offer_payload()], "totalCount": 1})])
+        backend = PrimeBackend(PrimeConfig(api_key="secret", base_url="https://private.example"), session=session)  # type: ignore[arg-type]
         offers = backend.list_offers(gpu_type="H100_80GB", gpu_count=1, region="canada")
         self.assertEqual(len(offers), 1)
         self.assertTrue(str(session.calls[0]["url"]).endswith("/api/v1/availability/gpus"))
@@ -560,7 +567,7 @@ class PrimeBackendTests(unittest.TestCase):
                 )
             ]
         )
-        backend = PrimeBackend(PrimeConfig(api_key="secret"), session=session)  # type: ignore[arg-type]
+        backend = PrimeBackend(PrimeConfig(api_key="secret", base_url="https://private.example"), session=session)  # type: ignore[arg-type]
 
         offers = backend.list_offers(region="CA")
 
@@ -588,7 +595,7 @@ class PrimeBackendTests(unittest.TestCase):
                 )
             ]
         )
-        backend = PrimeBackend(PrimeConfig(api_key="secret"), session=session)  # type: ignore[arg-type]
+        backend = PrimeBackend(PrimeConfig(api_key="secret", base_url="https://private.example"), session=session)  # type: ignore[arg-type]
 
         offers = backend.list_offers()
 

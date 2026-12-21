@@ -3,7 +3,7 @@
 Benchmarking is temporarily unavailable: AIPerf still requires `huggingface-hub <2.0`.
 The `benchmark` extra currently installs no additional packages.
 
-<p align="center">Spin up personal LLM endpoints on Modal, Prime Intellect, or Vast.ai</p>
+<p align="center">Spin up personal LLM endpoints on Modal or Vast.ai</p>
 <p align="center">
   <img src="docs/assets/llm_launchpad_header.png" alt="LLM Launchpad header" width="900" />
 </p>
@@ -14,7 +14,7 @@ The `benchmark` extra currently installs no additional packages.
 
 ## Prerequisites
 - **uv** for Python, environment, and CLI tool management (install with `curl -LsSf https://astral.sh/uv/install.sh | sh`)
-- A **Modal account**, a **Prime Intellect account**, a **Vast.ai account**, or any combination
+- A **Modal account** or a **Vast.ai account**
 - **Hugging Face account**
 - Optional: [OpenCode](https://github.com/anomalyco/opencode) (install with `curl -fsSL https://opencode.ai/install | bash`)
 
@@ -115,7 +115,11 @@ llm-launchpad stop --backend llamacpp --instance-name qwen3 --yes
 
 ## Prime Intellect
 
-Prime deploys use the cheapest matching fixed-price, secure on-demand offer,
+Prime [removed GPU availability and new pod creation](https://github.com/PrimeIntellect-ai/prime/pull/1318).
+Fast Deploy skips Prime's public API. Existing pods can still be managed.
+The following example requires a custom API that supports the legacy pod endpoints.
+
+Legacy Prime deploys use the cheapest matching fixed-price, secure on-demand offer,
 provision a portable Ubuntu runtime over SSH, and publish the endpoint through
 an HTTPS tunnel with bearer authentication:
 

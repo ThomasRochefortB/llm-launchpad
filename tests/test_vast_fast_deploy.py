@@ -9,6 +9,7 @@ from textual.widgets import OptionList
 
 from llm_launchpad.core.compute_availability import aggregate_compute_availability, load_compute_availability
 from llm_launchpad.core.modal_gpu import ModalGpuSpec
+from llm_launchpad.core.prime_auth import PrimeConfig
 from llm_launchpad.core.quick_deploy import QuickDeployModel
 from llm_launchpad.core.vast_auth import VastCredentials
 from llm_launchpad.core.vast_backend import VastApiError, parse_vast_offer, vast_offer_search_payload
@@ -279,7 +280,7 @@ class VastAvailabilityTests(unittest.TestCase):
         for patcher in (
             patch("llm_launchpad.core.compute_availability.resolve_modal_cli_path", return_value="modal"),
             patch("llm_launchpad.core.compute_availability.check_modal_readiness", return_value=SimpleNamespace(verified=True)),
-            patch("llm_launchpad.core.compute_availability.get_prime_auth_status", return_value=SimpleNamespace(authenticated=False)),
+            patch("llm_launchpad.core.compute_availability.load_prime_config", return_value=PrimeConfig()),
             patch("llm_launchpad.core.compute_availability.fetch_modal_gpu_catalog", return_value=[ModalGpuSpec("L4", price_per_hour_usd=0.8)]),
         ):
             patcher.start()

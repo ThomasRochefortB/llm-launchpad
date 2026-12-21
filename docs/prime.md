@@ -1,5 +1,10 @@
 # Prime Intellect provider
 
+Prime's public API no longer supports GPU offer discovery or new pod creation.
+Use Modal or Vast.ai for new deployments. Existing Prime pods can still be
+managed. The provisioning instructions below apply only to custom endpoints
+that support the legacy API.
+
 Prime Intellect support uses the REST API and the credentials written by
 `llm-launchpad prime-auth login` (`PRIME_API_KEY` takes precedence). Launchpad resolves the Prime
 runtime behind the provider adapter. Its default path provisions Prime's
