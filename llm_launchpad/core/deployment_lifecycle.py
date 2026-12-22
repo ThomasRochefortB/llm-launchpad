@@ -276,6 +276,7 @@ def effective_config_for_attempt(attempt: LifecycleAttempt) -> DeploymentConfig:
     # back to the Settings window and the runtime's default. A live Prime
     # certification armed a 1h watchdog for a requested 120s window.
     config.idle_shutdown_seconds = attempt.config.idle_shutdown_seconds
+    config.max_spend_usd = attempt.config.max_spend_usd
     config.max_concurrent_sequences = attempt.config.max_concurrent_sequences
     config.tool_calling = attempt.config.tool_calling
     config.dspark_draft = attempt.config.dspark_draft

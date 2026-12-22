@@ -171,6 +171,7 @@ def _build_deployment_config_for_placement(
         gguf_architecture=inspection.architecture,
         price_per_hour_usd=placement.hourly_cost_usd,
         idle_shutdown_seconds=spec.idle_shutdown_seconds,
+        max_spend_usd=spec.max_spend_usd,
         provider_options=provider_options,
     )
 

@@ -8,6 +8,7 @@ from functools import lru_cache
 from html.parser import HTMLParser
 from importlib import resources
 import json
+import os
 import threading
 import time
 
@@ -194,8 +195,11 @@ def fetch_modal_gpu_catalog(
     timeout: float = 10.0,
     *,
     force_refresh: bool = False,
+    allow_bundled_fallback: bool = False,
 ) -> list[ModalGpuSpec]:
-    """Fetch Modal GPU metadata with a shared TTL cache and stale fallback."""
+    """Fetch Modal GPU metadata with a shared TTL cache, stale fallback, and optional bundled catalog."""
+    if os.environ.get("LLM_LAUNCHPAD_OFFLINE_MODAL_CATALOG", "").strip().lower() in {"1", "true", "yes"}:
+        return bundled_modal_gpu_catalog()
 
     cache_key = (gpu_guide_url, pricing_url)
     now = time.monotonic()
@@ -244,11 +248,17 @@ def fetch_modal_gpu_catalog(
             flight.error = exc
             raise
         if stale_catalog is None or is_shutting_down():
-            flight.error = exc
-            raise
-        assert cached is not None
-        catalog = tuple(replace(item, stale_since=item.stale_since or cached[0]) for item in stale_catalog)
-        cache_timestamp = cached[0]
+            if allow_bundled_fallback and not is_shutting_down():
+                now_ts = time.monotonic()
+                catalog = tuple(replace(item, stale_since=now_ts) for item in bundled_modal_gpu_catalog())
+                cache_timestamp = now_ts
+            else:
+                flight.error = exc
+                raise
+        else:
+            assert cached is not None
+            catalog = tuple(replace(item, stale_since=item.stale_since or cached[0]) for item in stale_catalog)
+            cache_timestamp = cached[0]
     finally:
         with _CATALOG_LOCK:
             if flight.error is None and "catalog" in locals():

@@ -612,6 +612,7 @@ class DeploymentConfig:
     # Seconds without a request before a Vast rental or Prime pod deletes
     # itself; None defers to the user's setting, 0 turns it off.
     idle_shutdown_seconds: int | None = None
+    max_spend_usd: float | None = None
 
     # How many sequences the runtime decodes at once. Left to the image, this
     # differs per provider -- and on a hybrid model a default above the
