@@ -70,9 +70,10 @@ from ..protocol.events import (
 from ..protocol.models import DeploymentConfig, EndpointInfo, PrimeProviderOptions, VastProviderOptions
 from .jobs import jobs_app
 from .prime import prime_auth_app, prime_disks_app
+from .proxy import proxy_app, proxy_status
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
-app = typer.Typer(help="llm-launchpad CLI - configure and deploy LLM backends on Modal.", invoke_without_command=True)
+app = typer.Typer(help="llm-launchpad CLI - serve personal LLM endpoints via one local OpenAI & Anthropic gateway.", invoke_without_command=True)
 opencode_app = typer.Typer(help="OpenCode integration commands.")
 app.add_typer(opencode_app, name="opencode")
 app.add_typer(vast_auth_app, name="vast-auth")
@@ -80,6 +81,7 @@ app.add_typer(vast_app, name="vast")
 app.add_typer(prime_auth_app, name="prime-auth")
 app.add_typer(prime_disks_app, name="prime-disks")
 app.add_typer(jobs_app, name="jobs")
+app.add_typer(proxy_app, name="proxy")
 
 
 def _version_callback(value: bool) -> None:
@@ -1132,6 +1134,14 @@ def warmup(
                 username=username,
             )
         _raise_on_failed_completion(event)
+
+
+@app.command("ps")
+def ps_command(
+    as_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON status."),
+) -> None:
+    """Show active endpoints registered on the local gateway with live tok/s and spend."""
+    proxy_status(as_json=as_json)
 
 
 @app.command("list")

@@ -102,6 +102,7 @@ def save_connection(
         "cached_at_epoch": time.time(),
     }
     _write(entries, path)
+    _sync_gateway_route(app_name, entries[app_name], path.parent / "gateway.db")
 
 
 def merge_connections(
@@ -377,6 +378,59 @@ def remove_connection(app_name: str, path: Path | None = None) -> None:
     entries = load_connection_entries(path)
     if entries.pop(app_name, None) is not None:
         _write(entries, path)
+    try:
+        from ..gateway.store import GatewayStore
+
+        GatewayStore(path.parent / "gateway.db").mark_stopped(app_name)
+    except Exception:
+        pass
+
+
+def _sync_gateway_route(app_name: str, entry: dict[str, Any], db_path: Path) -> None:
+    """Mirror a saved deployment connection into the local gateway route table."""
+    try:
+        from ..gateway.store import GatewayRoute, GatewayStore
+
+        base_url = str(entry.get("base_url") or "").strip()
+        model_id = str(entry.get("model_id") or "").strip()
+        if not base_url or not model_id:
+            return
+        alias = str(entry.get("instance_name") or "").strip() or app_name
+        vision = entry.get("vision")
+        verified_vision = bool(
+            isinstance(vision, dict)
+            and vision.get("enabled")
+            and str(vision.get("verification") or "").lower() == "verified"
+        )
+        reasoning = entry.get("reasoning")
+        reasoning_enabled = bool(isinstance(reasoning, dict) and reasoning.get("supported"))
+        raw_hourly = entry.get("price_per_hour_usd")
+        hourly = float(raw_hourly) if isinstance(raw_hourly, (int, float)) else None
+        raw_ctx = entry.get("max_context_tokens")
+        ctx = int(raw_ctx) if isinstance(raw_ctx, int) and raw_ctx > 0 else None
+        raw_out = entry.get("max_output_tokens")
+        out = int(raw_out) if isinstance(raw_out, int) and raw_out > 0 else None
+        GatewayStore(db_path).upsert_route(
+            GatewayRoute(
+                alias=alias,
+                app_name=app_name,
+                provider=str(entry.get("provider") or "modal"),
+                backend=str(entry.get("backend") or "llamacpp"),
+                resource_id=str(entry.get("resource_id") or ""),
+                upstream_url=base_url,
+                upstream_api_key=str(entry.get("api_key") or ""),
+                model_id=model_id,
+                display_name=str(entry.get("display_name") or model_id),
+                context_limit=ctx,
+                output_limit=out,
+                hourly_cost_usd=hourly,
+                verified_tools=str(entry.get("tool_calling") or "").lower() == "passed",
+                verified_vision=verified_vision,
+                reasoning_enabled=reasoning_enabled,
+            )
+        )
+    except Exception:
+        pass
 
 
 def update_vision_verification(app_name: str, url: str, vision: Any, path: Path | None = None) -> None:
