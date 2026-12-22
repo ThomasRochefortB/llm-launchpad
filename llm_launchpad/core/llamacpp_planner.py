@@ -146,17 +146,13 @@ def tuning_for_objective(
     Calibration evidence can replace this in future catalog revisions. These
     defaults use llama.cpp's unified KV cache: every slot advertises the full
     model context while concurrent requests share one dynamically allocated
-    pool instead of reserving a full worst-case context per slot.
+    pool instead of reserving a full worst-case context per slot. The slot
+    count comes from ``ServingObjective.parallel_slots`` so vLLM plans use
+    the same capacity per tier.
     """
 
-    parallel_slots = {
-        ServingObjective.INTERACTIVE: 1,
-        ServingObjective.GENERAL_PURPOSE: 4,
-        ServingObjective.THROUGHPUT: 8,
-        ServingObjective.BENCHMARK: 1,
-    }[objective]
     return RuntimeTuning(
-        parallel_slots=parallel_slots,
+        parallel_slots=objective.parallel_slots,
         batch_size=2048,
         ubatch_size=512,
         cache_type_k="f16",

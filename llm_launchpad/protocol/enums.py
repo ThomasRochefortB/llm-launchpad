@@ -46,10 +46,27 @@ class ServingObjective(str, Enum):
     @property
     def display_name(self) -> str:
         return {
-            ServingObjective.GENERAL_PURPOSE: "General purpose",
-            ServingObjective.INTERACTIVE: "Interactive",
-            ServingObjective.THROUGHPUT: "Throughput",
+            ServingObjective.INTERACTIVE: "Economy",
+            ServingObjective.GENERAL_PURPOSE: "Balanced",
+            ServingObjective.THROUGHPUT: "Performance",
             ServingObjective.BENCHMARK: "Benchmark",
+        }[self]
+
+    @property
+    def parallel_slots(self) -> int:
+        """Concurrent sequences this objective serves.
+
+        The tiers differ only in capacity: the model, its quantization and
+        its full context are the same on every tier. Coding agents run
+        subagents in the background while the parent keeps working, so even
+        the cheapest tier reserves two sequences -- one for the parent and
+        one for a child. Benchmarks measure one stream at a time.
+        """
+        return {
+            ServingObjective.INTERACTIVE: 2,
+            ServingObjective.GENERAL_PURPOSE: 4,
+            ServingObjective.THROUGHPUT: 6,
+            ServingObjective.BENCHMARK: 1,
         }[self]
 
 

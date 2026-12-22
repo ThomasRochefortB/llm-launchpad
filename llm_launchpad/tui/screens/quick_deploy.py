@@ -479,9 +479,9 @@ class QuickDeployScreen(CopyEnabledScreen):
                     yield Static("Optimize for", classes="form-label quick-advanced")
                     yield Select(
                         options=[
-                            ("General purpose (recommended)", ServingObjective.GENERAL_PURPOSE.value),
-                            ("Interactive", ServingObjective.INTERACTIVE.value),
-                            ("Throughput", ServingObjective.THROUGHPUT.value),
+                            ("Economy", ServingObjective.INTERACTIVE.value),
+                            ("Balanced (recommended)", ServingObjective.GENERAL_PURPOSE.value),
+                            ("Performance", ServingObjective.THROUGHPUT.value),
                             ("Benchmark", ServingObjective.BENCHMARK.value),
                         ],
                         value=self._objective.value,

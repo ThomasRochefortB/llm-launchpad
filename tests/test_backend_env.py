@@ -31,7 +31,7 @@ class BackendEnvTests(unittest.TestCase):
         env = ModalBackend.env_for_backend(
             DeploymentConfig(backend=BackendType.VLLM, model_name="Qwen/Qwen3-8B")
         )
-        self.assertEqual(env["MAX_NUM_SEQS"], "256")
+        self.assertEqual(env["MAX_NUM_SEQS"], "4")
         chosen = ModalBackend.env_for_backend(
             DeploymentConfig(
                 backend=BackendType.VLLM,

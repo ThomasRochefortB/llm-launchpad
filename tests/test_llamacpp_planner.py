@@ -42,6 +42,21 @@ from llm_launchpad.protocol.models import GgufArtifact, RuntimeAttestation, Runt
 
 
 class LlamaCppPlannerTests(unittest.TestCase):
+    def test_objectives_scale_slots_only(self) -> None:
+        # Tiers differ in capacity, never in model, quant or context. A
+        # coding agent's parent and one background subagent need two
+        # sequences; Balanced and Performance widen from there.
+        self.assertEqual(
+            {objective: tuning_for_objective(objective).parallel_slots
+             for objective in ServingObjective},
+            {
+                ServingObjective.INTERACTIVE: 2,
+                ServingObjective.GENERAL_PURPOSE: 4,
+                ServingObjective.THROUGHPUT: 6,
+                ServingObjective.BENCHMARK: 1,
+            },
+        )
+
     def test_canonical_args_preserve_full_context_with_parallel_slots(self) -> None:
         requirements = serving_requirements(131_072)
         tuning = tuning_for_objective(ServingObjective.GENERAL_PURPOSE)
@@ -366,8 +381,10 @@ class CatalogGgufLayoutTests(unittest.TestCase):
 
         retuned = retune_quick_deploy_plan(profile, plan, ServingObjective.THROUGHPUT)
         assert retuned.assessment is not None
-        self.assertEqual(retuned.assessment.memory.recurrent_gb, memory.recurrent_gb * 2)
-        self.assertEqual(retuned.assessment.memory.kv_cache_gb - memory.kv_cache_gb, memory.recurrent_gb)
+        # Performance reserves 6 slots against Balanced's 4, so the
+        # per-slot recurrent state grows by half, not double.
+        self.assertEqual(retuned.assessment.memory.recurrent_gb, memory.recurrent_gb * 1.5)
+        self.assertEqual(retuned.assessment.memory.kv_cache_gb - memory.kv_cache_gb, memory.recurrent_gb / 2)
         config = build_quick_deploy_config(profile, plan=plan, enable_speculative_decoding=False)
         assert config.placement_assessment is not None
         self.assertEqual(config.placement_assessment.memory.layer_cache_bytes[-1], 0)

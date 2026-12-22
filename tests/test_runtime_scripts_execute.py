@@ -345,7 +345,8 @@ class VastScriptExecutionTests(unittest.TestCase):
         argv = call["argv"]
         self.assertEqual(argv[:2], ["serve", "acme/model"])
         self.assertEqual(_flag(argv, "--max-model-len"), "32768")
-        self.assertEqual(_flag(argv, "--max-num-seqs"), "256")
+        self.assertEqual(_flag(argv, "--max-num-seqs"), "4")
+        self.assertIn("--enable-prefix-caching", argv)
         self.assertEqual(_flag(argv, "--served-model-name"), "acme-model")
         self.assertEqual(call["env"]["VLLM_API_KEY"], ENDPOINT_KEY)
         self.assertNotIn(ENDPOINT_KEY, argv)
