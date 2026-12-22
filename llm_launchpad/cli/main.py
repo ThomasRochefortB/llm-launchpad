@@ -72,6 +72,7 @@ from .connect import run_chat_command, run_connect_command, run_env_command
 from .jobs import jobs_app
 from .prime import prime_auth_app, prime_disks_app
 from .proxy import proxy_app, proxy_status
+from .up import run_discover_command, run_down_command, run_up_command
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
 app = typer.Typer(help="llm-launchpad CLI - serve personal LLM endpoints via one local OpenAI & Anthropic gateway.", invoke_without_command=True)
@@ -1135,6 +1136,79 @@ def warmup(
                 username=username,
             )
         _raise_on_failed_completion(event)
+
+
+@app.command("up")
+def up_command(
+    target: str = typer.Argument(..., help="Hugging Face repo ID, built-in preset, or launchpad.toml model alias."),
+    alias: str | None = typer.Option(None, "--alias", "-a", help="Local gateway model alias (defaults to repo slug)."),
+    engine: str | None = typer.Option(None, "--engine", "-e", help="Serving engine: auto, llamacpp, or vllm."),
+    quant: str | None = typer.Option(None, "--quant", "-q", help="GGUF quantization (e.g. Q4_K_M, UD-Q4_K_XL)."),
+    revision: str | None = typer.Option(None, "--revision", help="Optional Hugging Face commit/branch revision."),
+    ctx: int | None = typer.Option(None, "--ctx", min=1024, help="Served context length in tokens (default: 65536)."),
+    concurrency: int | None = typer.Option(None, "--concurrency", min=1, help="Target concurrent request slots (default: 4)."),
+    vision: VisionMode | None = typer.Option(None, "--vision", help="Image input: auto, on, or off."),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference: any, ssh://host, vast, prime, modal (comma-separated)."),
+    gpu: str | None = typer.Option(None, "--gpu", help="Optional GPU type filter (e.g. H100, RTX_4090, A100)."),
+    gpu_count: int | None = typer.Option(None, "--gpu-count", min=1, help="Optional GPU count filter."),
+    max_hourly: float | None = typer.Option(None, "--max-hourly", min=0.01, help="Maximum hourly compute rate (USD)."),
+    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard total spend cap (USD); auto-stops deployment when reached."),
+    idle_shutdown: str | None = typer.Option(None, "--idle", help="Idle shutdown window (e.g. 45m, 1h, off)."),
+    runtime_image: str | None = typer.Option(None, "--runtime-image", help="Custom container image or :latest tag for day-0 models."),
+    strict_arch: bool = typer.Option(False, "--strict-arch", help="Refuse GGUF architectures outside the bundled manifest."),
+    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Explicit path to a launchpad.toml file."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Inspect model and rank live placements without deploying."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
+    no_proxy: bool = typer.Option(False, "--no-proxy", help="Do not start the local gateway daemon automatically."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output."),
+    debug_logs: bool = typer.Option(False, "--debug-logs", help="Show raw provider logs instead of summarized progress."),
+) -> None:
+    """Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway."""
+    from pathlib import Path
+
+    run_up_command(
+        target,
+        alias=alias,
+        engine=engine,
+        quant=quant,
+        revision=revision,
+        context_tokens=ctx,
+        concurrency=concurrency,
+        vision=vision,
+        provider=provider,
+        gpu_type=gpu,
+        gpu_count=gpu_count,
+        max_hourly_usd=max_hourly,
+        max_spend_usd=max_spend,
+        idle_shutdown=idle_shutdown,
+        runtime_image=runtime_image,
+        strict_arch=strict_arch,
+        manifest_path=Path(manifest) if manifest else None,
+        dry_run=dry_run,
+        yes=yes,
+        no_proxy=no_proxy,
+        as_json=as_json,
+        debug_logs=debug_logs,
+    )
+
+
+@app.command("down")
+def down_command(
+    alias: str = typer.Argument(..., help="Gateway model alias or app name to stop."),
+    delete_disk: bool = typer.Option(False, "--delete-disk", help="Also delete attached Prime persistent cache disks."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
+) -> None:
+    """Stop a deployment by alias, report session spend, and optionally delete storage."""
+    run_down_command(alias, delete_disk=delete_disk, yes=yes)
+
+
+@app.command("discover")
+def discover_command(
+    limit: int = typer.Option(10, min=1, max=50, help="Number of ranked open-weight models to display."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Browse top open-weight models ranked by the Artificial Analysis Intelligence Index."""
+    run_discover_command(limit=limit, as_json=as_json)
 
 
 @app.command("connect")

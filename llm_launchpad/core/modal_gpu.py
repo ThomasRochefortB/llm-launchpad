@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from html.parser import HTMLParser
+from importlib import resources
+import json
 import threading
 import time
 
@@ -110,6 +113,29 @@ def modal_gpu_count_options(gpu_type: str) -> tuple[int, ...]:
     """Supported card counts per Modal container for a known GPU type."""
     limit = modal_gpu_count_limit(gpu_type)
     return tuple(count for count in _MODAL_GPU_COUNT_LADDER if count <= limit)
+
+
+@lru_cache(maxsize=1)
+def load_bundled_modal_prices() -> dict[str, float]:
+    """Return bundled versioned Modal per-GPU hourly rates without scraping HTML."""
+    resource = resources.files("llm_launchpad.data").joinpath("modal_gpus.json")
+    payload = json.loads(resource.read_text(encoding="utf-8"))
+    gpus = payload.get("gpus") if isinstance(payload, dict) else None
+    if not isinstance(gpus, dict):
+        return {}
+    prices: dict[str, float] = {}
+    for sku, info in gpus.items():
+        if isinstance(info, dict) and isinstance(info.get("hourly_usd"), (int, float)):
+            prices[str(sku)] = float(info["hourly_usd"])
+    return prices
+
+
+def bundled_modal_gpu_catalog() -> list[ModalGpuSpec]:
+    """Return bundled Modal GPU catalog entries for offline or scrape-fallback use."""
+    return [
+        ModalGpuSpec(value=sku, price_per_hour_usd=price)
+        for sku, price in load_bundled_modal_prices().items()
+    ]
 
 
 @dataclass(frozen=True)
