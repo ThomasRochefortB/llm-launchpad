@@ -18,13 +18,23 @@ from .hf_download import hf_download_env
 # landed. On a hybrid model that is not a tuning difference: each decode
 # sequence holds a recurrent-state block, and a default above the blocks the
 # GPU can hold refuses to start, which is how Qwen3.8 27B served on two
-# providers and could not start on the third.
-DEFAULT_VLLM_MAX_NUM_SEQS = 256
+# providers and could not start on the third. Launchpad therefore serves
+# the tier's slot count instead (``ServingObjective.parallel_slots``),
+# falling back to the Balanced tier's four when no objective is set.
+# ``max_num_seqs`` is a cap, not a KV reservation: the available KV blocks
+# still bind how many long contexts actually run at once.
+DEFAULT_VLLM_MAX_NUM_SEQS = 4
 
 
 def vllm_max_num_seqs(config: DeploymentConfig) -> int:
     """Return the concurrency this deployment serves, defaulted portably."""
-    return positive_int(config.max_concurrent_sequences) or DEFAULT_VLLM_MAX_NUM_SEQS
+    if explicit := positive_int(config.max_concurrent_sequences):
+        return explicit
+    if config.runtime_tuning is not None:
+        return positive_int(config.runtime_tuning.parallel_slots) or DEFAULT_VLLM_MAX_NUM_SEQS
+    if config.serving_requirements is not None:
+        return config.serving_requirements.objective.parallel_slots
+    return DEFAULT_VLLM_MAX_NUM_SEQS
 
 
 def vllm_serve_args(config: DeploymentConfig, *, host: str, port: int) -> tuple[str, ...]:
@@ -56,6 +66,11 @@ def vllm_serve_args(config: DeploymentConfig, *, host: str, port: int) -> tuple[
     if context_tokens:
         args.extend(["--max-model-len", str(context_tokens)])
     args.extend(["--max-num-seqs", str(vllm_max_num_seqs(config))])
+    # Coding agents resend long shared histories; prefix caching reuses
+    # their KV instead of re-prefilling. It is on by default for generative
+    # models, but say so explicitly so every pinned vLLM version behaves
+    # the same.
+    args.append("--enable-prefix-caching")
     if config.mm_processor_kwargs:
         args.extend(["--mm-processor-kwargs", config.mm_processor_kwargs])
     if config.model_revision:

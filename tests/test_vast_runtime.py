@@ -248,7 +248,8 @@ class VastVllmRuntimeTests(unittest.TestCase):
 
     def test_vllm_script_states_its_own_concurrency(self) -> None:
         """Vast pins a newer vLLM whose default refuses to start a hybrid model."""
-        self.assertIn("--max-num-seqs 256", vast_runtime_script(self.vllm()))
+        self.assertIn("--max-num-seqs 4", vast_runtime_script(self.vllm()))
+        self.assertIn("--enable-prefix-caching", vast_runtime_script(self.vllm()))
         self.assertIn(
             "--max-num-seqs 16",
             vast_runtime_script(self.vllm(max_concurrent_sequences=16)),

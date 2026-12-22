@@ -111,7 +111,8 @@ class HybridModelSupportTests(unittest.TestCase):
                 config = build_quick_deploy_config(profile, plan=plans[0])
                 self.assertEqual(config.max_context_tokens, 1048576)
                 retuned = retune_quick_deploy_plan(profile, plans[0], ServingObjective.THROUGHPUT)
-                self.assertAlmostEqual(retuned.assessment.memory.recurrent_gb, profile.memory_estimate.recurrent_gb * 2, places=5)
+                # Performance reserves 6 slots against Balanced's 4.
+                self.assertAlmostEqual(retuned.assessment.memory.recurrent_gb, profile.memory_estimate.recurrent_gb * 1.5, places=5)
                 if profile.gguf_architecture == "glm5next":
                     self.assertFalse(retuned.recipe.runtime_tuning.flash_attention)
 
