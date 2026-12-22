@@ -311,7 +311,41 @@ def _frontier_tiers(
                 also=tuple(extra),
             )
         )
-    return tuple(tiers), cheapest
+    # Two distinct placements that cost and run the same within the margin
+    # read as one row duplicated, not as a choice. Collapse them, folding
+    # the dropped role into the survivor's ``also`` so it is still named.
+    merged: list[ServingTier] = []
+    for tier in tiers:
+        for index, kept in enumerate(merged):
+            if _tier_equivalent(kept, tier, objective):
+                also = tuple(dict.fromkeys((*kept.also, tier.key, *tier.also)))
+                parts = [text for text in (_also_clause(also), _describe_tradeoff(kept.plan, cheapest, objective)) if text]
+                merged[index] = replace(kept, tradeoff=" · ".join(parts) if parts else None, also=also)
+                break
+        else:
+            merged.append(tier)
+    return tuple(merged), cheapest
+
+
+def _within_margin(left: float, right: float) -> bool:
+    """Whether two values are the same within ``_MEANINGFUL_MARGIN``."""
+
+    if left == right:
+        return True
+    if left <= 0.0 or right <= 0.0:
+        return False
+    ratio = left / right
+    return 1.0 - _MEANINGFUL_MARGIN <= ratio <= 1.0 + _MEANINGFUL_MARGIN
+
+
+def _tier_equivalent(left: ServingTier, right: ServingTier, objective: ServingObjective) -> bool:
+    """Whether two tiers are indistinguishable on price and speed."""
+
+    left_price = _comparison_price(left.plan)
+    right_price = _comparison_price(right.plan)
+    if left_price is None or right_price is None or not _within_margin(left_price, right_price):
+        return False
+    return _within_margin(_throughput(left.plan, objective), _throughput(right.plan, objective))
 
 
 def _saver_tier(

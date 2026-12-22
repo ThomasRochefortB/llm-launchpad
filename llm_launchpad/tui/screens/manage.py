@@ -425,12 +425,16 @@ _ENDPOINT_COLUMNS = (
     AdaptiveColumn.visible("backend", "runtime", _endpoint_backend_display, _WIDE, _STANDARD),
     AdaptiveColumn.visible("state", "state", _styled_state_cell, _WIDE, _STANDARD, _COMPACT, _MINIMAL),
     # What the endpoint serves: the column that tells two rows apart, and the
-    # one that uses the width the four short columns leave empty.
-    AdaptiveColumn.visible("model", "model", lambda row: escape(clip(_endpoint_model(row), 22)), _WIDE, _STANDARD),
+    # one that uses the width the four short columns leave empty. Hidden
+    # when every row's model simply restates its endpoint name.
+    AdaptiveColumn.visible(
+        "model", "model", lambda row: escape(clip(_endpoint_model(row), 22)), _WIDE, _STANDARD,
+        redundant=lambda row: _endpoint_model(row).casefold() == _endpoint_name(row).casefold(),
+    ),
     # Traffic only fits where there is room to spare; every width gets the
     # same numbers in the selection detail below the table.
     AdaptiveColumn.visible("throughput", "tok/s", _endpoint_throughput, _WIDE, hide_when_empty=True, justify="right"),
-    AdaptiveColumn.visible("served", "served", _endpoint_tokens_served, _WIDE, hide_when_empty=True, justify="right"),
+    AdaptiveColumn.visible("served", "tokens", _endpoint_tokens_served, _WIDE, hide_when_empty=True, justify="right"),
     AdaptiveColumn.visible(
         "run",
         "run",
@@ -872,16 +876,8 @@ class ManageScreen(RefreshingScreen):
                 if not self._outage_lines
                 else f"[$warning]Fleet partly refreshed[/$warning] [dim]·[/dim] {overview}"
             )
-            live_tps = sum(
-                row.serving.tokens_per_second
-                for row in self._rows
-                if row.serving is not None
-                and row.serving.tokens_per_second is not None
-                and row.serving.tokens_per_second > 0
-                and not _is_passive_without_live(row)
-            )
-            if live_tps > 0:
-                summary += f" [dim]·[/dim] [$primary]{format_token_rate(live_tps)}[/]"
+            # Throughput stays per-row (table and detail): a fleet sum of
+            # one endpoint's rate reads as a fleet total it is not.
             tracked_costs = [
                 row.cumulative_cost_usd
                 for row in self._rows
@@ -1039,11 +1035,6 @@ class ManageScreen(RefreshingScreen):
         compact_height = profile.short or profile.constrained
         name = _endpoint_name(row)
         host = _endpoint_host(row)
-        ident_bits = [host]
-        if row.name and row.name != name:
-            ident_bits.append(row.name)
-        if row.app_id:
-            ident_bits.append(row.app_id)
         detail.border_title = f"{name} · {host}"
 
         health = deployment_and_health_line(row)
@@ -1097,9 +1088,8 @@ class ManageScreen(RefreshingScreen):
         base_url = (payload.get("base_url") or "").strip()
         if base_url:
             conn_bits.append(escape(clip(base_url, 56)))
-        model_id = (payload.get("model_id") or "").strip()
-        if model_id:
-            conn_bits.append(f"[dim]model[/dim] {escape(clip(model_id, 32))}")
+        # The model is already in the table's model column; the connection
+        # row carries only what the table cannot: URL and key state.
         if (payload.get("api_key") or "").strip():
             conn_bits.append("[dim]API key stored[/dim]")
         if row.vision is not None and row.vision.enabled:
@@ -1133,7 +1123,8 @@ class ManageScreen(RefreshingScreen):
             return
 
         rows_markup: list[tuple[str, str]] = [
-            ("Status", f"{health}  [dim]· {escape(' · '.join(ident_bits[1:]))}[/dim]" if len(ident_bits) > 1 else health),
+            # Name and host already head this panel as its border title.
+            ("Status", health),
             ("Metrics", "  [dim]·[/dim]  ".join(traffic_parts) if traffic_parts else "[dim]—[/dim]"),
         ]
         if runtime_bits:
@@ -1144,21 +1135,9 @@ class ManageScreen(RefreshingScreen):
         body_lines = [labelled_rows_markup(rows_markup)]
         if warning_line:
             body_lines.append(warning_line)
-
-        available = _available_actions(row)
-        shortcut_hints: list[str] = ["[bold $primary]⏎[/] actions"]
-        if "connection" in available:
-            shortcut_hints.append("[bold $primary]c[/] connect")
-            shortcut_hints.append("[bold $primary]u[/] copy URL")
-        if "live-metrics" in available:
-            shortcut_hints.append("[bold $primary]f[/] live metrics")
-        if "status" in available:
-            shortcut_hints.append("[bold $primary]s[/] status")
-        if "logs" in available:
-            shortcut_hints.append("[bold $primary]l[/] logs")
-        if "stop" in available:
-            shortcut_hints.append("[bold $error]x[/] stop")
-        body_lines.append("[dim]" + "  ·  ".join(shortcut_hints) + "[/dim]")
+        # No shortcut hints here: the footer lists the actions for the
+        # current tab, and repeating them inside the detail panel is how
+        # this pane grew a second footer.
         detail.update("\n".join(body_lines))
 
 

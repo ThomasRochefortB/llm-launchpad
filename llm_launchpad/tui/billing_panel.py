@@ -149,6 +149,11 @@ def render_provider_billing(
     """
     if not rows:
         return "[dim]No providers configured.[/dim]"
+    if compact and all(row.status is BillingStatus.LOADING for row in rows):
+        # Three rows of "checking…" is a loading screen wearing a panel's
+        # border; one quiet line says the same thing. The full render keeps
+        # one row per provider, since Details is where the breakdown lives.
+        return "[dim]Checking balances…[/dim]"
 
     names = [
         f"{provider_marker(row.provider)} {row.provider.display_name}" for row in rows
