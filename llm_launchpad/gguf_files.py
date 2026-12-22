@@ -6,7 +6,10 @@ import re
 
 GGUF_SHARD_RE = re.compile(r"^(.*)-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 _CACHED_QUANT_RE = re.compile(r"(Q\d(?:_[A-Z0-9]+)+|IQ\d+_[A-Z0-9_]+)", re.IGNORECASE)
-_AUXILIARY_GGUF_MARKERS = ("mmproj", "imatrix", "dspark", "draft", "eagle")
+# Drafters (dspark, dflash, draft, eagle) are loaded through the
+# speculative-decoding path, never as the target model: a dflash file named
+# Q4_K_M once became the catalog's cheapest "Q4_K_M" recipe for a 30B model.
+_AUXILIARY_GGUF_MARKERS = ("mmproj", "imatrix", "dspark", "dflash", "draft", "eagle")
 _AUXILIARY_GGUF_DIRS = ("mtp", "mtp-*", "engram")
 
 

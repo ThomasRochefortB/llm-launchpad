@@ -68,6 +68,8 @@ class ModalAndGgufAuditTests(unittest.TestCase):
         self.assertTrue(is_target_gguf("model-Q4_K_M.gguf"))
         patterns = auxiliary_gguf_ignore_patterns()
         self.assertTrue(any("e][n" in p.lower() for p in patterns))
+        self.assertFalse(is_target_gguf("dflash-Model-30B-Q4_K_M.gguf"))
+        self.assertTrue(any("d][f" in p.lower() for p in patterns))
 
     def test_llamacpp_config_path_isolated_per_app(self) -> None:
         self.assertIn("/serve_configs/", modal_llamacpp_app.CONFIG_PATH)

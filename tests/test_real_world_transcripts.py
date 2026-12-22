@@ -193,6 +193,7 @@ class RealHfRepoSnapshotTests(unittest.TestCase):
 
         # Auxiliary artifacts (mmproj, dspark, engram) are rejected as target GGUFs.
         self.assertFalse(is_target_gguf("dspark-DeepSeek-V4.1-Flash-1017-Q8_0.gguf"))
+        self.assertFalse(is_target_gguf("dflash-Muse-Glimmer-1.5-30B-Q4_K_M.gguf"))
         self.assertFalse(is_target_gguf("mmproj-BF16.gguf"))
         self.assertFalse(is_target_gguf("engram/DeepSeek-V4.1-Flash-1017-engram-Q6_K.gguf_file"))
         self.assertTrue(is_engram_table_file("engram/DeepSeek-V4.1-Flash-1017-engram-Q6_K.gguf_file"))
