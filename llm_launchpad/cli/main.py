@@ -23,7 +23,10 @@ except Exception:
     Console = None
 
 from ..core.backend import ModalBackend
-from ..core.benchmark import BENCHMARK_UNAVAILABLE_REASON
+from ..core.benchmark import (
+    benchmark_config_from_endpoint,
+    parse_concurrency_values,
+)
 from ..core.config import ConfigStore
 from ..core.connection_store import (
     merge_connections,
@@ -1187,7 +1190,85 @@ def status(
             raise typer.Exit(code=1)
 
 
+def _run_cli_benchmark(
+    *,
+    provider: ComputeProvider,
+    backend: BackendType,
+    server_url: str | None,
+    model: str | None,
+    function_slug: str | None,
+    instance_name: str | None,
+    app_name: str | None,
+    concurrency: str,
+    request_count: int | None,
+    input_tokens: int,
+    output_tokens: int,
+    tokenizer: str,
+    request_timeout_seconds: int,
+    output_dir: str | None,
+    api_key: str | None = None,
+    hourly_cost_usd: float | None = None,
+) -> None:
+    try:
+        parsed_concurrency = parse_concurrency_values(concurrency)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+    if server_url and model:
+        orch = Orchestrator()
+        config = benchmark_config_from_endpoint(
+            None,
+            backend=backend,
+            app_name=app_name or instance_name or "endpoint",
+            instance_name=instance_name,
+            server_url=server_url,
+            model_name=model,
+            concurrency=parsed_concurrency,
+            request_count=request_count,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            tokenizer=tokenizer,
+            request_timeout_seconds=request_timeout_seconds,
+            output_dir=output_dir,
+            provider=provider,
+            api_key=api_key,
+        )
+        if hourly_cost_usd is not None:
+            config.hourly_cost_usd = hourly_cost_usd
+    else:
+        orch, username = _preflight(provider)
+        _print_banner()
+        target = _resolve_manage_target(backend, provider, app_name, instance_name)
+        url = _resolve_probe_url(target, provider, username, server_url, function_slug)
+        config = benchmark_config_from_endpoint(
+            target,
+            backend=backend,
+            username=username,
+            app_name=target.name,
+            instance_name=target.instance_name,
+            server_url=url,
+            model_name=model or target.served_model_name,
+            concurrency=parsed_concurrency,
+            request_count=request_count,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            tokenizer=tokenizer,
+            request_timeout_seconds=request_timeout_seconds,
+            output_dir=output_dir,
+            provider=provider,
+            api_key=api_key or target.endpoint_api_key,
+        )
+        if hourly_cost_usd is not None:
+            config.hourly_cost_usd = hourly_cost_usd
+
+    for event in orch.benchmark(config):
+        _print_event(event)
+        _raise_on_failed_completion(event)
+
+
 @app.command()
+@app.command("bench")
 def benchmark(
     provider: _ComputeProviderOption = ComputeProvider.MODAL,
     backend: _BackendOption = BackendType.LLAMACPP,
@@ -1196,18 +1277,37 @@ def benchmark(
     function_slug: str | None = typer.Option(None, help="Modal function slug suffix used in endpoint URL fallback"),
     instance_name: _TargetInstanceOption = None,
     app_name: _TargetAppOption = None,
-    concurrency: str = typer.Option("1,2,4,8,16", help="Comma or space separated concurrency sweep values"),
-    request_count: int | None = typer.Option(None, min=1, help="Requests per concurrency run (default: max(24, concurrency * 4))"),
-    input_tokens: int = typer.Option(550, min=1, help="Synthetic input token mean"),
-    output_tokens: int = typer.Option(256, min=1, help="Synthetic output token mean"),
-    tokenizer: str = typer.Option("gpt2", help="AIPerf tokenizer identifier"),
-    request_timeout_seconds: int = typer.Option(300, min=1, help="Per-request timeout passed to AIPerf"),
+    concurrency: str = typer.Option("1,2,4,8", help="Comma or space separated concurrency sweep values"),
+    request_count: int | None = typer.Option(None, min=1, help="Requests per concurrency run"),
+    input_tokens: int = typer.Option(550, min=1, help="Approximate input prompt token count"),
+    output_tokens: int = typer.Option(128, min=1, help="Maximum completion tokens per request"),
+    tokenizer: str = typer.Option("gpt2", help="Tokenizer label stored in benchmark metadata"),
+    request_timeout_seconds: int = typer.Option(300, min=1, help="Per-request timeout in seconds"),
     output_dir: str | None = typer.Option(None, help="Benchmark run output directory"),
-    aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", help="Extra argument passed through to `aiperf profile`; repeat for multiple args")] = None,
+    api_key: str | None = typer.Option(None, "--api-key", help="Bearer API key for direct --server-url benchmarks"),
+    hourly_cost_usd: float | None = typer.Option(None, "--hourly-cost", help="Hourly GPU cost (USD) for $/1M token reporting"),
+    aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", hidden=True)] = None,
 ) -> None:
-    """Benchmarking is temporarily unavailable: AIPerf requires huggingface-hub <2.0."""
-    typer.echo(BENCHMARK_UNAVAILABLE_REASON, err=True)
-    raise typer.Exit(code=1)
+    """Run the built-in concurrent streaming benchmark against an endpoint."""
+    del aiperf_arg
+    _run_cli_benchmark(
+        provider=ComputeProvider(provider),
+        backend=BackendType(backend),
+        server_url=server_url,
+        model=model,
+        function_slug=function_slug,
+        instance_name=instance_name,
+        app_name=app_name,
+        concurrency=concurrency,
+        request_count=request_count,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        tokenizer=tokenizer,
+        request_timeout_seconds=request_timeout_seconds,
+        output_dir=output_dir,
+        api_key=api_key,
+        hourly_cost_usd=hourly_cost_usd,
+    )
 
 
 @app.command()

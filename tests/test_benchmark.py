@@ -268,5 +268,66 @@ class BenchmarkConnectionMergeTests(unittest.TestCase):
         self.assertEqual(row.served_model_name, "Qwen3-8B-GGUF-Q4_K_M")
 
 
+class BuiltinStreamingBenchmarkTests(unittest.IsolatedAsyncioTestCase):
+    async def test_run_streaming_benchmark_measures_sse_tokens_and_cost(self) -> None:
+        from aiohttp import web
+        from llm_launchpad.core.benchmark import run_streaming_benchmark_level
+
+        seen_auth: list[str | None] = []
+
+        async def _handler(request: web.Request) -> web.StreamResponse:
+            seen_auth.append(request.headers.get("Authorization"))
+            response = web.StreamResponse(
+                status=200,
+                headers={"Content-Type": "text/event-stream"},
+            )
+            await response.prepare(request)
+            chunks = [
+                {"choices": [{"delta": {"content": "Hello "}}]},
+                {"choices": [{"delta": {"content": "streaming "}}]},
+                {"choices": [{"delta": {"content": "tokens!"}}], "usage": {"completion_tokens": 12}},
+            ]
+            for chunk in chunks:
+                await response.write(f"data: {json.dumps(chunk)}\n\n".encode("utf-8"))
+            await response.write(b"data: [DONE]\n\n")
+            await response.write_eof()
+            return response
+
+        app = web.Application()
+        app.router.add_post("/v1/chat/completions", _handler)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0)
+        await site.start()
+        try:
+            port = site._server.sockets[0].getsockname()[1]  # type: ignore[union-attr]
+            with tempfile.TemporaryDirectory() as tmp:
+                cfg = BenchmarkConfig(
+                    backend=BackendType.VLLM,
+                    server_url=f"http://127.0.0.1:{port}",
+                    model_name="demo-model",
+                    concurrency=[2],
+                    request_count=4,
+                    input_tokens=64,
+                    output_tokens=16,
+                    api_key="test-bench-token",
+                    hourly_cost_usd=1.80,
+                )
+                result = await run_streaming_benchmark_level(
+                    cfg,
+                    concurrency=2,
+                    artifact_dir=Path(tmp) / "c2",
+                )
+                self.assertTrue(result.success, result.detail)
+                self.assertEqual(result.metrics["request_count"], 4.0)
+                self.assertGreater(result.metrics["output_token_throughput"] or 0.0, 0.0)
+                self.assertGreater(result.metrics["single_stream_tok_s"] or 0.0, 0.0)
+                self.assertGreater(result.metrics["effective_cost_per_million_tokens"] or 0.0, 0.0)
+                self.assertTrue((Path(tmp) / "c2" / "builtin_benchmark.json").exists())
+                self.assertTrue(all(h == "Bearer test-bench-token" for h in seen_auth))
+        finally:
+            await runner.cleanup()
+
+
 if __name__ == "__main__":
     unittest.main()

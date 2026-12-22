@@ -49,6 +49,7 @@ from .benchmark import (
     format_benchmark_summary,
     default_benchmark_run_dir,
     parse_aiperf_summary,
+    run_streaming_benchmark_level_sync,
     write_run_summary,
 )
 from .backend import ModalBackend
@@ -965,8 +966,90 @@ class Orchestrator:
 
 
     def benchmark(self, config: BenchmarkConfig) -> EventStream:
-        """Reject benchmarking until a compatible patched AIPerf is available."""
-        yield from fail_operation(OperationType.BENCHMARK, BENCHMARK_UNAVAILABLE_REASON, recoverable=False)
+        """Run the built-in async streaming benchmark sweep against an endpoint."""
+        app_name = (config.app_name or config.instance_name or "endpoint").strip()
+        run_dir = Path(config.output_dir).expanduser() if config.output_dir else default_benchmark_run_dir(app_name)
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        yield StateChangeEvent(
+            current=DeploymentState.RUNNING,
+            operation=OperationType.BENCHMARK,
+            detail=f"Benchmarking {config.server_url}",
+        )
+        yield LogEvent(
+            line=(
+                f"Benchmark target: app={config.app_name or '-'} "
+                f"backend={config.backend.value} url={config.server_url} "
+                f"model={config.model_name}"
+            ),
+            operation=OperationType.BENCHMARK,
+        )
+        yield LogEvent(line=f"Artifact root: {run_dir}", operation=OperationType.BENCHMARK)
+
+        results: list[BenchmarkConcurrencyResult] = []
+        for concurrency in config.concurrency:
+            if is_shutting_down():
+                return
+            artifact_dir = run_dir / f"c{concurrency}"
+            yield StateChangeEvent(
+                current=DeploymentState.RUNNING,
+                operation=OperationType.BENCHMARK,
+                detail=f"concurrency={concurrency}",
+            )
+            yield LogEvent(
+                line=f"Running streaming benchmark at concurrency={concurrency}...",
+                operation=OperationType.BENCHMARK,
+            )
+            try:
+                result = run_streaming_benchmark_level_sync(
+                    config,
+                    concurrency=concurrency,
+                    artifact_dir=artifact_dir,
+                )
+            except Exception as exc:
+                detail = str(exc)
+                yield ErrorEvent(message=detail, operation=OperationType.BENCHMARK, exit_code=1, recoverable=False)
+                result = BenchmarkConcurrencyResult(
+                    concurrency=concurrency,
+                    command=[],
+                    artifact_dir=str(artifact_dir),
+                    exit_code=1,
+                    success=False,
+                    detail=detail,
+                )
+            if not result.success and result.detail:
+                yield ErrorEvent(
+                    message=f"c={concurrency} failed: {result.detail}",
+                    operation=OperationType.BENCHMARK,
+                    exit_code=result.exit_code or 1,
+                    recoverable=True,
+                )
+            else:
+                tps = result.metrics.get("output_token_throughput")
+                user_tps = result.metrics.get("single_stream_tok_s")
+                ttft = result.metrics.get("time_to_first_token_p90")
+                cost_1m = result.metrics.get("effective_cost_per_million_tokens")
+                extra = f" | $/1M_tok=${cost_1m:.2f}" if cost_1m is not None else ""
+                yield LogEvent(
+                    line=(
+                        f"  c={concurrency}: agg={tps} tok/s | user={user_tps} tok/s | "
+                        f"ttft_p90={ttft} ms{extra}"
+                    ),
+                    operation=OperationType.BENCHMARK,
+                )
+            results.append(result)
+
+        summary = build_run_summary(config, run_dir, results)
+        summary_path = write_run_summary(summary)
+        for line in format_benchmark_summary(summary):
+            yield LogEvent(line=line, operation=OperationType.BENCHMARK)
+        yield OperationCompleteEvent(
+            operation=OperationType.BENCHMARK,
+            success=summary.success,
+            exit_code=0 if summary.success else 1,
+            detail="" if summary.success else f"One or more benchmark runs failed. See {summary_path}",
+            data=summary,
+        )
 
     def _benchmark_aiperf(self, config: BenchmarkConfig) -> EventStream:
         """Run an AIPerf benchmark sweep against a deployed endpoint."""

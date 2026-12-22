@@ -1,9 +1,6 @@
 <h1 align="center">LLM-Launchpad</h1>
 
-Benchmarking is temporarily unavailable: AIPerf still requires `huggingface-hub <2.0`.
-The `benchmark` extra currently installs no additional packages.
-
-<p align="center">Spin up personal LLM endpoints on Modal, Prime Intellect, or Vast.ai</p>
+<p align="center">Spin up personal LLM endpoints on SSH GPU hosts, Vast.ai, Prime Intellect, or Modal — routed through one local OpenAI &amp; Anthropic gateway</p>
 <p align="center">
   <img src="docs/assets/llm_launchpad_header.png" alt="LLM Launchpad header" width="900" />
 </p>

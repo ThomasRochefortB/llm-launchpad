@@ -1143,6 +1143,7 @@ class BenchmarkConfig:
     output_dir: str | None = None
     aiperf_args: list[str] = field(default_factory=list)
     api_key: str | None = None
+    hourly_cost_usd: float | None = None
 
 
 @dataclass(frozen=True)

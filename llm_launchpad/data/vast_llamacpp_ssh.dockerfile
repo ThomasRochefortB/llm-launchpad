@@ -1,25 +1,19 @@
-# The llama.cpp server image Vast rents, with an SSH server already in it.
+# Pre-baked llama.cpp server image for Vast.ai, Prime Intellect, and BYO-SSH.
 #
-# NOT PUBLISHED AND NOT USED. Kept as the record of why a rental waits before
-# answering SSH, and as the recipe if that trade is ever worth making. Vast
-# rents a digest-pinned upstream image today; see docs/vast.md before changing
-# that.
+# Adds openssh-server and huggingface_hub[hf_xet] on top of the exact pinned
+# upstream server-cuda digest so marketplace rentals skip the 5-15 minute
+# runtime `apt-get install openssh-server` and `pip install hf-xet` steps.
 #
-# Vast's `runtype: ssh` provisioning has to produce an sshd before a rental can
-# be reached, and the upstream image carries none: it is Ubuntu 24.04 with
-# `/app/llama-server` as its entrypoint and no openssh package at all. The host
-# therefore runs apt against archive.ubuntu.com at launch, which is the work
-# visible in an instance's status_msg and the reason sshd binds minutes after
-# the container reports `running`.
-#
-# Only the packages are added. The entrypoint, CUDA libraries and curl the
-# projector staging relies on are inherited unchanged, so the runtime this
-# serves is byte-for-byte the upstream one plus openssh.
-#
-# Keep the base digest in sync with llamacpp_runtime_support.json, and the
-# published digest in sync with the llamacpp entry of vast_runtime.json.
-FROM ghcr.io/ggml-org/llama.cpp@sha256:ae96e52f8b2106ea82bad786ee2d08bb9b0a8c93403df9c27ae1bf065a118089
+# Base digest matches llm_launchpad/data/llamacpp_runtime_support.json (b13499).
+FROM ghcr.io/ggml-org/llama.cpp@sha256:be3d4d956db624268f4d5cbe265b699a2b24c0c23e3fb24e578dcae5b06c89d5
+
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-server \
+    && apt-get install -y --no-install-recommends \
+       openssh-server \
+       curl \
+       ca-certificates \
+       python3 \
+       python3-pip \
     && mkdir -p /run/sshd \
+    && python3 -m pip install --no-cache-dir --break-system-packages "huggingface_hub>=0.26.2" "hf-xet>=1.0.0" \
     && rm -rf /var/lib/apt/lists/*

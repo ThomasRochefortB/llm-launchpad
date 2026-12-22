@@ -132,18 +132,52 @@ class BenchmarkOrchestratorTests(unittest.TestCase):
         self.assertFalse(completion.success)
         self.assertIn("One or more benchmark runs failed", completion.detail)
 
-    def test_benchmark_is_disabled_even_when_aiperf_is_installed(self) -> None:
-        config = BenchmarkConfig(backend=BackendType.VLLM, server_url="https://example.invalid")
-        with (
-            patch("llm_launchpad.core.orchestrator.aiperf_cli_path", return_value="aiperf") as lookup,
-            patch("llm_launchpad.core.orchestrator.ModalBackend.run_streaming") as run,
-        ):
-            events = list(Orchestrator().benchmark(config))
-        lookup.assert_not_called()
-        run.assert_not_called()
-        completion = next(event for event in events if isinstance(event, OperationCompleteEvent))
-        self.assertFalse(completion.success)
-        self.assertEqual(completion.detail, BENCHMARK_UNAVAILABLE_REASON)
+    def test_builtin_benchmark_runs_each_concurrency_and_writes_summary(self) -> None:
+        from llm_launchpad.protocol.models import BenchmarkConcurrencyResult
+
+        with tempfile.TemporaryDirectory() as tmp:
+            config = BenchmarkConfig(
+                backend=BackendType.VLLM,
+                app_name="vllm-qwen",
+                server_url="http://127.0.0.1:4100",
+                model_name="Qwen3-4B",
+                concurrency=[1, 2],
+                output_dir=tmp,
+                hourly_cost_usd=1.80,
+            )
+
+            def _fake_level(cfg: BenchmarkConfig, *, concurrency: int, artifact_dir: Path) -> BenchmarkConcurrencyResult:
+                return BenchmarkConcurrencyResult(
+                    concurrency=concurrency,
+                    command=["builtin-streaming"],
+                    artifact_dir=str(artifact_dir),
+                    exit_code=0,
+                    success=True,
+                    metrics={
+                        "output_token_throughput": 50.0 * concurrency,
+                        "single_stream_tok_s": 48.0,
+                        "request_throughput": 1.0 * concurrency,
+                        "request_count": 6.0,
+                        "time_to_first_token_p90": 85.0,
+                        "request_latency_p90": 950.0,
+                        "effective_cost_per_million_tokens": 5.0 / concurrency,
+                    },
+                )
+
+            with patch(
+                "llm_launchpad.core.orchestrator.run_streaming_benchmark_level_sync",
+                side_effect=_fake_level,
+            ):
+                events = list(Orchestrator().benchmark(config))
+
+            completions = [event for event in events if isinstance(event, OperationCompleteEvent)]
+            self.assertEqual(completions[-1].operation, OperationType.BENCHMARK)
+            self.assertTrue(completions[-1].success)
+            summary = completions[-1].data
+            assert isinstance(summary, BenchmarkRunSummary)
+            self.assertEqual(summary.best_concurrency, 2)
+            self.assertEqual(summary.best_output_token_throughput, 100.0)
+            self.assertTrue((Path(tmp) / "benchmark_summary.json").exists())
 
 
 if __name__ == "__main__":

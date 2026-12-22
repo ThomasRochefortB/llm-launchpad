@@ -18,7 +18,7 @@ from textual.widgets.option_list import Option
 
 import time
 
-from ...core.benchmark import BENCHMARK_UNAVAILABLE_REASON, parse_concurrency_values
+from ...core.benchmark import parse_concurrency_values
 from ...core.endpoint_runtime import attach_endpoint_runtime
 from ...core.vision_probe import image_test_command
 from ...protocol.enums import ComputeProvider, VisionVerification
@@ -942,7 +942,9 @@ class ManageScreen(RefreshingScreen):
             self.app.begin_logs(row, follow=True)
 
     def action_benchmark_selected(self) -> None:
-        self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
+        row = self._row_for_action("benchmark")
+        if row is not None:
+            self.app.push_screen(BenchmarkOptionsScreen(row))
 
     def action_stop_selected(self) -> None:
         row = self._row_for_action("stop")
@@ -1331,7 +1333,7 @@ class EndpointActionsScreen(CopyEnabledScreen):
         elif action == "logs":
             self.app.begin_logs(endpoint, follow=True)
         elif action == "benchmark":
-            self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
+            self.app.push_screen(BenchmarkOptionsScreen(endpoint))
         elif action == "stop":
             self.app.push_screen(StopConfirmScreen(endpoint))
 
@@ -1557,7 +1559,7 @@ class StatusOptionsScreen(_EndpointOptionsScreen):
 
 
 class BenchmarkOptionsScreen(_EndpointOptionsScreen):
-    """AIPerf options for one preselected endpoint."""
+    """Built-in streaming benchmark options for one preselected endpoint."""
 
     BINDINGS = [
         Binding("enter", "do_submit", "Benchmark", show=True),
@@ -1572,16 +1574,16 @@ class BenchmarkOptionsScreen(_EndpointOptionsScreen):
         yield FormField(
             "Concurrency sweep",
             "benchmark-concurrency",
-            default="1,2,4,8,16",
+            default="1,2,4,8",
             hint="Comma or space separated values.",
         )
         yield FormField(
             "Request count (optional)",
             "benchmark-request-count",
-            hint="Blank uses max(24, concurrency * 4).",
+            hint="Blank runs a fast warmup + timed sweep.",
         )
         yield FormField("Input tokens", "benchmark-input-tokens", default="550")
-        yield FormField("Output tokens", "benchmark-output-tokens", default="256")
+        yield FormField("Output tokens", "benchmark-output-tokens", default="128")
         yield FormField("Tokenizer", "benchmark-tokenizer", default="gpt2")
         yield FormField(
             "Output directory (optional)",
