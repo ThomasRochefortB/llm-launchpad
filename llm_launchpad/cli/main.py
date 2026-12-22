@@ -68,6 +68,7 @@ from ..protocol.events import (
     StateChangeEvent,
 )
 from ..protocol.models import DeploymentConfig, EndpointInfo, PrimeProviderOptions, VastProviderOptions
+from .connect import run_chat_command, run_connect_command, run_env_command
 from .jobs import jobs_app
 from .prime import prime_auth_app, prime_disks_app
 from .proxy import proxy_app, proxy_status
@@ -1134,6 +1135,53 @@ def warmup(
                 username=username,
             )
         _raise_on_failed_completion(event)
+
+
+@app.command("connect")
+def connect_command(
+    client: str | None = typer.Argument(None, help="Client to configure: claude-code, opencode, codex, aider, cursor, cline, env."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Default model alias to bind."),
+    apply: bool = typer.Option(False, "--apply", help="Write the permanent local gateway configuration into the client's config file."),
+) -> None:
+    """Connect Claude Code, OpenCode, Codex, Cursor, Cline, or Aider once to the local gateway."""
+    run_connect_command(client, model=model, apply=apply)
+
+
+@app.command("env")
+def env_command(
+    model: str | None = typer.Option(None, "--model", "-m", help="Optional default model alias to export."),
+    fish: bool = typer.Option(False, "--fish", help="Emit fish shell `set -gx` syntax instead of POSIX `export`."),
+) -> None:
+    """Print shell exports (`eval \"$(launchpad env)\"`) pointing SDKs at the local gateway."""
+    run_env_command(model=model, fish=fish)
+
+
+@app.command("chat")
+def chat_command(
+    model: str | None = typer.Argument(None, help="Gateway alias or model ID (defaults to sole active endpoint)."),
+    prompt: str | None = typer.Option(None, "--prompt", "-p", help="Send one prompt and exit instead of starting an interactive REPL."),
+    system: str | None = typer.Option(None, "--system", "-s", help="Optional system prompt."),
+    image: str | None = typer.Option(None, "--image", help="Attach a local image file to the first message."),
+    server_url: str | None = typer.Option(None, "--server-url", help="Override endpoint URL instead of using the local gateway."),
+    api_key: str | None = typer.Option(None, "--api-key", help="Bearer API key when using --server-url."),
+    stream: bool = typer.Option(True, "--stream/--no-stream", help="Stream tokens as they arrive."),
+    show_thinking: bool = typer.Option(False, "--show-thinking", help="Display model reasoning_content blocks."),
+    max_tokens: int | None = typer.Option(None, "--max-tokens", min=1, help="Cap response tokens."),
+) -> None:
+    """Chat with or smoke-test any served model directly from your terminal."""
+    from pathlib import Path
+
+    run_chat_command(
+        model,
+        prompt=prompt,
+        system=system,
+        image=Path(image) if image else None,
+        server_url=server_url,
+        api_key=api_key,
+        stream=stream,
+        show_thinking=show_thinking,
+        max_tokens=max_tokens,
+    )
 
 
 @app.command("ps")
