@@ -130,6 +130,21 @@ class ServingTierTests(unittest.TestCase):
         self.assertEqual(len(recommended), 1)
         self.assertEqual(recommended[0].key, ECONOMY)
 
+    def test_tiers_identical_on_price_and_speed_collapse_to_one_row(self) -> None:
+        # Two placements at the same price and single-stream speed read as
+        # one row duplicated, even if their aggregate numbers differ.
+        plans = [
+            _plan("cheap", price=2.00, single_tps=90.0, aggregate_tps=95.0),
+            _plan("twin", price=2.02, single_tps=91.0, aggregate_tps=200.0),
+        ]
+
+        tiers = serving_tiers(plans)
+
+        self.assertEqual(len(tiers), 1)
+        self.assertEqual(tiers[0].key, ECONOMY)
+        # The twin won both the value and the speed roles; both are named.
+        self.assertEqual(tiers[0].also, (BALANCED, FASTEST))
+
     def test_a_placement_that_cannot_hold_full_context_is_never_offered(self) -> None:
         plans = self._frontier()
         plans.append(_plan("tiny", price=0.40, single_tps=20.0, aggregate_tps=22.0, fits=False))

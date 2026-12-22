@@ -30,7 +30,7 @@ from ...core.llamacpp_planner import assessment_score
 from ...core.quant_quality import is_reduced_quality, quant_quality_label
 from ...core.quick_deploy_refresh import DEFAULT_OVERALL_MODEL_LIMIT
 from ...core.serving_tiers import (
-    ServingTier, economy_plan, economy_sort_key, reduced_quality_note,
+    SAVER, ServingTier, economy_plan, economy_sort_key, reduced_quality_note,
     reduced_quality_plan_note, serving_tiers,
 )
 from ...core.runtime_support import load_llamacpp_support_manifest
@@ -660,6 +660,38 @@ class CatalogExclusionsScreen(CopyEnabledScreen):
         self.app.pop_screen()
 
 
+def _placement_throughput(plan: InferencePlan, objective: ServingObjective) -> float:
+    """Speed a tier ranks on: aggregate for throughput work, single-stream else."""
+
+    assessment = plan.assessment
+    if assessment is None:
+        return 0.0
+    points = tuple(point for point in assessment.performance if point.measured)
+    points = points or tuple(point for point in assessment.performance if not point.measured)
+    if objective in {ServingObjective.THROUGHPUT, ServingObjective.BENCHMARK}:
+        return max((point.aggregate_output_tokens_per_second or 0.0 for point in points), default=0.0)
+    return max(
+        (point.output_tokens_per_second or 0.0 for point in points if point.concurrency == 1),
+        default=0.0,
+    )
+
+
+def _placement_equivalent(left: InferencePlan, right: InferencePlan, objective: ServingObjective) -> bool:
+    """Whether two placements cost and run the same within 5% on each axis."""
+
+    def _within(a: float, b: float) -> bool:
+        return a == b or (a > 0.0 and b > 0.0 and 0.95 <= a / b <= 1.05)
+
+    left_price = first_hour_cost_usd(left.quote)
+    right_price = first_hour_cost_usd(right.quote)
+    return (
+        left_price is not None
+        and right_price is not None
+        and _within(left_price, right_price)
+        and _within(_placement_throughput(left, objective), _placement_throughput(right, objective))
+    )
+
+
 class FastDeployScreen(CopyEnabledScreen):
     """Pick a catalog model, filter by GPU, then confirm a live placement."""
 
@@ -1162,10 +1194,25 @@ class FastDeployScreen(CopyEnabledScreen):
             None,
         )
         objective = requirements.objective if requirements is not None else ServingObjective.GENERAL_PURPOSE
-        tiers = serving_tiers(plans, objective)
-        # A single tier is not a choice; fall back to the full list rather than
-        # presenting one option as though it were a considered selection.
-        return tiers if len(tiers) > 1 else ()
+        # The saver is a sub-floor opt-out, not a default-view tier: it stays
+        # reachable under "Compare all", where the full list shows it with
+        # its quality disclosure, instead of leading with a cheaper-but-worse
+        # row on the first screen.
+        tiers = tuple(tier for tier in serving_tiers(plans, objective) if tier.key != SAVER)
+        if len(tiers) > 1:
+            return tiers
+        # A single tier is a recommendation when the frontier collapsed
+        # because another distinct placement costs and runs the same (the
+        # duplicate the dedup removed). When every role picked the same
+        # placement instead, the full list is the honest view, GPU labels
+        # and all.
+        if tiers and any(
+            row.plan.quote.id != tiers[0].plan.quote.id
+            and _placement_equivalent(row.plan, tiers[0].plan, objective)
+            for row in rows
+        ):
+            return tiers
+        return ()
 
     def action_toggle_all_placements(self) -> None:
         """Swap between named tiers and the full placement list."""
@@ -1303,21 +1350,39 @@ class FastDeployScreen(CopyEnabledScreen):
         if self.focused is None:
             option_list.focus()
 
-    def _update_infra_status(self) -> None:
-        status = self._infra_status_base
-        if self._fetch_pending:
-            frame = self._spinner_frame()
-            status += f"\n[bold $primary]{frame}[/] [dim]{escape(self._offer_wait_label())}[/dim]"
+    def _provider_note(self) -> str:
+        """One human line for providers that could not be consulted.
+
+        Raw availability errors (HTTP codes, hostnames) belong in logs, not
+        on the placement screen; the reader only needs to know the list may
+        be incomplete and which providers are missing.
+        """
+
+        unavailable: list[str] = []
+        for error in self._snapshot.errors if self._snapshot is not None else ():
+            for provider in (ComputeProvider.PRIME, ComputeProvider.VAST, ComputeProvider.MODAL):
+                if provider.display_name.split()[0] in error and provider.display_name not in unavailable:
+                    unavailable.append(provider.display_name)
+        parts: list[str] = []
+        if unavailable:
+            parts.append(f"{' · '.join(unavailable)} unavailable — showing other providers")
         snapshot = self._snapshot
         if (
-            snapshot is not None
+            self._phase == "infra"
+            and snapshot is not None
             and snapshot.vast_configured
             and ComputeProvider.VAST not in self._pending_providers
             and not any(row.plan.quote.provider == ComputeProvider.VAST for row in self._infra_rows.values())
         ):
-            status += "\n[dim]No Vast offer can serve this model.[/dim]"
-        if snapshot is not None and snapshot.errors:
-            status += "\n[$warning]Partial results:[/$warning] " + escape("; ".join(snapshot.errors))
+            parts.append("No Vast offer can serve this model")
+        return " · ".join(parts)
+
+    def _update_infra_status(self) -> None:
+        status = self._infra_status_base
+        if self._fetch_pending:
+            status += f"\n[bold $primary]{self._spinner_frame()}[/] [dim]{escape(self._offer_wait_label())}[/dim]"
+        elif (note := self._provider_note()):
+            status += f"\n[dim]{escape(note)}[/dim]"
         self._set_status(status)
 
     def _take_preferred_index(self, plans: Sequence[InferencePlan], *, default: int) -> int:
@@ -1629,25 +1694,30 @@ class FastDeployScreen(CopyEnabledScreen):
             option_list.focus()
 
     def _update_models_status(self) -> None:
+        # At most two lines: the count, then one line saying what is still
+        # happening or what is missing. Stacking a spinner, raw provider
+        # errors and a "reopen to continue" note above the list read as
+        # three separate problems when there is only ever one.
         frame = self._spinner_frame()
         catalog_refreshing = self._catalog_info.refreshing or self._catalog_refresh_requested
-        status = (
-            self._models_status_base
-            + ("\n[$warning]Partial results: " + escape("; ".join(self._snapshot.errors)) + "[/$warning]"
-               if self._snapshot is not None and self._snapshot.errors else "")
-            + (f"\n[$warning]{escape(self._pricing_error)}[/$warning]" if self._pricing_error else "")
-            + (f"\n[bold $primary]{frame} Refreshing model catalog…[/]" if catalog_refreshing else "")
-            + (f"\n[bold $primary]{frame}[/] [dim]{escape(self._offer_wait_label())}[/dim]" if self._pending_providers
-               else f"\n[bold $primary]{frame}[/] [dim]Pricing live placements…[/dim]"
-               if self._fetch_pending or self._pricing_pending else "")
+        status = self._models_status_base
+        if self._pricing_error:
+            status += f"\n[$warning]{escape(self._pricing_error)}[/$warning]"
+        elif catalog_refreshing:
+            status += f"\n[bold $primary]{frame} Refreshing model catalog…[/]"
+        elif self._pending_providers:
+            status += f"\n[bold $primary]{frame}[/] [dim]{escape(self._offer_wait_label())}[/dim]"
+        elif self._fetch_pending or self._pricing_pending:
+            status += f"\n[bold $primary]{frame}[/] [dim]Pricing live placements…[/dim]"
+        elif (note := self._provider_note()):
+            status += f"\n[dim]{escape(note)}[/dim]"
+        elif (unchecked := sum(1 for exclusion in self._catalog_info.exclusions if exclusion.unchecked)):
             # A build that stopped early still publishes what it found. Saying
             # so is the difference between "nothing better exists" and "we ran
             # out of requests before we could look". Every way of not looking
             # counts here, not just the exhausted request budget: Hugging Face
             # throttling leaves the same gap and used to say nothing at all.
-            + (f"\n[dim]{unchecked} more still to check · reopen Deploy to continue[/dim]"
-               if (unchecked := sum(1 for exclusion in self._catalog_info.exclusions if exclusion.unchecked)) else "")
-        )
+            status += f"\n[dim]{unchecked} more still to check[/dim]"
         self._set_status(status)
 
     def _populate_gpu_filter(self, prices: _ModelPrices | None = None) -> None:

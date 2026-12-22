@@ -911,14 +911,20 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
 
                 option_list = screen.query_one("#fast-deploy-list", OptionList)
+                # The two floor placements cost and run the same, so the
+                # default view is the single recommended tier, not the
+                # duplicated full list; "Compare all" restores it.
+                self.assertEqual(option_list.option_count, 1)
+                first = str(option_list.get_option_at_index(0).prompt)
+                self.assertIn("Modal", first)
+                await pilot.press("a")
+                await pilot.pause()
                 self.assertEqual(option_list.option_count, len(rows))
                 rendered_ids = [
                     option_list.get_option_at_index(index).id
                     for index in range(option_list.option_count)
                 ]
                 self.assertEqual(len(rendered_ids), len(set(rendered_ids)))
-                first = str(option_list.get_option_at_index(0).prompt)
-                self.assertIn("Modal", first)
 
     async def test_same_gpu_provider_regions_collapse_to_one_row(self) -> None:
         model = _model((_profile("fits", required_vram_gb=20.0),))
@@ -1727,6 +1733,22 @@ class QuantDisclosureRenderTests(unittest.TestCase):
             plan=InferencePlan(recipe=recipe, quote=quote, assessment=None),
             is_recommended=key == BALANCED,
         )
+
+    def test_the_default_tier_view_omits_the_saver(self) -> None:
+        # The saver stays in "Compare all"; the default view leads with
+        # floor-or-better placements only.
+        tiers = [
+            self._tier(ECONOMY, "UD-Q4_K_XL", 4.95),
+            self._tier(BALANCED, "UD-Q4_K_XL", 6.25),
+            self._tier(SAVER, "UD-Q2_K_XL", 2.50),
+        ]
+        with patch(
+            "llm_launchpad.tui.screens.fast_deploy.serving_tiers", return_value=tuple(tiers)
+        ):
+            result = FastDeployScreen()._tiers_for(
+                [SimpleNamespace(plan=tier.plan) for tier in tiers]
+            )
+        self.assertEqual([tier.key for tier in result], [ECONOMY, BALANCED])
 
     def test_prices_stay_aligned_when_only_one_tier_is_reduced(self) -> None:
         tiers = [

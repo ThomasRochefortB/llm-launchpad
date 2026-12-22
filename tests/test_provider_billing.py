@@ -247,6 +247,11 @@ class BillingPanelRenderTests(unittest.TestCase):
         self.assertIn("spent this month", rendered)
         self.assertEqual(rendered.splitlines().count("  balance"), 2)
 
+    def test_all_loading_collapses_to_one_line(self) -> None:
+        """Three rows of "checking…" is a loading screen in a panel's border."""
+        rows = [ProviderBilling.loading(provider) for provider in PROVIDER_BILLING_ORDER]
+        self.assertEqual(_plain(render_provider_billing(rows, compact=True)), "Checking balances…")
+
     def test_compact_rows_keep_one_line_per_provider(self) -> None:
         """Home shows the figure and its meaning; the breakdown is for Details."""
         rows = [
