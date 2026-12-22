@@ -286,6 +286,22 @@ class HFModelsTests(unittest.TestCase):
         self.assertEqual(q4.files, (names_and_sizes[4], names_and_sizes[3]))
         self.assertEqual(q4.size_bytes, 18_822_970_304)
 
+    def test_artifacts_never_select_a_dflash_draft_as_the_main_weights(self) -> None:
+        # A dflash draft named Q4_K_M is not the model: selecting it made a
+        # 30B repo's cheapest recipe a 1.9 GiB draft file. The main file of
+        # the same quant wins, and a quant with only a draft has no artifact.
+        revision = "c1ac76e99d5513b141e8adde7288b85c3f9c32ec"
+        files = [
+            SimpleNamespace(rfilename="dflash-Model-30B-Q4_K_M.gguf", size=1_883_987_232),
+            SimpleNamespace(rfilename="Model-30B-Q4_K_M.gguf", size=16_000_000_000),
+            SimpleNamespace(rfilename="dflash-Model-30B-Q8_0.gguf", size=2_000_000_000),
+        ]
+
+        artifacts = hf_models._gguf_artifacts(files, revision)
+
+        self.assertEqual(set(artifacts), {"Q4_K_M"})
+        self.assertEqual(artifacts["Q4_K_M"].files, (("Model-30B-Q4_K_M.gguf", 16_000_000_000),))
+
     def test_parse_memory_to_gb_supports_gb_tb_and_bytes(self) -> None:
         self.assertAlmostEqual(hf_models._parse_memory_to_gb("4.66 GB") or 0, 4.66, places=2)
         self.assertAlmostEqual(hf_models._parse_memory_to_gb("1.5 TB") or 0, 1500.0, places=1)
