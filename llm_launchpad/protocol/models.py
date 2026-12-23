@@ -1195,6 +1195,7 @@ class VastOfferQuery:
     min_reliability: float = 0.99
     datacenter_only: bool = False
     limit: int = 100
+    min_gpu_ram_mb: int | None = None
 
 
 @dataclass(frozen=True)

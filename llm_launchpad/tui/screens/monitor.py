@@ -321,7 +321,7 @@ class MonitorScreen(CopyEnabledScreen):
         except Exception:
             pass
         try:
-            self.call_after_refresh(self._mount_outcome_card_deferred, card_id)
+            self.call_next(self._mount_outcome_card_deferred, card_id)
         except Exception:
             return None
         return None
@@ -341,6 +341,8 @@ class MonitorScreen(CopyEnabledScreen):
             return
         card = VerticalScroll(id=card_id)
         layout.mount(card, before=toolbar)
+        if not card.is_attached:
+            return
         if card_id == "connection-card":
             buttons = [
                 Button("Copy URL", id="copy-url-btn"),

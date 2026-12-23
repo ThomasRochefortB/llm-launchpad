@@ -91,6 +91,8 @@ def vast_offer_search_payload(query: VastOfferQuery) -> dict[str, Any]:
         payload["geolocation"] = {"eq": country}
     if query.datacenter_only:
         payload["datacenter"] = {"eq": True}
+    if query.min_gpu_ram_mb is not None and query.min_gpu_ram_mb > 0:
+        payload["gpu_ram"] = {"gte": int(query.min_gpu_ram_mb)}
     return payload
 
 
@@ -334,6 +336,68 @@ class VastBackend:
             row.costs.total_per_hour_usd if row.costs.total_per_hour_usd is not None else math.inf,
             row.id,
         ))[:query.limit]
+
+    def list_catalog_offers(self, base_query: VastOfferQuery | None = None) -> list[VastOffer]:
+        """Fetch Vast offers across VRAM bands so cheap small GPUs cannot crowd out 80GB+ hosts.
+
+        A single ``dph_total asc`` query of 500 offers fills entirely with
+        12-24 GB cards (RTX 3060 / 2080 Ti / P40), leaving zero A100-80GB,
+        RTX PRO 6000, H100, H200, or B200 offers for medium/large models.
+        Querying three complementary VRAM bands preserves cheap compact cards
+        while guaranteeing high-VRAM and multi-GPU coverage.
+        """
+        template = base_query or VastOfferQuery(gpu_count=None, limit=500)
+        bands = (
+            VastOfferQuery(
+                gpu_type=template.gpu_type,
+                gpu_count=template.gpu_count,
+                country=template.country,
+                disk_gb=template.disk_gb,
+                min_reliability=template.min_reliability,
+                datacenter_only=template.datacenter_only,
+                limit=min(template.limit, 250),
+                min_gpu_ram_mb=template.min_gpu_ram_mb,
+            ),
+            VastOfferQuery(
+                gpu_type=template.gpu_type,
+                gpu_count=template.gpu_count,
+                country=template.country,
+                disk_gb=template.disk_gb,
+                min_reliability=template.min_reliability,
+                datacenter_only=template.datacenter_only,
+                limit=min(template.limit, 200),
+                min_gpu_ram_mb=max(template.min_gpu_ram_mb or 0, 46_000),
+            ),
+            VastOfferQuery(
+                gpu_type=template.gpu_type,
+                gpu_count=template.gpu_count,
+                country=template.country,
+                disk_gb=template.disk_gb,
+                min_reliability=template.min_reliability,
+                datacenter_only=template.datacenter_only,
+                limit=min(template.limit, 250),
+                min_gpu_ram_mb=max(template.min_gpu_ram_mb or 0, 78_000),
+            ),
+        )
+        merged: dict[str, VastOffer] = {}
+        last_error: Exception | None = None
+        succeeded = 0
+        for band in bands:
+            try:
+                rows = self.list_offers(band)
+            except Exception as exc:
+                last_error = exc
+                continue
+            succeeded += 1
+            for offer in rows:
+                merged[offer.id] = offer
+        if succeeded == 0 and last_error is not None:
+            raise last_error
+        return sorted(merged.values(), key=lambda row: (
+            row.costs.total_per_hour_usd is None,
+            row.costs.total_per_hour_usd if row.costs.total_per_hour_usd is not None else math.inf,
+            row.id,
+        ))
 
     def get_offer(self, offer_id: str, query: VastOfferQuery) -> VastOffer:
         """Reprice one selected offer with the requested disk before rental."""

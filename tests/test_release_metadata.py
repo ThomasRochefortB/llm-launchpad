@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import unittest
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
+import tomllib
 
 import llm_launchpad
 
 from llm_launchpad._version import __version__ as source_version
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 class ReleaseMetadataTests(unittest.TestCase):
@@ -19,3 +23,11 @@ class ReleaseMetadataTests(unittest.TestCase):
             self.skipTest("Package metadata is unavailable in this environment.")
 
         self.assertEqual(dist_version, llm_launchpad.__version__)
+
+    def test_pyproject_exposes_required_console_scripts(self) -> None:
+        """Guard against accidentally dropping the bundled `modal` CLI script."""
+        data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        scripts = data["project"]["scripts"]
+        self.assertEqual(scripts["llm-launchpad"], "llm_launchpad.cli.main:main")
+        self.assertEqual(scripts["launchpad"], "llm_launchpad.cli.main:main")
+        self.assertEqual(scripts["modal"], "modal.__main__:main")

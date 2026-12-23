@@ -19,7 +19,7 @@ from ..core.deployment_lifecycle import (
 )
 from ..core.naming import build_deployment_name
 from ..core.orchestrator import Orchestrator
-from ..core.prime_auth import get_prime_auth_status
+from ..core.prime_auth import load_prime_config
 from ..core.prime_backend import PrimeBackend
 from ..core.vast_auth import resolve_vast_credentials
 from ..core.vast_backend import VastBackend
@@ -88,8 +88,8 @@ def _probe_live_provider_supply(
             creds = resolve_vast_credentials()
             if creds.api_key:
                 disk_gb = max(100, int(inspection.weights_gib * 1.4) + 20)
-                vast_offers = VastBackend().list_offers(
-                    VastOfferQuery(disk_gb=disk_gb, min_reliability=0.98, limit=200)
+                vast_offers = VastBackend(creds).list_catalog_offers(
+                    VastOfferQuery(disk_gb=disk_gb, min_reliability=0.98, limit=250)
                 )
         except Exception:
             vast_offers = []
@@ -97,8 +97,9 @@ def _probe_live_provider_supply(
     prime_offers: list[Any] = []
     if allow_all or "prime" in wanted:
         try:
-            if get_prime_auth_status().authenticated:
-                prime_offers = PrimeBackend().list_offers()
+            prime_cfg = load_prime_config()
+            if prime_cfg.api_key and prime_cfg.supports_pod_creation:
+                prime_offers = PrimeBackend(prime_cfg).list_offers()
         except Exception:
             prime_offers = []
 

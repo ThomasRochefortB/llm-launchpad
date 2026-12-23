@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import subprocess
 
-from .modal_cli import _CLI_TIMEOUT_SECONDS, resolve_modal_cli_path
+from .modal_cli import _CLI_TIMEOUT_SECONDS, modal_cli_command, resolve_modal_cli_path
 
 
 @dataclass(frozen=True)
@@ -23,11 +23,11 @@ def _modal_cli_path() -> str | None:
 
 
 def _run_modal_command(*args: str) -> subprocess.CompletedProcess[str] | None:
-    modal_cli = _modal_cli_path()
-    if modal_cli is None:
+    cmd_prefix = modal_cli_command(_modal_cli_path())
+    if cmd_prefix is None:
         return None
     return subprocess.run(
-        [modal_cli, *args],
+        [*cmd_prefix, *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

@@ -404,9 +404,11 @@ def _provider_cli_command(command: object) -> list[str] | None:
         decoded = [os.fsdecode(argument) for argument in argv]
     except TypeError:
         return None
-    if Path(decoded[0]).name not in _PROVIDER_CLI_NAMES:
-        return None
-    return decoded
+    if Path(decoded[0]).name in _PROVIDER_CLI_NAMES:
+        return decoded
+    if len(decoded) >= 3 and decoded[1] == "-m" and decoded[2] in _PROVIDER_CLI_NAMES:
+        return decoded
+    return None
 
 
 @pytest.fixture(autouse=True)
@@ -501,7 +503,7 @@ def _stub_modal_gpu_catalog_consumers(monkeypatch: pytest.MonkeyPatch) -> None:
         "llm_launchpad.core.compute_availability",
         "llm_launchpad.core.quick_deploy_refresh",
     ):
-        monkeypatch.setattr(f"{module_name}.fetch_modal_gpu_catalog", lambda: list(catalog))
+        monkeypatch.setattr(f"{module_name}.fetch_modal_gpu_catalog", lambda *_a, **_kw: list(catalog))
 
 
 @pytest.fixture(autouse=True)
