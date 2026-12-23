@@ -358,6 +358,96 @@ class CrossProviderParityTests(unittest.TestCase):
         self.assertIn("--kv-unified", docker_launch)
         self.assertIn("--model", docker_launch)
 
+    def test_download_speed_maximizations_cover_modal_byo_ssh_vllm_and_vast_wan_floor(self) -> None:
+        import os
+        from llm_launchpad.backends import modal_llamacpp_app, modal_vllm_app
+        from llm_launchpad.core.serving_runtime import _GGUF_STAGE_PROGRAM
+        from llm_launchpad.engines.parsers import ParserRecommendation
+        from llm_launchpad.engines.sizer import ModelInspection
+
+        # 1. Modal download workers & CPU cores maximized for hf-xet.
+        self.assertGreaterEqual(modal_llamacpp_app.DOWNLOAD_CPU, 8)
+        self.assertGreaterEqual(modal_llamacpp_app.SNAPSHOT_MAX_WORKERS, 32)
+        self.assertGreaterEqual(modal_vllm_app.DOWNLOAD_CPU, 8)
+        self.assertGreaterEqual(modal_vllm_app.SNAPSHOT_MAX_WORKERS, 32)
+
+        # 2. Unpinned GGUF staging program uses max_workers=32.
+        self.assertIn("max_workers=32", _GGUF_STAGE_PROGRAM)
+
+        # 3. BYO-SSH vLLM sets HF_XET_HIGH_PERFORMANCE=1 in container env file.
+        host_cfg = SshHostConfig(name="lab", target="dev@10.0.0.5", cache_dir="/data/cache")
+        vllm_spec = DeploySpec(repo_id="Qwen/Qwen3-32B-FP8", engine="vllm", verify_tools=False)
+        vllm_insp = ModelInspection(
+            repo_id=vllm_spec.repo_id,
+            engine=BackendType.VLLM,
+            quant=None,
+            weights_gib=32.0,
+            kv_and_overhead_gib=8.0,
+            vision_supported=False,
+            vision_enabled=False,
+            parsers=ParserRecommendation(tool_call_parser="qwen3_xml"),
+            context_tokens=32_768,
+        )
+        env_bodies: list[str] = []
+
+        def _fake_subproc(cmd: list[str], *, input: str | None = None, **_kwargs: object) -> MagicMock:
+            joined = " ".join(cmd)
+            if "nvidia-smi" in joined:
+                return MagicMock(returncode=0, stdout="0, NVIDIA RTX PRO 6000, 97887, 500, 97387, 0000:01:00.0\n", stderr="")
+            if input:
+                env_bodies.append(input)
+            return MagicMock(returncode=0, stdout="cid123\n", stderr="")
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("llm_launchpad.providers.ssh_driver.subprocess.run", side_effect=_fake_subproc),
+            patch("llm_launchpad.providers.ssh_host._wait_endpoint_ready", return_value=True),
+        ):
+            deploy_ssh_host(
+                host_cfg,
+                spec=vllm_spec,
+                inspection=vllm_insp,
+                state_path=Path(tmp) / "ssh.json",
+                control_root=Path(tmp) / "tunnels",
+            )
+        self.assertTrue(any("HF_XET_HIGH_PERFORMANCE=1" in body for body in env_bodies))
+
+        # 4. Vast excludes snail WAN hosts (< 250 Mbps) by default and breaks ties toward faster links.
+        artifact, _layout, meta, ple_info = _qwen4_fixture()
+        slow_wan = parse_vast_offer(
+            offer_payload(id=6001, gpu_name="RTX 4090D", gpu_ram=49_152, dph_base=0.50, dph_total=0.52, inet_down=120.0),
+            VastOfferQuery(gpu_count=None),
+        )
+        fast_wan = parse_vast_offer(
+            offer_payload(id=6002, gpu_name="RTX 4090D", gpu_ram=49_152, dph_base=0.65, dph_total=0.69, inet_down=4500.0),
+            VastOfferQuery(gpu_count=None),
+        )
+        faster_tie = parse_vast_offer(
+            offer_payload(id=6003, gpu_name="RTX 4090D", gpu_ram=49_152, dph_base=0.65, dph_total=0.69, inet_down=8500.0),
+            VastOfferQuery(gpu_count=None),
+        )
+        assert slow_wan and fast_wan and faster_tie
+        with patch("llm_launchpad.core.hf_models.fetch_gguf_ple_tensor_info", return_value=ple_info):
+            profiles = _profiles_for_model(
+                ModelCandidate(_REPO), [ModalGpuSpec("RTX-PRO-6000", 3.0)], metadata=meta, prefer_mtp=False,
+            )
+            (model,) = list_quick_deploy_models(profiles)
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LLM_LAUNCHPAD_VAST_MIN_MBPS", None)
+                rows = vast_offers_for_model(model, (slow_wan, fast_wan, faster_tie))
+                self.assertEqual([r.offer.id for r in rows], ["6003"])
+            with patch.dict(os.environ, {"LLM_LAUNCHPAD_VAST_MIN_MBPS": "0"}):
+                rows_all = vast_offers_for_model(model, (slow_wan, fast_wan))
+                self.assertEqual([r.offer.id for r in rows_all], ["6001"])
+
+            with patch("llm_launchpad.engines.sizer.fetch_gguf_quant_metadata", return_value=meta):
+                spec = DeploySpec(repo_id=_REPO, quant="UD-Q4_K_XL", context_tokens=1_048_576, concurrency=4)
+                insp = inspect_model(spec, repo_files=[name for name, _ in artifact.files])
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("LLM_LAUNCHPAD_VAST_MIN_MBPS", None)
+                ranked = rank_placements(spec, insp, vast_offers=[slow_wan, fast_wan])
+                self.assertEqual([p.offer_id for p in ranked if p.provider == "vast"], ["6002"])
+
 
 if __name__ == "__main__":
     unittest.main()

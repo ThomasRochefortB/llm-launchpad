@@ -186,11 +186,11 @@ def pinned_gguf_directory(repo_id: str, artifact: GgufArtifact) -> PurePosixPath
 
 
 # Shared POSIX sh GGUF staging helper. Uses curl + dd (available in minimal
-# CUDA runtime images without python3 or hf-xet). Large shards (>= 64 MiB) use
-# 16 concurrent HTTP Range streams written directly to disjoint offsets of
-# "$tmp" via dd conv=notrunc so disk usage stays 1x and allocated blocks report
-# real-time progress; smaller files or servers without HTTP 206 fall back
-# transparently to single-stream curl.
+# CUDA runtime images without python3 or hf-xet). Large shards (>= 64 MiB)
+# pre-resolve the signed CDN URL once and run 24 dynamic work-stealing workers
+# over 32-128 MiB chunks written directly to disjoint offsets of "$tmp" via
+# dd conv=notrunc: 1x disk usage, zero straggler tail, fast per-chunk retries,
+# real-time block progress, and transparent fallback to single-stream curl.
 _LLP_STAGE_GGUF_FUNC = r"""
 llp_stage_gguf() (
     path=$1 size=$2 url=$3
@@ -203,57 +203,93 @@ llp_stage_gguf() (
     set -- --fail --location --connect-timeout 20 --silent --show-error
     if [ -n "${HF_TOKEN:-}" ]; then set -- "$@" --header "Authorization: Bearer $HF_TOKEN"; fi
     min_parallel=${LLM_LAUNCHPAD_PARALLEL_MIN_BYTES:-67108864}
-    workers=${LLM_LAUNCHPAD_PARALLEL_WORKERS:-16}
+    workers=${LLM_LAUNCHPAD_PARALLEL_WORKERS:-24}
     staged=0
     if [ "$size" -ge "$min_parallel" ] && [ "$workers" -ge 2 ]; then
-        if [ "$size" -ge 67108864 ]; then bs=1048576; else bs=4096; fi
-        total_blocks=$(( (size + bs - 1) / bs ))
-        if [ "$total_blocks" -ge 2 ]; then
-            probe=$(curl "$@" --range 0-0 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
-            if [ "$probe" = 206 ]; then
+        if [ "$size" -ge 1073741824 ]; then
+            bs=1048576
+            chunk_blks=128
+        elif [ "$size" -ge 67108864 ]; then
+            bs=1048576
+            chunk_blks=32
+        else
+            bs=4096
+            chunk_blks=4
+        fi
+        chunk_bytes=$(( bs * chunk_blks ))
+        total_chunks=$(( (size + chunk_bytes - 1) / chunk_bytes ))
+        if [ "$total_chunks" -ge 2 ]; then
+            probe=$(curl "$@" --range 0-0 -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
+            probe_code=${probe%% *}
+            cdn_url=${probe#* }
+            if [ "$probe_code" = 206 ]; then
+                if [ -z "$cdn_url" ] || [ "$cdn_url" = "$probe_code" ]; then cdn_url=$url; fi
+                orig_host=$(printf '%s' "$url" | awk -F/ '{print $3}')
+                cdn_host=$(printf '%s' "$cdn_url" | awk -F/ '{print $3}')
+                same_origin=0
+                if [ "$orig_host" = "$cdn_host" ]; then same_origin=1; fi
                 n=$workers
-                if [ "$n" -gt "$total_blocks" ]; then n=$total_blocks; fi
-                step=$(( (total_blocks + n - 1) / n ))
+                if [ "$n" -gt "$total_chunks" ]; then n=$total_chunks; fi
                 wdir=$(mktemp -d "${TMPDIR:-/tmp}/llp-stage.XXXXXX") || wdir=""
                 if [ -n "$wdir" ]; then
-                    printf 'Staging %s (%s bytes, %s parallel streams)\n' "$(basename "$path")" "$size" "$n"
-                    i=0
-                    while :; do
-                        seek_blk=$(( i * step ))
-                        start=$(( seek_blk * bs ))
-                        if [ "$start" -ge "$size" ]; then break; fi
-                        end=$(( (seek_blk + step) * bs - 1 ))
-                        if [ "$end" -ge "$size" ]; then end=$(( size - 1 )); fi
-                        expected=$(( end - start + 1 ))
+                    printf 'Staging %s (%s bytes, %s parallel streams, %s chunks)\n' "$(basename "$path")" "$size" "$n" "$total_chunks"
+                    w=0
+                    while [ "$w" -lt "$n" ]; do
                         (
                             trap - EXIT
-                            ok=0
-                            for attempt in 1 2 3 4; do
-                                rm -f "$wdir/$i.rc" "$wdir/$i.dd"
-                                {
-                                    curl "$@" --speed-time 30 --speed-limit 1024 --range "${start}-${end}" "$url"
-                                    printf '%s' "$?" >"$wdir/$i.rc"
-                                } | LC_ALL=C dd of="$tmp" bs="$bs" seek="$seek_blk" iflag=fullblock conv=notrunc 2>"$wdir/$i.dd"
-                                dd_rc=$?
-                                curl_rc=$(cat "$wdir/$i.rc" 2>/dev/null)
-                                copied=$(awk '/ bytes/{print $1; exit}' "$wdir/$i.dd" 2>/dev/null)
-                                if [ "$dd_rc" = 0 ] && [ "$curl_rc" = 0 ] && [ "$copied" = "$expected" ]; then
-                                    ok=1
-                                    break
+                            idx=0
+                            while [ "$idx" -lt "$total_chunks" ]; do
+                                if [ -f "$wdir/abort" ]; then exit 1; fi
+                                if mkdir "$wdir/c.$idx" 2>/dev/null; then
+                                    seek_blk=$(( idx * chunk_blks ))
+                                    start=$(( seek_blk * bs ))
+                                    end=$(( start + chunk_bytes - 1 ))
+                                    if [ "$end" -ge "$size" ]; then end=$(( size - 1 )); fi
+                                    expected=$(( end - start + 1 ))
+                                    ok=0
+                                    for attempt in 1 2 3 4; do
+                                        if [ -f "$wdir/abort" ]; then exit 1; fi
+                                        rm -f "$wdir/w$w.rc" "$wdir/w$w.dd"
+                                        if [ "$attempt" -le 2 ] && [ "$same_origin" = 0 ]; then
+                                            {
+                                                curl --fail --location --connect-timeout 20 --silent --show-error \
+                                                    --speed-time 30 --speed-limit 1024 \
+                                                    --range "${start}-${end}" "$cdn_url"
+                                                printf '%s' "$?" >"$wdir/w$w.rc"
+                                            } | LC_ALL=C dd of="$tmp" bs="$bs" seek="$seek_blk" iflag=fullblock conv=notrunc 2>"$wdir/w$w.dd"
+                                        else
+                                            {
+                                                curl "$@" --speed-time 30 --speed-limit 1024 \
+                                                    --range "${start}-${end}" "$url"
+                                                printf '%s' "$?" >"$wdir/w$w.rc"
+                                            } | LC_ALL=C dd of="$tmp" bs="$bs" seek="$seek_blk" iflag=fullblock conv=notrunc 2>"$wdir/w$w.dd"
+                                        fi
+                                        dd_rc=$?
+                                        curl_rc=$(cat "$wdir/w$w.rc" 2>/dev/null)
+                                        copied=$(awk '/ bytes/{print $1; exit}' "$wdir/w$w.dd" 2>/dev/null)
+                                        if [ "$dd_rc" = 0 ] && [ "$curl_rc" = 0 ] && [ "$copied" = "$expected" ]; then
+                                            ok=1
+                                            break
+                                        fi
+                                        sleep "$attempt"
+                                    done
+                                    if [ "$ok" != 1 ]; then
+                                        : >"$wdir/abort"
+                                        exit 1
+                                    fi
                                 fi
-                                sleep "$attempt"
+                                idx=$(( idx + 1 ))
                             done
-                            [ "$ok" = 1 ]
                         ) &
                         pids="$pids $!"
-                        i=$(( i + 1 ))
+                        w=$(( w + 1 ))
                     done
                     fail=0
                     for pid in $pids; do
                         wait "$pid" || fail=1
                     done
                     pids=""
-                    if [ "$fail" = 0 ] && [ "$(stat -c %s "$tmp" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$tmp")" = GGUF ]; then
+                    if [ "$fail" = 0 ] && [ ! -f "$wdir/abort" ] && [ "$(stat -c %s "$tmp" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$tmp")" = GGUF ]; then
                         staged=1
                     else
                         printf 'Parallel staging incomplete for %s; falling back to single-stream curl.\n' "$(basename "$path")" >&2
@@ -393,6 +429,7 @@ patterns = sorted({f"*{n.rsplit('/', 1)[-1]}*" for n in names})
 snapshot = Path(snapshot_download(
     repo_id=repo_id, revision=revision or info.sha,
     cache_dir=cache_dir, allow_patterns=patterns,
+    max_workers=32,
 ))
 files = sorted(p for n in names for p in [snapshot / n] if p.is_file())
 missing = sorted(set(names) - {str(p.relative_to(snapshot)) for p in files})

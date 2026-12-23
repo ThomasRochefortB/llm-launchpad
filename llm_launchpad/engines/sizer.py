@@ -38,6 +38,7 @@ from ..core.vast_comparison import (
     _is_excluded_vast_gpu,
     _is_mainland_china_location,
     _vast_cn_allowed,
+    _vast_min_download_mbps,
 )
 from ..core.vast_runtime import VAST_MIN_CUDA_VERSION
 from ..protocol.enums import BackendType, ServingObjective, VisionMode
@@ -367,6 +368,7 @@ def rank_placements(
     tuning = inspection.runtime_tuning or RuntimeTuning(parallel_slots=max(1, spec.concurrency))
     active_weights = inspection.memory_estimate.active_weights_gb if inspection.memory_estimate else None
     allow_cn = _vast_cn_allowed()
+    min_mbps = _vast_min_download_mbps()
 
     def _matches_gpu(gpu_type: str, count: int) -> bool:
         if spec.gpu_count is not None and count != spec.gpu_count:
@@ -444,6 +446,9 @@ def rank_placements(
                 continue
             cuda_max = getattr(offer, "cuda_max_good", None)
             if cuda_max is not None and float(cuda_max) < VAST_MIN_CUDA_VERSION:
+                continue
+            down_mbps = getattr(offer, "inet_down_mbps", None)
+            if down_mbps is not None and float(down_mbps) < min_mbps:
                 continue
             gpu_count = int(getattr(offer, "gpu_count", 1) or 1)
             mem_gib = getattr(offer, "gpu_memory_gib", None)

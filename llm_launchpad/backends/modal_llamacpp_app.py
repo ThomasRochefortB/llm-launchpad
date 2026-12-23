@@ -93,7 +93,7 @@ def _config_for_log(config: dict[str, Any]) -> dict[str, Any]:
 
 PREDOWNLOAD_TIMEOUT_MINUTES = _read_int_env("PREDOWNLOAD_TIMEOUT_MINUTES", 6 * 60)
 SNAPSHOT_MAX_WORKERS = _read_int_env("HF_SNAPSHOT_MAX_WORKERS", 32)
-DOWNLOAD_CPU = _read_int_env("HF_DOWNLOAD_CPU", 4)
+DOWNLOAD_CPU = _read_int_env("HF_DOWNLOAD_CPU", 8)
 SERVE_CPU = _read_int_env("LLAMACPP_SERVE_CPU", 4)
 SERVE_PORT = _read_int_env("LLAMACPP_SERVE_PORT", 8080)
 # First llama-server mmap after a large volume write can exceed 30 minutes on a
@@ -931,7 +931,7 @@ image = _serving_image().add_local_python_source(*_RUNTIME_SOURCES)
 # --- Separate lightweight image for downloading models
 download_image = (
     modal.Image.debian_slim(python_version="3.12")
-    .pip_install("huggingface-hub==0.36.0")
+    .pip_install("huggingface-hub==0.36.0", "hf-xet>=1.0.0")
     .env(_download_image_env())
     .add_local_python_source(*_RUNTIME_SOURCES)
 )
@@ -1303,13 +1303,17 @@ def _cache_exact_gguf(
         return str(path)
 
 
-@app.function(image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES)
+@app.function(
+    image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
+)
 def download_projector(artifact: dict[str, Any]) -> str:
     """Cache an exact projector revision independently of the model quant."""
     return _cache_exact_gguf(artifact, "Projector")
 
 
-@app.function(image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES)
+@app.function(
+    image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
+)
 def download_dspark(artifact: dict[str, Any]) -> str:
     """Cache a pinned DSpark draft independently of the main-model weights."""
     filename = artifact["filename"]

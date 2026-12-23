@@ -230,6 +230,7 @@ class _Host:
         *,
         support_ranges: bool = True,
         fail_first_range: str | None = None,
+        redirect_url: str | None = None,
     ) -> None:
         payload = self.root / "range_payload.bin"
         payload.write_bytes(data)
@@ -256,8 +257,10 @@ class _Host:
             "    if arg == '-w':\n"
             "        write_out = argv[idx + 1]; idx += 2; continue\n"
             "    idx += 1\n"
+            "req_url = argv[-1] if argv else ''\n"
             f"support_ranges = {support_ranges!r}\n"
             f"fail_first_range = {fail_first_range!r}\n"
+            f"redirect_url = {redirect_url!r}\n"
             f"marker = Path({str(marker)!r})\n"
             "if byte_range is not None and fail_first_range == byte_range and not marker.exists():\n"
             "    marker.write_text('1')\n"
@@ -276,8 +279,9 @@ class _Host:
             "    Path(out_path).write_bytes(chunk)\n"
             "else:\n"
             "    sys.stdout.buffer.write(chunk)\n"
-            "if write_out == '%{http_code}':\n"
-            "    sys.stdout.write(status)\n",
+            "if write_out:\n"
+            "    eff = redirect_url or req_url\n"
+            "    sys.stdout.write(write_out.replace('%{http_code}', status).replace('%{url_effective}', eff))\n",
             encoding="utf-8",
         )
         curl.chmod(0o755)
@@ -391,14 +395,16 @@ class VastScriptExecutionTests(unittest.TestCase):
         self.assertEqual((model_path.parent / Path(SECOND_SHARD).name).read_bytes(), b"GGUF")
 
     def test_pinned_script_stages_large_shard_in_parallel_and_recovers_chunk_retry(self) -> None:
-        # Non-block-aligned payload (> 4 KiB * 4 workers) exercises disjoint
-        # dd offsets, trailing partial block, and chunk-level retry without corruption.
+        # Non-block-aligned payload exercises dynamic 16 KiB work-stealing chunks,
+        # pre-resolved cross-origin CDN URL (without leaking HF_TOKEN to CDN),
+        # trailing partial block, and chunk-level retry without corruption.
         payload = b"GGUF" + bytes((idx * 37 + 11) % 256 for idx in range(73_000))
         artifact = GgufArtifact("b" * 40, (("UD-Q2_K_XL/Model-Single.gguf", len(payload)),))
         config = _vast_llamacpp(gguf_artifact=artifact, revision=artifact.revision)
         script = self._localise(vast_runtime_script(config))
-        # Worker 1 covers blocks 5..9 (20480..40959) for 18 blocks / 4 workers (step=5).
-        self.host.pinned_range_downloads(payload, fail_first_range="20480-40959")
+        cdn_url = "https://cas-bridge.xethub.hf.co/signed-shard?sig=abc"
+        # Chunk 1 covers bytes 16384..32767 (bs=4096, chunk_blks=4).
+        self.host.pinned_range_downloads(payload, fail_first_range="16384-32767", redirect_url=cdn_url)
         self.host.recorder("llama-server")
 
         for shell in ("sh", "bash"):
@@ -410,6 +416,7 @@ class VastScriptExecutionTests(unittest.TestCase):
                 shell,
                 script,
                 env={
+                    "HF_TOKEN": "hf_secret_token",
                     "LLM_LAUNCHPAD_PARALLEL_MIN_BYTES": "1",
                     "LLM_LAUNCHPAD_PARALLEL_WORKERS": "4",
                 },
@@ -421,7 +428,11 @@ class VastScriptExecutionTests(unittest.TestCase):
             self.assertEqual(model_path.read_bytes(), payload)
             self.assertEqual(list(self.host.root.rglob("*.incomplete")), [])
         range_calls = [c["argv"] for c in self.host.calls("curl") if "--range" in c["argv"]]
-        self.assertGreaterEqual(len(range_calls), 10)  # probe + 4 workers + retry, x2 shells
+        self.assertGreaterEqual(len(range_calls), 12)  # probe + 5 chunks + retry, x2 shells
+        cdn_calls = [argv for argv in range_calls if argv[-1] == cdn_url]
+        self.assertGreaterEqual(len(cdn_calls), 10)
+        # Signed CDN calls must never carry the Hugging Face bearer token.
+        self.assertTrue(all("Authorization: Bearer hf_secret_token" not in argv for argv in cdn_calls))
 
     def test_pinned_script_falls_back_to_single_stream_when_ranges_unsupported(self) -> None:
         payload = b"GGUF" + bytes((idx * 17) % 256 for idx in range(20_000))

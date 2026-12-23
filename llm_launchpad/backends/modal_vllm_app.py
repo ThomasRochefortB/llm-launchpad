@@ -77,8 +77,8 @@ DEPLOY_MAX_NUM_SEQS = _read_int_env("MAX_NUM_SEQS", 0)
 # environment rather than on the command line keeps it out of `ps`.
 DEPLOY_VLLM_API_KEY = os.environ.get("VLLM_API_KEY", "").strip()
 PREDOWNLOAD_TIMEOUT_MINUTES = _read_int_env("PREDOWNLOAD_TIMEOUT_MINUTES", 6 * 60)
-SNAPSHOT_MAX_WORKERS = _read_int_env("HF_SNAPSHOT_MAX_WORKERS", 16)
-DOWNLOAD_CPU = _read_int_env("HF_DOWNLOAD_CPU", 4)
+SNAPSHOT_MAX_WORKERS = _read_int_env("HF_SNAPSHOT_MAX_WORKERS", 32)
+DOWNLOAD_CPU = _read_int_env("HF_DOWNLOAD_CPU", 8)
 HF_HUB_DISABLE_XET = _read_bool_env("HF_HUB_DISABLE_XET", False)
 HF_XET_HIGH_PERFORMANCE = _read_bool_env("HF_XET_HIGH_PERFORMANCE", True)
 
@@ -124,7 +124,7 @@ def _download_image_env() -> dict[str, str]:
 vllm_image = (
     modal.Image.from_registry("vllm/vllm-openai:v0.19.1", add_python="3.12")
     .entrypoint([])
-    .uv_pip_install("huggingface-hub")
+    .uv_pip_install("huggingface-hub", "hf-xet>=1.0.0")
     .env(_download_image_env())
     .add_local_python_source(
         "llm_launchpad.backends.modal_env",

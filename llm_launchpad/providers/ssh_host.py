@@ -19,6 +19,7 @@ from typing import Any
 import requests
 
 from ..core.config import SETTINGS_DIR
+from ..core.hf_download import hf_download_env
 from ..core.json_store import write_json_atomic
 from ..core.llamacpp_planner import (
     compile_server_args,
@@ -243,6 +244,7 @@ def deploy_ssh_host(
             or DEFAULT_VLLM_IMAGE
         )
         env_values["VLLM_API_KEY"] = api_key
+        env_values.update(hf_download_env())
         env_values["HF_HUB_ENABLE_HF_TRANSFER"] = "0"
         cfg = DeploymentConfig(
             backend=BackendType.VLLM,
