@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
+import shlex
 from typing import Any
 
 import typer
@@ -16,6 +18,13 @@ from ..core.deployment_lifecycle import (
     LifecycleCallbacks,
     LifecycleOptions,
     run_lifecycle,
+)
+from ..core.llamacpp_planner import (
+    compile_server_args_string,
+    serving_requirements,
+    tuning_for_architecture,
+    tuning_for_gpu_memory,
+    tuning_for_objective,
 )
 from ..core.naming import build_deployment_name
 from ..core.orchestrator import Orchestrator
@@ -87,7 +96,7 @@ def _probe_live_provider_supply(
         try:
             creds = resolve_vast_credentials()
             if creds.api_key:
-                disk_gb = max(100, int(inspection.weights_gib * 1.4) + 20)
+                disk_gb = max(100, int(inspection.disk_gib * 1.4) + 20)
                 vast_offers = VastBackend(creds).list_catalog_offers(
                     VastOfferQuery(disk_gb=disk_gb, min_reliability=0.98, limit=250)
                 )
@@ -126,7 +135,7 @@ def _build_deployment_config_for_placement(
     app_name = build_deployment_name(provider, inspection.engine, alias)
     provider_options: Any
     if provider == ComputeProvider.VAST:
-        disk_gb = max(100, int(inspection.weights_gib * 1.4) + 20)
+        disk_gb = max(100, int(inspection.disk_gib * 1.4) + 20)
         provider_options = VastProviderOptions(
             offer_id=placement.offer_id or "",
             disk_gb=disk_gb,
@@ -141,9 +150,26 @@ def _build_deployment_config_for_placement(
         provider_options = ModalProviderOptions(max_hourly_cost_usd=spec.max_hourly_usd)
 
     server_args = spec.server_args
+    requirements = None
+    tuning = None
     if inspection.engine == BackendType.LLAMACPP:
-        base_flags = f"-c {inspection.context_tokens} -np {spec.concurrency} -fa on"
-        server_args = f"{base_flags} {server_args}".strip() if server_args else base_flags
+        requirements = serving_requirements(
+            inspection.context_tokens,
+            max_hourly_cost_usd=spec.max_hourly_usd,
+        )
+        base_tuning = inspection.runtime_tuning or tuning_for_architecture(
+            replace(tuning_for_objective(requirements.objective), parallel_slots=max(1, spec.concurrency)),
+            inspection.architecture,
+            layout=inspection.serving_metadata,
+        )
+        tuning = tuning_for_gpu_memory(base_tuning, placement.per_gpu_vram_gib)
+        extra_tokens = tuple(shlex.split(spec.server_args)) if spec.server_args else ()
+        server_args = compile_server_args_string(
+            requirements,
+            tuning,
+            extra_args=extra_tokens,
+            gpu_count=placement.gpu_count if provider != ComputeProvider.MODAL else None,
+        )
 
     return DeploymentConfig(
         backend=inspection.engine,
@@ -154,19 +180,27 @@ def _build_deployment_config_for_placement(
         do_warmup=True,
         repo_id=inspection.repo_id if inspection.engine == BackendType.LLAMACPP else None,
         quant=inspection.quant if inspection.engine == BackendType.LLAMACPP else None,
-        revision=spec.revision if inspection.engine == BackendType.LLAMACPP else None,
+        revision=(
+            inspection.gguf_artifact.revision
+            if inspection.engine == BackendType.LLAMACPP and inspection.gguf_artifact is not None
+            else (spec.revision if inspection.engine == BackendType.LLAMACPP else None)
+        ),
+        gguf_artifact=inspection.gguf_artifact if inspection.engine == BackendType.LLAMACPP else None,
         model_name=inspection.repo_id if inspection.engine == BackendType.VLLM else None,
         model_revision=spec.revision if inspection.engine == BackendType.VLLM else None,
         served_model_name=alias,
         gpu_type=placement.gpu_type,
         gpu_count=placement.gpu_count,
         n_gpu=placement.gpu_count,
+        required_vram_gb=inspection.total_vram_gib,
         max_context_tokens=inspection.context_tokens,
         max_concurrent_sequences=spec.concurrency,
         tool_call_parser=inspection.parsers.tool_call_parser if inspection.engine == BackendType.VLLM else None,
         reasoning_parser=inspection.parsers.reasoning_parser if inspection.engine == BackendType.VLLM else None,
         trust_remote_code=spec.trust_remote_code,
         server_args=server_args,
+        serving_requirements=requirements,
+        runtime_tuning=tuning,
         vision_mode=spec.vision,
         projector_file=inspection.projector_file,
         gguf_architecture=inspection.architecture,
@@ -192,13 +226,18 @@ def _print_placement_table(inspection: ModelInspection, placements: list[Placeme
     if inspection.architecture_warning:
         typer.secho(f"Warning: {inspection.architecture_warning}", fg=typer.colors.YELLOW)
     typer.echo("")
-    typer.echo(f"{'#':<3} {'PROVIDER':<16} {'GPU':<22} {'VRAM':<10} {'HOURLY':<10} {'1ST HR':<10} NOTES")
+    typer.echo(f"{'#':<3} {'PROVIDER':<16} {'GPU':<22} {'VRAM':<9} {'HOURLY':<10} {'EST SPEED':<11} {'$/1M':<8} NOTES")
     for idx, p in enumerate(placements[:10], start=1):
         hourly = f"${p.hourly_cost_usd:.2f}/hr" if p.hourly_cost_usd is not None else "n/a"
-        first_hr = f"${p.first_hour_cost_usd:.2f}" if p.first_hour_cost_usd is not None else "n/a"
+        speed = f"~{p.estimated_output_tokens_per_second:.0f} tok/s" if p.estimated_output_tokens_per_second else "n/a"
+        ppm = (
+            f"${p.estimated_cost_per_million_output_tokens_usd:.2f}"
+            if p.estimated_cost_per_million_output_tokens_usd is not None
+            else "n/a"
+        )
         typer.echo(
             f"{idx:<3} {p.provider:<16} {p.gpu_count}x {p.gpu_type:<18} "
-            f"{p.total_vram_gib:<6.0f}GiB  {hourly:<10} {first_hr:<10} {p.notes}"
+            f"{p.total_vram_gib:<5.0f}GiB  {hourly:<10} {speed:<11} {ppm:<8} {p.notes}"
         )
 
 

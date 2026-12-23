@@ -28,6 +28,11 @@ from .vast_startup_history import (
 # vast_runtime for manual deploys while filtering out legacy/mining SKUs and
 # HF-throttled Mainland China hosts from automated marketplace rankings.
 VAST_FAST_DEPLOY_MIN_COMPUTE_CAPABILITY = 7.5
+# Baseline CUDA driver/host framebuffer reservation observed on idle NVIDIA
+# marketplace cards (e.g. ~0.5-0.6 GiB between nvidia-smi memory.total and
+# memory.free on RTX 5090D / RTX 4090D). Accounting for it before rental stops
+# plans within 0.5 GiB of total VRAM from renting and failing pre-start checks.
+VAST_DRIVER_OVERHEAD_GIB = 0.6
 _EXCLUDED_VAST_GPU_RE = re.compile(r"^(?:nvidia\s+)?cmp\b", re.IGNORECASE)
 
 
@@ -75,8 +80,15 @@ def vast_gpu_label(offer: VastOffer) -> str:
 
 
 def vast_gpu_capacity_gib(offer: VastOffer) -> float:
-    """Use the reported MiB and bound known SKUs by their typical framebuffer."""
-    return min(offer.gpu_memory_gib, modal_gpu_capacity_gib(offer.gpu_type) or offer.gpu_memory_gib)
+    """Use the reported MiB, bound by SKU framebuffer, or minus driver overhead on consumer GPUs."""
+    known = modal_gpu_capacity_gib(offer.gpu_type)
+    if known is not None:
+        return min(offer.gpu_memory_gib, known)
+    return (
+        max(0.0, offer.gpu_memory_gib - VAST_DRIVER_OVERHEAD_GIB)
+        if offer.gpu_memory_gib > 4.0
+        else offer.gpu_memory_gib
+    )
 
 
 def vast_offer_is_rentable(offer: VastOffer) -> bool:

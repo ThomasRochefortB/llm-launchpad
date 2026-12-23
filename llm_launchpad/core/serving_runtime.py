@@ -185,20 +185,13 @@ def pinned_gguf_directory(repo_id: str, artifact: GgufArtifact) -> PurePosixPath
     return PurePosixPath("pinned") / identity
 
 
-def stage_pinned_gguf(
-    repo_id: str, artifact: GgufArtifact, *, root: str, excluded_shard: str | None = None,
-) -> tuple[str, str]:
-    """Stage a complete immutable artifact for llama.cpp's local model loader."""
-    from huggingface_hub import hf_hub_url
-
-    directory = PurePosixPath(root) / pinned_gguf_directory(repo_id, artifact)
-    # curl is available even in the upstream runtime image without python3 or hf-xet.
-    # Concurrent launches can share the immutable destination, never a partial.
-    # Large shards (>= 64 MiB) use parallel HTTP Range streams written directly to
-    # disjoint offsets of "$tmp" via dd conv=notrunc so disk usage stays 1x and
-    # allocated blocks reflect real-time progress; smaller files or servers without
-    # HTTP 206 range support fall back transparently to single-stream curl.
-    setup = r"""
+# Shared POSIX sh GGUF staging helper. Uses curl + dd (available in minimal
+# CUDA runtime images without python3 or hf-xet). Large shards (>= 64 MiB) use
+# 16 concurrent HTTP Range streams written directly to disjoint offsets of
+# "$tmp" via dd conv=notrunc so disk usage stays 1x and allocated blocks report
+# real-time progress; smaller files or servers without HTTP 206 fall back
+# transparently to single-stream curl.
+_LLP_STAGE_GGUF_FUNC = r"""
 llp_stage_gguf() (
     path=$1 size=$2 url=$3
     if [ "$(stat -c %s "$path" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$path")" = GGUF ]; then exit 0; fi
@@ -280,6 +273,16 @@ llp_stage_gguf() (
     mv -f "$tmp" "$path"
 )
 """
+
+
+def stage_pinned_gguf(
+    repo_id: str, artifact: GgufArtifact, *, root: str, excluded_shard: str | None = None,
+) -> tuple[str, str]:
+    """Stage a complete immutable artifact for llama.cpp's local model loader."""
+    from huggingface_hub import hf_hub_url
+
+    directory = PurePosixPath(root) / pinned_gguf_directory(repo_id, artifact)
+    setup = _LLP_STAGE_GGUF_FUNC
     for filename, size in artifact.files:
         if filename == excluded_shard:
             continue
@@ -521,8 +524,18 @@ def _gguf_sidecar_setup(
 
     identity = hashlib.sha256(f"{artifact.repo_id}@{artifact.revision}/{artifact.filename}".encode()).hexdigest()
     path = f"{directory}/{identity}{extension}"
-    quoted = shlex.quote(path)
     url = hf_hub_url(artifact.repo_id, artifact.filename, revision=artifact.revision)
+    if artifact.size_bytes and artifact.size_bytes >= 67_108_864:
+        # Reuse llp_stage_gguf so large external Engram (--ple) tables (100-190 GB)
+        # and vision projectors (>= 64 MiB) download across 16 parallel streams on
+        # both Vast and Prime.
+        setup = (
+            _LLP_STAGE_GGUF_FUNC
+            + shlex.join(["llp_stage_gguf", path, str(artifact.size_bytes), url])
+            + " || exit $?;\n"
+        )
+        return setup, path
+    quoted = shlex.quote(path)
     size_check = (
         f'[ "$(stat -c %s {quoted})" = {artifact.size_bytes} ]'
         if artifact.size_bytes

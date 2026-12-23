@@ -7,7 +7,7 @@ host with persistent weight caching and automatic loopback tunnel forwarding.
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -20,8 +20,15 @@ import requests
 
 from ..core.config import SETTINGS_DIR
 from ..core.json_store import write_json_atomic
+from ..core.llamacpp_planner import (
+    compile_server_args,
+    serving_requirements,
+    tuning_for_architecture,
+    tuning_for_gpu_memory,
+    tuning_for_objective,
+)
 from ..core.runtime_support import load_llamacpp_support_manifest
-from ..core.serving_runtime import vllm_serve_args
+from ..core.serving_runtime import stage_pinned_gguf, vllm_serve_args
 from ..core.tool_call_probe import verify_tool_calling
 from ..engines.sizer import ModelInspection
 from ..engines.spec import DeploySpec, SshHostConfig
@@ -152,7 +159,10 @@ def probe_ssh_host_gpus(host_cfg: SshHostConfig) -> tuple[str, int, float] | Non
         return None
     if not devices:
         return None
-    min_gib = min(dev.memory_total_mib / 1024.0 for dev in devices)
+    min_gib = min(
+        dev.memory_free_gib if (dev.memory_free_mib or 0) > 0 else dev.memory_total_mib / 1024.0
+        for dev in devices
+    )
     return devices[0].name, len(devices), round(min_gib, 1)
 
 
@@ -264,10 +274,28 @@ def deploy_ssh_host(
             or load_llamacpp_support_manifest(inspection.architecture).image_ref
         )
         env_values["LLAMA_ARG_API_KEY"] = api_key
-        hf_ref = f"{inspection.repo_id}:{inspection.quant}" if inspection.quant else inspection.repo_id
-        cmd = [
-            "-hf",
-            hf_ref,
+        min_gpu_gib = min(
+            dev.memory_free_gib if (dev.memory_free_mib or 0) > 0 else dev.memory_total_mib / 1024.0
+            for dev in devices
+        )
+        requirements = serving_requirements(inspection.context_tokens)
+        base_tuning = inspection.runtime_tuning or tuning_for_architecture(
+            replace(tuning_for_objective(requirements.objective), parallel_slots=max(1, spec.concurrency)),
+            inspection.architecture,
+            layout=inspection.serving_metadata,
+        )
+        tuning = tuning_for_gpu_memory(base_tuning, min_gpu_gib)
+        extra_args = tuple(shlex.split(spec.server_args)) if spec.server_args else ()
+        compiled = list(
+            compile_server_args(
+                requirements,
+                tuning,
+                extra_args=extra_args,
+                gpu_count=len(devices),
+            )
+        )
+        server_tail = [
+            *compiled,
             "--host",
             "0.0.0.0",
             "--port",
@@ -275,24 +303,28 @@ def deploy_ssh_host(
             "--alias",
             alias,
             "--metrics",
-            "-c",
-            str(inspection.context_tokens),
-            "-np",
-            str(spec.concurrency),
-            "-ngl",
-            "999",
-            "-fa",
-            "on",
         ]
         if not inspection.vision_enabled:
-            cmd.append("--no-mmproj")
-        if spec.server_args:
-            cmd.extend(shlex.split(spec.server_args))
+            server_tail.append("--no-mmproj")
         volumes = [
             (f"{host_cfg.cache_dir.rstrip('/')}/llama.cpp", "/root/.cache/llama.cpp"),
             (f"{host_cfg.cache_dir.rstrip('/')}/huggingface", "/root/.cache/huggingface"),
         ]
-        entrypoint = None
+        if inspection.gguf_artifact is not None:
+            # Stage pinned shards with 16-stream parallel curl+dd into the persistent
+            # host cache volume so subsequent launches start in seconds.
+            setup, model_path = stage_pinned_gguf(
+                inspection.repo_id,
+                inspection.gguf_artifact,
+                root="/root/.cache/llama.cpp",
+            )
+            inner = setup + "exec " + shlex.join(["/app/llama-server", "--model", model_path, *server_tail])
+            entrypoint = "/bin/sh"
+            cmd = ["-lc", inner]
+        else:
+            hf_ref = f"{inspection.repo_id}:{inspection.quant}" if inspection.quant else inspection.repo_id
+            cmd = ["-hf", hf_ref, *server_tail]
+            entrypoint = None
 
     driver.run(
         "mkdir -p "

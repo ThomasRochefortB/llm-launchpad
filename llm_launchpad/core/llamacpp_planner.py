@@ -41,6 +41,7 @@ CERTIFICATE_CACHE_PATH = SETTINGS_DIR / "serving_certificates.json"
 # normalized form), so "A100-80GB" resolves to its own entry rather than to
 # the earlier "A100" substring.
 _GPU_THROUGHPUT_INDEX = {
+    "A16": 0.8,
     "T4": 1.0,
     "RTX 3060": 1.1,
     "RTX 4060 Ti": 1.1,
@@ -48,9 +49,11 @@ _GPU_THROUGHPUT_INDEX = {
     "RTX A4000": 1.3,
     "RTX 4000 Ada": 1.3,
     "A10": 1.4,
+    "RTX 2080 Ti": 1.6,
     "RTX 4500 Ada": 1.6,
     "RTX A4500": 1.7,
     "RTX 5060 Ti": 1.7,
+    "Q RTX 6000": 1.8,
     "RTX 4070 Ti": 1.8,
     "A40": 2.0,
     "RTX A5000": 2.0,
@@ -85,8 +88,10 @@ _GPU_TYPE_ALIASES = {
     "H100": ("H100!", "H100 SXM", "H100 SXM5", "H100 NVL", "H100 PCIE"),
     "H200": ("H200 SXM", "H200 NVL"),
     "B200": ("B200+", "B200 SXM"),
+    "Q RTX 6000": ("Quadro RTX 6000",),
     "RTX 3090": ("RTX 3090 Ti",),
-    "RTX 4000 Ada": ("RTX 4000 SFF Ada", "RTX 4000 Ada Generation"),
+    "RTX 4000 Ada": ("RTX 4000Ada", "RTX 4000 SFF Ada", "RTX 4000 Ada Generation"),
+    "RTX 5000 Ada": ("RTX 5000Ada", "RTX 5000 Ada Generation"),
     "RTX 4070 Ti": ("RTX 4070 Ti SUPER",),
     "RTX 4080": ("RTX 4080 SUPER",),
     "RTX 4090": ("RTX 4090D", "GeForce RTX 4090"),
@@ -1713,17 +1718,34 @@ def canonical_gpu_name(gpu_type: str) -> str:
     return (gpu_type or "").strip() or normalized
 
 
+def _compact_gpu(gpu_type: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", gpu_type.upper())
+
+
 def _gpu_index(gpu_type: str) -> float:
     normalized = _normalized_gpu(gpu_type)
     if not normalized:
         return 1.0
+    # 1. Exact normalized match (keeps A100-80GB distinct from A100).
     for key, value in _GPU_THROUGHPUT_INDEX.items():
         candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
         if any(_normalized_gpu(candidate) == normalized for candidate in candidates):
             return value
-    # Fall back to the longest token-boundary prefix match so provider edition
-    # suffixes (e.g. "RTX PRO 6000 Blackwell Max-Q", "H100 SXM5 80GB") resolve
-    # to the right GPU family rather than T4-class fallback speed.
+    # 2. Exact compact match (handles spaceless spellings like RTX4090, RTX4000Ada, RTXPRO6000)
+    #    and capacity-stripped compact match (handles Prime spellings like RTX4090_24GB, H100_80GB).
+    compact = _compact_gpu(normalized)
+    stripped_norm = re.sub(r"-\d+GB$", "", normalized)
+    stripped_compact = _compact_gpu(stripped_norm)
+    for target in (compact, stripped_compact):
+        if not target:
+            continue
+        for key, value in _GPU_THROUGHPUT_INDEX.items():
+            candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
+            if any(_compact_gpu(candidate) == target for candidate in candidates):
+                return value
+    # 3. Longest token-boundary prefix match so provider edition suffixes
+    #    (e.g. "RTX PRO 6000 Blackwell Max-Q", "H100 SXM5 80GB") resolve to
+    #    the right GPU family rather than T4-class fallback speed.
     best_len = 0
     best_value = 1.0
     for key, value in _GPU_THROUGHPUT_INDEX.items():
