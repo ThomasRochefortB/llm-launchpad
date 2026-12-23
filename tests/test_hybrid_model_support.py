@@ -13,7 +13,12 @@ from llm_launchpad.core.backend import ModalBackend
 from llm_launchpad.core.compute_availability import aggregate_compute_availability, plans_for_compute_profile
 from llm_launchpad.core.gguf_metadata import GgufServingMetadata
 from llm_launchpad.core.hf_models import GgufQuantMetadata, ModelCandidate
-from llm_launchpad.core.llamacpp_planner import estimate_memory, serving_requirements, tuning_for_objective
+from llm_launchpad.core.llamacpp_planner import (
+    estimate_memory,
+    serving_requirements,
+    tuning_for_architecture,
+    tuning_for_objective,
+)
 from llm_launchpad.core.orchestrator import Orchestrator
 from llm_launchpad.core.prime_backend import PrimeBackend, resolve_prime_launch_spec
 from llm_launchpad.core.quick_deploy import QuickDeployCatalogInfo, QuickDeployProfile, build_quick_deploy_config, retune_quick_deploy_plan
@@ -57,7 +62,9 @@ class HybridModelSupportTests(unittest.TestCase):
 
     def test_kimi_cache_uses_24_compressed_layers_and_69_recurrent_layers(self) -> None:
         metadata = metadata_fixture("Kimi-K3")
-        memory = estimate_memory(metadata, weights_gb=861.0, requirements=serving_requirements(1048576), tuning=self.tuning)
+        tuning = tuning_for_architecture(self.tuning, metadata.architecture, layout=metadata.serving_metadata)
+        self.assertEqual((tuning.cache_type_k, tuning.cache_type_v), ("f16", "f16"))
+        memory = estimate_memory(metadata, weights_gb=861.0, requirements=serving_requirements(1048576), tuning=tuning)
         token_cache = 24 * 576 * 1048576 * 2 / 1024**3
         recurrent = 69 * (3 * 3 * 96 * 128 + 96 * 128 * 128) * 4 * 4 / 1024**3
         self.assertAlmostEqual(memory.kv_cache_gb, token_cache + recurrent, places=3)
@@ -73,7 +80,9 @@ class HybridModelSupportTests(unittest.TestCase):
 
     def test_glm_cache_excludes_nextn_and_includes_pooling_indexer(self) -> None:
         metadata = metadata_fixture("GLM-5.3-Flash")
-        memory = estimate_memory(metadata, weights_gb=109.0, requirements=serving_requirements(1048576), tuning=self.tuning)
+        tuning = tuning_for_architecture(self.tuning, metadata.architecture, layout=metadata.serving_metadata)
+        self.assertEqual((tuning.cache_type_k, tuning.cache_type_v), ("f16", "f16"))
+        memory = estimate_memory(metadata, weights_gb=109.0, requirements=serving_requirements(1048576), tuning=tuning)
         token_cache = 11 * (512 + 3 * 128) * 1048576 * 2 / 1024**3
         recurrent = 34 * (3 * 3 * 64 * 128 + 64 * 128 * 128) * 4 * 4 / 1024**3
         self.assertAlmostEqual(memory.kv_cache_gb, token_cache + recurrent, places=3)

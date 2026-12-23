@@ -221,8 +221,8 @@ class RuntimeTuning:
     parallel_slots: int = 1
     batch_size: int = 2048
     ubatch_size: int = 512
-    cache_type_k: str = "f16"
-    cache_type_v: str = "f16"
+    cache_type_k: str = "q8_0"
+    cache_type_v: str = "q8_0"
     flash_attention: bool = True
     gpu_layers: str = "all"
     fit_target_mib: int = 2048

@@ -26,7 +26,7 @@ from ..protocol.models import (
     SpeculativeDecodingConfig,
 )
 
-QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 16
+QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 17
 
 
 def _quick_deploy_catalog_cache_path() -> Path:

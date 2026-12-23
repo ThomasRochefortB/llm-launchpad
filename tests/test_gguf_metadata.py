@@ -77,6 +77,35 @@ class GgufMetadataTests(unittest.TestCase):
         ]))
         self.assertEqual(zero.attention_head_count_kv, 0)
 
+    def test_serving_parser_reads_int_swa_pattern_head_count_array_and_loop_keys(self) -> None:
+        # MiMo2 encodes sliding_window_pattern as uint32 0/1 flags rather than booleans.
+        mimo = bytearray(_gguf_metadata([
+            ("general.architecture", 8, "mimo2"),
+            ("mimo2.block_count", 4, 4),
+            ("mimo2.attention.sliding_window", 4, 128),
+        ]))
+        struct.pack_into("<Q", mimo, 16, 4)
+        mimo.extend(_gguf_string("mimo2.attention.sliding_window_pattern"))
+        mimo.extend(struct.pack("<IIQ4I", 9, 4, 4, 0, 1, 1, 1))
+        mimo_meta = parse_gguf_serving_metadata(bytes(mimo))
+        self.assertEqual(mimo_meta.sliding_window, 128)
+        self.assertEqual(mimo_meta.sliding_window_pattern, (False, True, True, True))
+
+        # Inkling2-loop stores attention.head_count as a per-layer array plus loop.* scalars.
+        loop = bytearray(_gguf_metadata([
+            ("general.architecture", 8, "inkling2_loop"),
+            ("inkling2_loop.block_count", 4, 24),
+            ("inkling2_loop.loop.start", 4, 6),
+            ("inkling2_loop.loop.end", 4, 18),
+            ("inkling2_loop.loop.count", 4, 3),
+        ]))
+        struct.pack_into("<Q", loop, 16, 6)
+        loop.extend(_gguf_string("inkling2_loop.attention.head_count"))
+        loop.extend(struct.pack("<IIQ4I", 9, 4, 4, 24, 24, 24, 24))
+        loop_meta = parse_gguf_serving_metadata(bytes(loop))
+        self.assertEqual(loop_meta.attention_head_count, 24)
+        self.assertEqual((loop_meta.loop_start, loop_meta.loop_end, loop_meta.loop_count), (6, 18, 3))
+
     def test_serving_parser_bounds_captured_arrays(self) -> None:
         payload = bytearray(_gguf_metadata([("general.architecture", 8, "kimi-k3")]))
         struct.pack_into("<Q", payload, 16, 2)

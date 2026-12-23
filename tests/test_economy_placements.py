@@ -126,7 +126,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
     async def test_context_replans_reprices_and_reaches_the_deployment_config(self):
         catalog = [ModalGpuSpec("L4", 1), ModalGpuSpec("H100", 3)]
         layout = GgufQuantMetadata(["Q4_K_M"], {"Q4_K_M": 10}, architecture="llama",
-                                  context_length=131072, block_count=32, embedding_length=4096,
+                                  context_length=262144, block_count=32, embedding_length=4096,
                                   attention_head_count=32, attention_head_count_kv=8,
                                   attention_key_length=128, attention_value_length=128)
         profiles = _profiles_for_model(ModelCandidate("org/context-GGUF"), catalog,
@@ -146,7 +146,7 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("$2.00/hr", str(screen.query_one(OptionList).get_option_at_index(0).prompt))
                 await pilot.press("enter")
                 self.assertEqual(screen._context_tokens, None)
-                self.assertEqual(screen.query_one("#fast-deploy-context", Select).value, 131072)
+                self.assertEqual(screen.query_one("#fast-deploy-context", Select).value, 262144)
                 await pilot.press("c", "enter")
                 plan = app.quick_deploy_calls[-1][0]
                 self.assertEqual((plan.quote.gpu_count, plan.quote.price_per_hour_usd), (1, 1))

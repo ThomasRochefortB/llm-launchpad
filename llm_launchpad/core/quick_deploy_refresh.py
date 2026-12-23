@@ -1736,7 +1736,7 @@ def attach_quick_deploy_mtp_recommendations(
             continue
         requirements = profile.serving_requirements or serving_requirements(profile.max_context_tokens)
         tuning = tuning_for_objective(requirements.objective, speculative_decoding=recommendation)
-        tuning = tuning_for_architecture(tuning, metadata.architecture)
+        tuning = tuning_for_architecture(tuning, metadata.architecture, layout=metadata.serving_metadata)
         tuning = tuning_for_attention_scratch(
             tuning,
             context_tokens=requirements.context_tokens,
@@ -2103,7 +2103,7 @@ def _profiles_for_quant(
         return []
     requirements = serving_requirements(context_tokens, objective=ServingObjective.GENERAL_PURPOSE)
     runtime_tuning = tuning_for_objective(requirements.objective, speculative_decoding=speculative_decoding)
-    runtime_tuning = tuning_for_architecture(runtime_tuning, metadata.architecture)
+    runtime_tuning = tuning_for_architecture(runtime_tuning, metadata.architecture, layout=metadata.serving_metadata)
     runtime_tuning = tuning_for_attention_scratch(
         runtime_tuning,
         context_tokens=requirements.context_tokens,
