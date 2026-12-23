@@ -944,4 +944,157 @@ class TopologyEstimateTests(unittest.TestCase):
         self.assertEqual(_c1("RTX PRO 6000 WS"), _c1("RTX-PRO-6000"))
         self.assertEqual(_c1("H100 SXM"), _c1("H100"))
         self.assertEqual(_c1("H200 NVL"), _c1("H200"))
-        self.assertGreater(_c1("RTX A6000", active=3.4), _c1("RTX A6000") * 4.0)
+        # MoE active-weight scaling accounts for scattered-expert overhead while staying far faster than dense.
+        self.assertGreater(_c1("RTX A6000", active=3.4), _c1("RTX A6000") * 3.0)
+
+    def test_blackwell_and_ada_workstation_gpu_specs_and_vendor_prefixes(self) -> None:
+        tuning = RuntimeTuning(parallel_slots=4)
+
+        def _c1(gpu: str) -> float:
+            pts = predict_performance(
+                weights_gb=40.0, gpu_type=gpu, gpu_count=1,
+                tuning=tuning, price_per_hour_usd=1.0,
+            )
+            return next(p.output_tokens_per_second for p in pts if p.concurrency == 1) or 0.0
+
+        # RTX 6000D (84G Blackwell, 448-bit GDDR7) sits between RTX PRO 5000 and RTX PRO 6000,
+        # never colliding with Quadro RTX 6000 (Turing) or falling back to T4 speed.
+        self.assertGreater(_c1("RTX-PRO-6000"), _c1("RTX 6000D"))
+        self.assertGreater(_c1("RTX 6000D"), _c1("RTX PRO 5000"))
+        self.assertGreater(_c1("RTX PRO 5000"), _c1("RTX 6000 Ada"))
+        self.assertGreater(_c1("RTX 5880Ada"), _c1("RTX A6000"))
+        self.assertEqual(_c1("RTX 5880Ada"), _c1("RTX 5880 Ada"))
+        self.assertEqual(_c1("RTX PRO 6000D"), _c1("RTX 6000D"))
+        self.assertEqual(_c1("RTX PRO 5000 72G"), _c1("RTX PRO 5000"))
+        self.assertGreater(_c1("RTX 6000D"), _c1("Q RTX 6000") * 2.0)
+        self.assertGreater(_c1("RTX PRO 4500"), _c1("RTX PRO 4000"))
+        self.assertGreater(_c1("B300"), _c1("B200"))
+        self.assertGreater(_c1("H200"), _c1("H20"))
+        self.assertGreater(_c1("H20"), _c1("H100"))
+        self.assertEqual(_c1("A800-80GB"), _c1("A100-80GB"))
+        self.assertEqual(_c1("H800 SXM"), _c1("H100"))
+        # Vendor prefixes from nvidia-smi / BYO-SSH resolve to the real GPU family.
+        self.assertEqual(_c1("NVIDIA GeForce RTX 4090"), _c1("RTX 4090"))
+        self.assertEqual(_c1("NVIDIA RTX PRO 6000 Blackwell Workstation Edition"), _c1("RTX-PRO-6000"))
+        self.assertEqual(_c1("NVIDIA L40S"), _c1("L40S"))
+        self.assertEqual(_c1("Tesla T4"), _c1("T4"))
+
+    def test_calibrated_moe_and_speculative_decoding_throughput_estimates(self) -> None:
+        from llm_launchpad.protocol.enums import SpeculativeDecodingMethod
+        from llm_launchpad.protocol.models import DSparkDraft, SpeculativeDecodingConfig
+
+        # 1. NemoChonk-Nano 95B A7B + 3.53 GB standalone MTP on RTX-PRO-6000 (live measured: ~83 c=1, ~109-123 c=4).
+        nemo_mtp = RuntimeTuning(
+            parallel_slots=4,
+            speculative_decoding=SpeculativeDecodingConfig(
+                method=SpeculativeDecodingMethod.MTP,
+                num_speculative_tokens=3,
+                nextn_predict_layers=1,
+                draft_artifact=DSparkDraft(
+                    repo_id="unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
+                    revision="a" * 40,
+                    filename="mtp-NemoChonk-Nano-95B-A7B-Preview-Q8_0.gguf",
+                    size_bytes=3_530_492_736,
+                ),
+            ),
+        )
+        nemo_pts = {
+            p.concurrency: p
+            for p in predict_performance(
+                weights_gb=49.7,
+                gpu_type="RTX-PRO-6000",
+                gpu_count=1,
+                tuning=nemo_mtp,
+                price_per_hour_usd=3.03,
+                active_weights_gb=7.0,
+            )
+        }
+        self.assertGreaterEqual(nemo_pts[1].output_tokens_per_second or 0.0, 70.0)
+        self.assertLessEqual(nemo_pts[1].output_tokens_per_second or 0.0, 100.0)
+        self.assertGreaterEqual(nemo_pts[4].aggregate_output_tokens_per_second or 0.0, 105.0)
+        self.assertLessEqual(nemo_pts[4].aggregate_output_tokens_per_second or 0.0, 145.0)
+        # Per-stream speed at c=4 reflects aggregate / concurrency rather than repeating c=1.
+        self.assertAlmostEqual(
+            nemo_pts[4].output_tokens_per_second or 0.0,
+            (nemo_pts[4].aggregate_output_tokens_per_second or 0.0) / 4.0,
+            places=1,
+        )
+
+        # Same NemoChonk workload on Vast RTX 6000D ($0.78/hr) produces realistic $/1M (~$1.5-$2.5/1M).
+        nemo_6000d = {
+            p.concurrency: p
+            for p in predict_performance(
+                weights_gb=49.7,
+                gpu_type="RTX 6000D",
+                gpu_count=1,
+                tuning=nemo_mtp,
+                price_per_hour_usd=0.78,
+                active_weights_gb=7.0,
+            )
+        }
+        c4_agg_6000d = nemo_6000d[4].aggregate_output_tokens_per_second or 0.0
+        ppm_6000d = (0.78 * 1_000_000.0) / (c4_agg_6000d * 3600.0)
+        self.assertGreater(ppm_6000d, 1.2)
+        self.assertLess(ppm_6000d, 3.0)
+
+        # 2. Qwen4 35B A3B + embedded MTP on RTX 4090D (live measured: ~120 c=1, ~305 c=4).
+        qwen_mtp = RuntimeTuning(
+            parallel_slots=8,
+            speculative_decoding=SpeculativeDecodingConfig(
+                method=SpeculativeDecodingMethod.MTP,
+                num_speculative_tokens=3,
+                nextn_predict_layers=1,
+            ),
+        )
+        qwen_pts = predict_performance(
+            weights_gb=23.02,
+            gpu_type="RTX 4090D",
+            gpu_count=1,
+            tuning=qwen_mtp,
+            price_per_hour_usd=0.69,
+            active_weights_gb=3.40,
+        )
+        qwen_by_c = {p.concurrency: p for p in qwen_pts}
+        self.assertGreaterEqual(qwen_by_c[4].aggregate_output_tokens_per_second or 0.0, 260.0)
+        self.assertLessEqual(qwen_by_c[4].aggregate_output_tokens_per_second or 0.0, 360.0)
+        # Aggregate throughput stays monotonically non-decreasing across concurrency levels.
+        aggs = [p.aggregate_output_tokens_per_second or 0.0 for p in qwen_pts]
+        self.assertEqual(aggs, sorted(aggs))
+
+        # 3. Dense target with DFlash / DSpark gets clear c=1 speedup (DFlash > DSpark > plain).
+        dense_plain = predict_performance(
+            weights_gb=40.0, gpu_type="RTX-PRO-6000", gpu_count=1,
+            tuning=RuntimeTuning(parallel_slots=4), price_per_hour_usd=3.03,
+        )
+        dense_dspark = predict_performance(
+            weights_gb=40.0, gpu_type="RTX-PRO-6000", gpu_count=1,
+            tuning=RuntimeTuning(
+                parallel_slots=4,
+                speculative_decoding=SpeculativeDecodingConfig(
+                    method=SpeculativeDecodingMethod.DSPARK,
+                    num_speculative_tokens=3,
+                    draft_artifact=DSparkDraft("org/model", "a" * 40, "draft.gguf", 2 * 1024**3),
+                ),
+            ),
+            price_per_hour_usd=3.03,
+        )
+        dense_dflash = predict_performance(
+            weights_gb=40.0, gpu_type="RTX-PRO-6000", gpu_count=1,
+            tuning=RuntimeTuning(
+                parallel_slots=4,
+                speculative_decoding=SpeculativeDecodingConfig(
+                    method=SpeculativeDecodingMethod.DFLASH,
+                    num_speculative_tokens=15,
+                    draft_artifact=DSparkDraft("org/model", "a" * 40, "dflash.gguf", 2 * 1024**3),
+                ),
+            ),
+            price_per_hour_usd=3.03,
+        )
+        self.assertGreater(
+            dense_dflash[0].output_tokens_per_second or 0.0,
+            dense_dspark[0].output_tokens_per_second or 0.0,
+        )
+        self.assertGreater(
+            dense_dspark[0].output_tokens_per_second or 0.0,
+            dense_plain[0].output_tokens_per_second or 0.0,
+        )

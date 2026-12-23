@@ -601,6 +601,55 @@ class PrimeBackendTests(unittest.TestCase):
 
         self.assertEqual([offer.cloud_id for offer in offers], ["gpu"])
 
+    def test_list_offers_caches_across_instances_and_falls_back_to_stale_on_429(self) -> None:
+        clock = [500.0]
+        session = _FakeSession(
+            [
+                _FakeResponse(
+                    200,
+                    {
+                        "items": [
+                            _offer_payload(cloudId="ca", country="CA", region="north_america"),
+                            _offer_payload(cloudId="us", country="US", region="north_america"),
+                        ],
+                        "totalCount": 2,
+                    },
+                ),
+                _FakeResponse(429, {"error": {"message": "Rate limit exceeded"}}),
+                _FakeResponse(429, {"error": {"message": "Rate limit exceeded"}}),
+                _FakeResponse(
+                    200,
+                    {"items": [_offer_payload(cloudId="fresh", country="US")], "totalCount": 1},
+                ),
+            ]
+        )
+        cfg = PrimeConfig(api_key="secret", base_url="https://private.example")
+        with patch("llm_launchpad.core.prime_backend.time.monotonic", side_effect=lambda: clock[0]):
+            first = PrimeBackend(cfg, session=session).list_offers()  # type: ignore[arg-type]
+            self.assertEqual([offer.cloud_id for offer in first], ["ca", "us"])
+            self.assertEqual(len(session.calls), 1)
+
+            # Repeat call across a new backend instance (even with a local region filter) hits cache.
+            ca_only = PrimeBackend(cfg, session=session).list_offers(region="CA")  # type: ignore[arg-type]
+            self.assertEqual([offer.cloud_id for offer in ca_only], ["ca"])
+            self.assertEqual(len(session.calls), 1)
+
+            # Past 30s TTL but within 300s stale window: HTTP 429 returns stale cached offers.
+            clock[0] += 60.0
+            stale = PrimeBackend(cfg, session=session).list_offers(region="US")  # type: ignore[arg-type]
+            self.assertEqual([offer.cloud_id for offer in stale], ["us"])
+            self.assertEqual(len(session.calls), 2)
+
+            # Past 300s stale window: HTTP 429 raises PrimeApiError.
+            clock[0] += 400.0
+            with self.assertRaises(PrimeApiError) as caught:
+                PrimeBackend(cfg, session=session).list_offers()  # type: ignore[arg-type]
+            self.assertEqual(caught.exception.status_code, 429)
+
+            # force_refresh=True pulls live data once upstream recovers.
+            refreshed = PrimeBackend(cfg, session=session).list_offers(force_refresh=True)  # type: ignore[arg-type]
+            self.assertEqual([offer.cloud_id for offer in refreshed], ["fresh"])
+
     def test_disk_lifecycle_uses_documented_endpoints_and_team(self) -> None:
         disk_offer_payload = {
             "cloudId": "disk-cloud",

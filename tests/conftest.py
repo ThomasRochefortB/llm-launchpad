@@ -46,6 +46,19 @@ def _reset_runtime_health() -> object:
 
 
 @pytest.fixture(autouse=True)
+def _reset_provider_offer_caches() -> Iterator[None]:
+    """Keep Vast and Prime offer discovery caches and pacing isolated across tests."""
+    from llm_launchpad.core.prime_backend import clear_prime_offer_cache
+    from llm_launchpad.core.vast_backend import clear_vast_offer_cache
+
+    clear_vast_offer_cache()
+    clear_prime_offer_cache()
+    yield
+    clear_vast_offer_cache()
+    clear_prime_offer_cache()
+
+
+@pytest.fixture(autouse=True)
 def _disable_isolated_asyncio_debug(monkeypatch: pytest.MonkeyPatch) -> None:
     """Run async UI tests without asyncio's expensive debug instrumentation."""
 

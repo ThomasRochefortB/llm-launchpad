@@ -339,3 +339,75 @@ class VastBackendTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 self.backend.destroy_instance(identifier)
         self.request.assert_not_called()
+
+    def test_offer_search_caches_identical_queries_within_ttl_and_returns_defensive_copy(self) -> None:
+        self.response.json.return_value = {"offers": [offer_payload(id=1001)]}
+        first = self.backend.list_offers()
+        first.clear()
+        # A fresh VastBackend instance with the same key reuses the cached result.
+        second = VastBackend(VastCredentials("private-key", "env")).list_offers()
+        self.assertEqual([row.id for row in second], ["1001"])
+        self.assertEqual(self.request.call_count, 1)
+
+        # Different API keys do not share cache entries.
+        VastBackend(VastCredentials("other-key", "env")).list_offers()
+        self.assertEqual(self.request.call_count, 2)
+
+        # force_refresh=True bypasses the fresh TTL cache.
+        self.backend.list_offers(force_refresh=True)
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_get_offer_always_bypasses_offer_search_cache(self) -> None:
+        self.response.json.return_value = {"offers": [offer_payload(id=1001)]}
+        self.backend.list_offers()
+        self.assertEqual(self.request.call_count, 1)
+        # Repricing before rental always hits the live API.
+        self.backend.get_offer("1001", VastOfferQuery())
+        self.backend.get_offer("1001", VastOfferQuery())
+        self.assertEqual(self.request.call_count, 3)
+
+    def test_offer_search_paces_uncached_catalog_bands_and_serves_cached_repeat_without_sleep(self) -> None:
+        self.response.json.side_effect = [
+            {"offers": [offer_payload(id=101, gpu_name="RTX 3060", gpu_ram=12_288)]},
+            {"offers": [offer_payload(id=202, gpu_name="RTX 5880Ada", gpu_ram=49_152)]},
+            {"offers": [offer_payload(id=303, gpu_name="RTX 6000D", gpu_ram=86_016)]},
+        ]
+        clock = [100.0]
+
+        def _fake_sleep(seconds: float) -> None:
+            clock[0] += seconds
+
+        self.sleep.side_effect = _fake_sleep
+        with patch("llm_launchpad.core.vast_backend.time.monotonic", side_effect=lambda: clock[0]):
+            first = self.backend.list_catalog_offers()
+            self.assertEqual([row.id for row in first], ["101", "202", "303"])
+            self.assertEqual(self.request.call_count, 3)
+            # First band runs immediately; bands 2 and 3 are paced.
+            self.assertEqual(self.sleep.call_count, 2)
+            self.assertTrue(all(call.args[0] > 0.0 for call in self.sleep.call_args_list))
+
+            self.sleep.reset_mock()
+            # Repeat call within TTL hits the cache with 0 network calls and 0 sleeps.
+            second = VastBackend(VastCredentials("private-key", "env")).list_catalog_offers()
+            self.assertEqual([row.id for row in second], ["101", "202", "303"])
+            self.assertEqual(self.request.call_count, 3)
+            self.sleep.assert_not_called()
+
+    def test_offer_search_falls_back_to_stale_cache_on_http_429_until_stale_window_expires(self) -> None:
+        clock = [1000.0]
+        self.response.json.return_value = {"offers": [offer_payload(id=707)]}
+        with patch("llm_launchpad.core.vast_backend.time.monotonic", side_effect=lambda: clock[0]):
+            initial = self.backend.list_offers()
+            self.assertEqual([row.id for row in initial], ["707"])
+
+            # Advance past the 30s fresh TTL but within the 300s stale window.
+            clock[0] += 60.0
+            self.response.status_code = 429
+            fallback = self.backend.list_offers()
+            self.assertEqual([row.id for row in fallback], ["707"])
+
+            # Advance past the 300s stale window: HTTP 429 must now surface.
+            clock[0] += 400.0
+            with self.assertRaises(VastApiError) as caught:
+                self.backend.list_offers()
+            self.assertEqual(caught.exception.status_code, 429)
