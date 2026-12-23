@@ -42,13 +42,42 @@ from ...protocol.enums import (
     ComputeProvider,
     QuoteAvailability,
     ServingObjective,
+    SpeculativeDecodingMethod,
 )
-from ...protocol.models import DeploymentConfig, InferencePlan
+from ...protocol.models import DeploymentConfig, InferencePlan, SpeculativeDecodingConfig
 from ..navigation import move_focus_with_arrows
 from ..widgets.input_form import FormField, ToggleField
 from ..widgets.fitted_footer import FittedFooter
 from .copy_enabled import CopyEnabledScreen
 from ..visual import DEPLOY_STEPS, labelled_rows_markup, screen_title
+
+
+def _speculative_decoding_labels(spec: SpeculativeDecodingConfig) -> tuple[str, str, str]:
+    """Return (toggle_label, fact_detail, note_detail) for speculative decoding."""
+    if spec.method == SpeculativeDecodingMethod.MTP and spec.draft_artifact is None:
+        tokens = spec.num_speculative_tokens
+        return (
+            "Use MTP speculative decoding",
+            f"Native MTP · up to {tokens} draft tokens",
+            f"Native MTP · drafts up to {tokens} tokens",
+        )
+    name = spec.method.display_name
+    size_suffix = (
+        f" · {spec.draft_artifact.size_bytes / 1e9:.1f} GB"
+        if spec.draft_artifact is not None
+        else ""
+    )
+    if spec.num_speculative_tokens > 0:
+        return (
+            f"Use {name} speculative decoding",
+            f"{name} draft · up to {spec.num_speculative_tokens} draft tokens{size_suffix}",
+            f"{name} draft · drafts up to {spec.num_speculative_tokens} tokens{size_suffix}",
+        )
+    return (
+        f"Use {name} speculative decoding",
+        f"{name} draft{size_suffix}",
+        f"{name} draft{size_suffix}",
+    )
 
 
 def _render_profile_label(profile: QuickDeployProfile, *, accent: str = "") -> str:
@@ -212,13 +241,8 @@ def _render_profile_details(profile: QuickDeployProfile, plan: InferencePlan) ->
             lines.append(_summary_row("Batch", f"~{aggregate:.0f} aggregate tok/s"))
         lines.append(_summary_row("Evidence", escape(evidence)))
     if profile.speculative_decoding is not None:
-        lines.append(
-            _summary_row(
-                "Spec decode",
-                "Native MTP · up to "
-                f"{profile.speculative_decoding.num_speculative_tokens} draft tokens",
-            )
-        )
+        _, fact_detail, _ = _speculative_decoding_labels(profile.speculative_decoding)
+        lines.append(_summary_row("Spec decode", escape(fact_detail)))
     lines.extend(
         [
             _summary_row("If left up", escape(_plan_continuous_monthly_cost(plan))),
@@ -462,16 +486,15 @@ class QuickDeployScreen(CopyEnabledScreen):
                     )
                 if self.profile.speculative_decoding is not None:
                     # On by default and faster; a tuning knob, not a decision.
+                    toggle_label, _, note_detail = _speculative_decoding_labels(self.profile.speculative_decoding)
                     yield ToggleField(
-                        "Use MTP speculative decoding",
+                        toggle_label,
                         "quick-speculative-decoding",
                         default=True,
                         classes="quick-advanced",
                     )
                     yield Static(
-                        "[dim]Native MTP · drafts up to "
-                        f"{self.profile.speculative_decoding.num_speculative_tokens} "
-                        "tokens[/dim]",
+                        f"[dim]{escape(note_detail)}[/dim]",
                         id="quick-speculative-note",
                         classes="quick-advanced",
                     )

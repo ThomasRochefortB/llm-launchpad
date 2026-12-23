@@ -877,7 +877,11 @@ class _WarmupSession:
             yield event
             if self.req.backend == BackendType.LLAMACPP:
                 self.managed_dspark |= (
-                    "using DSpark draft file:" in line or "--spec-type draft-dspark" in line
+                    "using DSpark draft file:" in line
+                    or "using speculative draft file (" in line
+                    or "--spec-type draft-dspark" in line
+                    or "--spec-type draft-dflash" in line
+                    or "--spec-draft-model" in line
                 )
                 self.draft_context_error |= "dflash requires ctx_other to be set" in line
                 failed_load = _LLAMACPP_CONTEXT_LOAD_FAILURE_RE.search(line)

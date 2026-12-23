@@ -273,7 +273,17 @@ def _vast_offers_for_model_cached(
             continue
         seen_recipes.add(recipe.id)
         artifact = recipe.gguf_artifact
-        download_gb = artifact.size_bytes / 1e9 if artifact is not None else memory.weights_gb
+        draft_bytes = (
+            recipe.speculative_decoding.draft_artifact.size_bytes
+            if recipe.speculative_decoding is not None
+            and recipe.speculative_decoding.draft_artifact is not None
+            else 0
+        )
+        download_gb = (
+            (artifact.size_bytes + draft_bytes) / 1e9
+            if artifact is not None
+            else memory.weights_gb + draft_bytes / 1e9
+        )
         # Model weights plus download/metadata headroom and room for the image.
         # Keep at least the discovery allocation so small models are not shown
         # at an artificially discounted disk price.

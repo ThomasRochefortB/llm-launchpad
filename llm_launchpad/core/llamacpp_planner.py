@@ -42,6 +42,7 @@ CERTIFICATE_CACHE_PATH = SETTINGS_DIR / "serving_certificates.json"
 # the earlier "A100" substring.
 _GPU_THROUGHPUT_INDEX = {
     "A16": 0.8,
+    "P40": 0.9,
     "T4": 1.0,
     "RTX 3060": 1.1,
     "RTX 4060 Ti": 1.1,
@@ -49,15 +50,22 @@ _GPU_THROUGHPUT_INDEX = {
     "RTX A4000": 1.3,
     "RTX 4000 Ada": 1.3,
     "A10": 1.4,
+    "RTX 3070": 1.4,
     "RTX 2080 Ti": 1.6,
+    "RTX 4070": 1.6,
     "RTX 4500 Ada": 1.6,
     "RTX A4500": 1.7,
     "RTX 5060 Ti": 1.7,
     "Q RTX 6000": 1.8,
     "RTX 4070 Ti": 1.8,
     "A40": 2.0,
+    "RTX 3080": 2.0,
     "RTX A5000": 2.0,
     "RTX 5000 Ada": 2.1,
+    "RTX PRO 4000": 2.1,
+    "A30": 2.2,
+    "RTX 3080 Ti": 2.2,
+    "RTX 5070": 2.2,
     "RTX A6000": 2.2,
     "RTX 3090": 2.3,
     "RTX 4080": 2.4,
@@ -67,15 +75,20 @@ _GPU_THROUGHPUT_INDEX = {
     "RTX 5070 Ti": 2.8,
     "A100-80GB": 3.0,
     "RTX 5080": 3.1,
+    "RTX 5880 Ada": 3.1,
     "RTX 6000 Ada": 3.2,
     "L40S": 3.3,
     "RTX 4090": 3.5,
     "RTX PRO 5000": 3.9,
+    "RTX 6000D": 4.4,
     "RTX 5090": 4.7,
     "RTX-PRO-6000": 4.8,
     "H100": 5.5,
     "H100!": 5.5,
+    "H20": 5.8,
+    "GH200": 6.0,
     "H200": 6.1,
+    "B100": 8.5,
     "B200": 9.0,
     "B200+": 9.0,
     "B300": 9.8,
@@ -84,21 +97,51 @@ _GPU_THROUGHPUT_INDEX = {
 # Canonical names plus the spellings providers and logs use for the same card.
 _GPU_TYPE_ALIASES = {
     "A100": ("A100-40GB",),
-    "A100-80GB": ("A100 SXM4", "A100-SXM4-80GB", "A100 PCIE", "A100-PCIE-80GB"),
-    "H100": ("H100!", "H100 SXM", "H100 SXM5", "H100 NVL", "H100 PCIE"),
-    "H200": ("H200 SXM", "H200 NVL"),
-    "B200": ("B200+", "B200 SXM"),
+    "A100-80GB": (
+        "A100 SXM4",
+        "A100-SXM4-80GB",
+        "A100 PCIE",
+        "A100-PCIE-80GB",
+        "A800",
+        "A800-80GB",
+        "A800 SXM4",
+        "A800 PCIE",
+    ),
+    "H100": (
+        "H100!",
+        "H100 SXM",
+        "H100 SXM5",
+        "H100 NVL",
+        "H100 PCIE",
+        "H100 80GB HBM3",
+        "H800",
+        "H800 SXM",
+        "H800 PCIE",
+        "H800 NVL",
+    ),
+    "H200": ("H200 SXM", "H200 SXM5", "H200 NVL", "H200 141GB"),
+    "B200": ("B200+", "B200 SXM", "B200 SXM6"),
+    "B300": ("B300+", "B300 SXM"),
     "Q RTX 6000": ("Quadro RTX 6000",),
     "RTX 3090": ("RTX 3090 Ti",),
     "RTX 4000 Ada": ("RTX 4000Ada", "RTX 4000 SFF Ada", "RTX 4000 Ada Generation"),
+    "RTX 4070": ("RTX 4070 SUPER", "GeForce RTX 4070"),
     "RTX 5000 Ada": ("RTX 5000Ada", "RTX 5000 Ada Generation"),
+    "RTX 5880 Ada": ("RTX 5880Ada", "RTX 5880 Ada Generation"),
     "RTX 4070 Ti": ("RTX 4070 Ti SUPER",),
     "RTX 4080": ("RTX 4080 SUPER",),
-    "RTX 4090": ("RTX 4090D", "GeForce RTX 4090"),
-    "RTX 5090": ("RTX 5090D", "GeForce RTX 5090"),
+    "RTX 4090": ("RTX 4090D", "GeForce RTX 4090", "RTX 4090 48G", "RTX 4090D 48G"),
+    "RTX 5090": ("RTX 5090D", "RTX 5090D v2", "GeForce RTX 5090"),
     "RTX 6000 Ada": ("RTX 6000Ada", "RTX 6000 Ada Generation", "L40"),
-    "RTX PRO 4500": ("RTX PRO 4500 Blackwell",),
-    "RTX PRO 5000": ("RTX PRO 5000 Blackwell", "RTX PRO 5000 WS"),
+    "RTX 6000D": ("RTX PRO 6000D", "RTX 6000D Blackwell", "RTX PRO 6000D Blackwell"),
+    "RTX PRO 4000": ("RTX PRO 4000 Blackwell", "RTX PRO 4000 SFF"),
+    "RTX PRO 4500": ("RTX PRO 4500 Blackwell", "RTX PRO 4500 WS"),
+    "RTX PRO 5000": (
+        "RTX PRO 5000 Blackwell",
+        "RTX PRO 5000 WS",
+        "RTX PRO 5000 48G",
+        "RTX PRO 5000 72G",
+    ),
     "RTX-PRO-6000": (
         "RTX PRO 6000",
         "RTXPRO6000",
@@ -629,8 +672,18 @@ def estimate_memory(
         # 1 GiB allowance for activations and workspace independent of quant.
         compute = _GIB_TO_BYTES
     scratch, scratch_known = _attention_scratch_bytes(metadata, context, tuning)
+    draft_bytes = (
+        tuning.speculative_decoding.draft_artifact.size_bytes
+        if tuning.speculative_decoding is not None
+        and tuning.speculative_decoding.draft_artifact is not None
+        else 0
+    )
     speculative = (
-        max(_GIB_TO_BYTES // 2, _ceil_div(weights * 4, 100))
+        draft_bytes
+        + max(
+            _GIB_TO_BYTES if draft_bytes else _GIB_TO_BYTES // 2,
+            _ceil_div(weights * 4, 100),
+        )
         if tuning.speculative_decoding is not None
         else 0
     )
@@ -1029,35 +1082,99 @@ def predict_performance(
 ) -> tuple[PerformancePoint, ...]:
     """Return heuristic relative performance for an uncertified placement.
 
-    This is a ranking heuristic, not a calibrated throughput model: it knows
-    the GPU family and the weight size (or active MoE weights when known), and
-    nothing about quantization kernels, prompt length, or interconnect. Callers
-    must present it as an estimate and never compare its ratios against
-    measured points.
+    This is a ranking heuristic calibrated against live llama.cpp measurements,
+    accounting for GPU memory bandwidth, MoE active-weight growth across
+    concurrent batches and multi-token speculative verification, and standalone
+    sidecar draft reads. Callers must present it as an estimate and never
+    compare its ratios against measured points.
     """
 
-    from ..protocol.enums import CachePolicy
+    from ..protocol.enums import CachePolicy, SpeculativeDecodingMethod
 
     index = _gpu_index(gpu_type)
-    effective_weights_gb = (
-        active_weights_gb
-        if active_weights_gb is not None and 0.0 < active_weights_gb < weights_gb
-        else weights_gb
-    )
-    weight_factor = (10.0 / max(1.0, effective_weights_gb)) ** 0.82
+    total_weights = max(1.0, float(weights_gb))
+    is_moe = active_weights_gb is not None and 0.0 < active_weights_gb < total_weights
+    base_active = float(active_weights_gb) if is_moe and active_weights_gb is not None else total_weights
+    shared_weights = min(base_active, 0.12 * total_weights) if is_moe else total_weights
+    expert_pool = max(0.0, total_weights - shared_weights)
+    expert_prob = (base_active - shared_weights) / expert_pool if expert_pool > 0.0 else 0.0
+
+    # Scattered small-expert GEMVs and routing across deep MoE layers achieve
+    # lower effective memory-bandwidth utilization than a dense model whose
+    # total weights equal active_weights_gb.
+    sparsity = (1.0 - (base_active / total_weights)) if is_moe else 0.0
+    moe_efficiency = 1.0 - 0.32 * sparsity
+
+    def _base_step_rate(effective_gb: float) -> float:
+        return max(1.0, 24.0 * index * (10.0 / max(1.0, effective_gb)) ** 0.82)
+
+    def _step_weights(streams: int, verify_tokens_per_stream: int) -> float:
+        if not is_moe:
+            return total_weights
+        # Independent streams activate mostly distinct experts while sequential
+        # speculative tokens within one stream share more experts.
+        effective_tokens = (
+            (1.0 + 0.80 * (streams - 1))
+            * (1.0 + 0.50 * (verify_tokens_per_stream - 1))
+        )
+        return shared_weights + expert_pool * (1.0 - (1.0 - expert_prob) ** effective_tokens)
+
     # llama.cpp splits layers across devices (--split-mode layer, the default
     # everywhere in this codebase -- nothing here emits --tensor-split). One
     # request walks those layers in sequence, so a second GPU buys memory, not
     # decode speed. A real number for a topology comes from the measured
     # attestation, never from this estimate.
     del gpu_count
-    single_tps = max(1.0, 24.0 * index * weight_factor)
+
+    spec = tuning.speculative_decoding
+    draft_gb = (
+        bytes_to_gib(spec.draft_artifact.size_bytes)
+        if spec is not None and spec.draft_artifact is not None and spec.draft_artifact.size_bytes > 0
+        else 0.0
+    )
+
+    def _aggregate_for_concurrency(concurrency: int) -> float:
+        if spec is None:
+            if not is_moe:
+                single = _base_step_rate(total_weights)
+                return single * (1.0 + 0.58 * (concurrency - 1))
+            step_gb = _step_weights(concurrency, 1)
+            overhead = 1.0 + 0.14 * (concurrency - 1)
+            return (_base_step_rate(step_gb) * moe_efficiency / overhead) * concurrency
+
+        n_draft = max(1, int(spec.num_speculative_tokens))
+        verify_tokens = 1 + n_draft
+        if spec.method == SpeculativeDecodingMethod.DFLASH:
+            # DFlash generates a whole block in a single parallel draft pass.
+            accepted_per_round = 1.0 + min(2.4, 0.20 * n_draft)
+            draft_passes_per_slot = 1.0
+        else:
+            # Autoregressive MTP / DSpark (~2.15 tokens/round at n_max=3).
+            accepted_per_round = 1.0 + sum(0.54 ** (step + 1) for step in range(n_draft))
+            draft_passes_per_slot = float(n_draft)
+        verify_gb = _step_weights(concurrency, verify_tokens)
+        per_draft_gb = draft_gb if draft_gb > 0.0 else max(0.30, min(0.80, base_active * 0.12))
+        # llama-server runs speculative drafting per active slot before batch
+        # verification; standalone sidecar weights dominate at higher concurrency.
+        slot_draft_factor = (
+            1.0 + 0.65 * (concurrency - 1)
+            if draft_gb > 0.0
+            else 1.0 + 0.25 * (concurrency - 1)
+        )
+        draft_traffic_gb = slot_draft_factor * draft_passes_per_slot * per_draft_gb
+        verify_overhead = 1.0 + 0.12 * (concurrency - 1) + (0.24 if is_moe else 0.15)
+        round_rate = _base_step_rate(verify_gb + draft_traffic_gb) * moe_efficiency / verify_overhead
+        return round_rate * concurrency * accepted_per_round
+
+    single_tps = max(1.0, _aggregate_for_concurrency(1))
+    prev_aggregate = single_tps
     points: list[PerformancePoint] = []
     for concurrency in (1, 2, 4, 8):
         if concurrency > max(1, tuning.parallel_slots):
             continue
-        saturation = 1.0 + 0.58 * (concurrency - 1)
-        aggregate = single_tps * saturation
+        aggregate = single_tps if concurrency == 1 else max(prev_aggregate, _aggregate_for_concurrency(concurrency))
+        prev_aggregate = aggregate
+        per_stream = aggregate / concurrency
         per_dollar = (
             aggregate * 3600.0 / price_per_hour_usd
             if price_per_hour_usd is not None and price_per_hour_usd > 0
@@ -1069,7 +1186,7 @@ def predict_performance(
                 output_tokens=128,
                 concurrency=concurrency,
                 prompt_tokens_per_second=round(single_tps * 5.0, 2),
-                output_tokens_per_second=round(single_tps, 2),
+                output_tokens_per_second=round(per_stream, 2),
                 aggregate_output_tokens_per_second=round(aggregate, 2),
                 time_to_first_token_seconds=round(4096.0 / max(1.0, single_tps * 5.0), 3),
                 output_tokens_per_dollar=(round(per_dollar, 2) if per_dollar else None),
@@ -1722,26 +1839,30 @@ def _compact_gpu(gpu_type: str) -> str:
     return re.sub(r"[^A-Z0-9]+", "", gpu_type.upper())
 
 
+def _strip_gpu_vendor_prefix(normalized: str) -> str:
+    return re.sub(r"^(?:(?:NVIDIA|GEFORCE|TESLA)-)+", "", normalized)
+
+
 def _gpu_index(gpu_type: str) -> float:
-    normalized = _normalized_gpu(gpu_type)
+    normalized = _strip_gpu_vendor_prefix(_normalized_gpu(gpu_type))
     if not normalized:
         return 1.0
-    # 1. Exact normalized match (keeps A100-80GB distinct from A100).
+    # 1. Exact normalized match (keeps A100-80GB distinct from A100 and RTX 6000D distinct from Quadro/Ada).
     for key, value in _GPU_THROUGHPUT_INDEX.items():
         candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
-        if any(_normalized_gpu(candidate) == normalized for candidate in candidates):
+        if any(_strip_gpu_vendor_prefix(_normalized_gpu(candidate)) == normalized for candidate in candidates):
             return value
-    # 2. Exact compact match (handles spaceless spellings like RTX4090, RTX4000Ada, RTXPRO6000)
-    #    and capacity-stripped compact match (handles Prime spellings like RTX4090_24GB, H100_80GB).
+    # 2. Exact compact match (handles spaceless spellings like RTX4090, RTX4000Ada, RTX5880Ada, RTXPRO6000)
+    #    and capacity-stripped compact match (handles spellings like RTX4090_24GB, RTX_PRO_5000_72G, H100_80GB).
     compact = _compact_gpu(normalized)
-    stripped_norm = re.sub(r"-\d+GB$", "", normalized)
+    stripped_norm = re.sub(r"-\d+GB?$", "", normalized)
     stripped_compact = _compact_gpu(stripped_norm)
     for target in (compact, stripped_compact):
         if not target:
             continue
         for key, value in _GPU_THROUGHPUT_INDEX.items():
             candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
-            if any(_compact_gpu(candidate) == target for candidate in candidates):
+            if any(_compact_gpu(_strip_gpu_vendor_prefix(_normalized_gpu(candidate))) == target for candidate in candidates):
                 return value
     # 3. Longest token-boundary prefix match so provider edition suffixes
     #    (e.g. "RTX PRO 6000 Blackwell Max-Q", "H100 SXM5 80GB") resolve to
@@ -1750,7 +1871,7 @@ def _gpu_index(gpu_type: str) -> float:
     best_value = 1.0
     for key, value in _GPU_THROUGHPUT_INDEX.items():
         for candidate in (key, *_GPU_TYPE_ALIASES.get(key, ())):
-            cand_norm = _normalized_gpu(candidate)
+            cand_norm = _strip_gpu_vendor_prefix(_normalized_gpu(candidate))
             if cand_norm and len(cand_norm) > best_len and normalized.startswith(f"{cand_norm}-"):
                 best_len = len(cand_norm)
                 best_value = value

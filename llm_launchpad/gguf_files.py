@@ -25,6 +25,36 @@ def is_dspark_gguf(filename: str) -> bool:
     return name.endswith(".gguf") and "dspark" in name
 
 
+def is_dflash_gguf(filename: str) -> bool:
+    """Identify a GGUF explicitly named as a DFlash draft (excluding DSpark)."""
+    name = filename.casefold()
+    return name.endswith(".gguf") and "dflash" in name and "dspark" not in name
+
+
+def is_standalone_mtp_gguf(filename: str) -> bool:
+    """Identify a standalone sidecar MTP drafter GGUF (``mtp-*.gguf``)."""
+    lowered = filename.strip().casefold()
+    if not lowered.endswith(".gguf"):
+        return False
+    parts = lowered.split("/")
+    basename = parts[-1]
+    if not basename.startswith("mtp-"):
+        return False
+    return (
+        not is_engram_table_file(filename)
+        and not any(marker in lowered for marker in _AUXILIARY_GGUF_MARKERS)
+    )
+
+
+def is_speculative_draft_gguf(filename: str) -> bool:
+    """Identify any standalone speculative draft GGUF (MTP, DSpark, or DFlash)."""
+    return (
+        is_standalone_mtp_gguf(filename)
+        or is_dspark_gguf(filename)
+        or is_dflash_gguf(filename)
+    )
+
+
 def is_engram_table_file(filename: str) -> bool:
     """Identify a standalone external Engram (--ple) GGUF table."""
     lowered = filename.strip().casefold()

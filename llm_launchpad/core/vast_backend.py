@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-import math
 import json
+import math
 import os
 import time
 from typing import Any
@@ -15,6 +15,12 @@ from ..protocol.models import (
     vast_raw_mib_to_display_gb,
 )
 from .coerce import optional_float, positive_int
+from .offer_cache import (
+    DEFAULT_OFFER_CACHE_MAX_ENTRIES,
+    DEFAULT_OFFER_CACHE_STALE_SECONDS,
+    DEFAULT_OFFER_CACHE_TTL_SECONDS,
+    OfferDiscoveryCache,
+)
 from .vast_auth import VastCredentials, normalize_vast_api_key, resolve_vast_credentials
 
 VAST_API_URL = "https://console.vast.ai/api/v0"
@@ -198,6 +204,23 @@ def _rejection_detail(body: object) -> str:
 _RATE_LIMIT_RETRIES = 3
 _MAX_RETRY_WAIT_SECONDS = 8.0
 
+# Short-lived in-process cache and request pacing for read-only POST /bundles/
+# discovery. Vast enforces tight burst limits on /bundles/; caching repeated
+# identical queries for 30s and spacing uncached band queries avoids self-inflicted
+# HTTP 429 storms while get_offer() stays strictly live before any rental.
+_OFFER_SEARCH_MIN_INTERVAL_SECONDS = 0.45
+_OFFER_CACHE: OfferDiscoveryCache[VastOffer] = OfferDiscoveryCache(
+    ttl_seconds=DEFAULT_OFFER_CACHE_TTL_SECONDS,
+    stale_seconds=DEFAULT_OFFER_CACHE_STALE_SECONDS,
+    max_entries=DEFAULT_OFFER_CACHE_MAX_ENTRIES,
+    min_request_interval_seconds=_OFFER_SEARCH_MIN_INTERVAL_SECONDS,
+)
+
+
+def clear_vast_offer_cache() -> None:
+    """Clear the process-local Vast offer discovery cache and pacing clock."""
+    _OFFER_CACHE.clear()
+
 
 def _retry_after_seconds(response: requests.Response, attempt: int) -> float:
     """Honour Vast's Retry-After when it sends one, else back off 1, 2, 4s."""
@@ -319,10 +342,34 @@ class VastBackend:
             "available_usd": available,
         }, None
 
-    def list_offers(self, query: VastOfferQuery | None = None) -> list[VastOffer]:
+    def list_offers(
+        self,
+        query: VastOfferQuery | None = None,
+        *,
+        force_refresh: bool = False,
+    ) -> list[VastOffer]:
         """Fetch a bounded preview of eligible offers, with unknown prices last."""
         query = query or VastOfferQuery()
-        payload = self._request("POST", "/bundles/", vast_offer_search_payload(query), idempotent=True)
+        search_payload = vast_offer_search_payload(query)
+        if not self.credentials.api_key:
+            raise VastApiError("No Vast API key configured. Run llm-launchpad vast-auth login.")
+        cache_key = _OFFER_CACHE.make_key(
+            credential=normalize_vast_api_key(self.credentials.api_key),
+            query=search_payload,
+            scope="vast:/bundles/",
+        )
+        fresh, stale_entry = _OFFER_CACHE.lookup(
+            cache_key, force_refresh=force_refresh, now=time.monotonic(),
+        )
+        if fresh is not None:
+            return fresh
+        _OFFER_CACHE.pace(now=time.monotonic(), sleep_fn=time.sleep)
+        try:
+            payload = self._request("POST", "/bundles/", search_payload, idempotent=True)
+        except VastApiError as exc:
+            if exc.status_code == 429 and stale_entry is not None:
+                return list(stale_entry)
+            raise
         raw = payload.get("offers")
         if not isinstance(raw, list):
             raise VastApiError("Vast offer response must contain an offers list.")
@@ -331,13 +378,20 @@ class VastBackend:
             offer = parse_vast_offer(row, query)
             if offer is not None:
                 offers[offer.id] = offer
-        return sorted(offers.values(), key=lambda row: (
+        result = sorted(offers.values(), key=lambda row: (
             row.costs.total_per_hour_usd is None,
             row.costs.total_per_hour_usd if row.costs.total_per_hour_usd is not None else math.inf,
             row.id,
         ))[:query.limit]
+        _OFFER_CACHE.store(cache_key, tuple(result), now=time.monotonic())
+        return result
 
-    def list_catalog_offers(self, base_query: VastOfferQuery | None = None) -> list[VastOffer]:
+    def list_catalog_offers(
+        self,
+        base_query: VastOfferQuery | None = None,
+        *,
+        force_refresh: bool = False,
+    ) -> list[VastOffer]:
         """Fetch Vast offers across VRAM bands so cheap small GPUs cannot crowd out 80GB+ hosts.
 
         A single ``dph_total asc`` query of 500 offers fills entirely with
@@ -384,7 +438,11 @@ class VastBackend:
         succeeded = 0
         for band in bands:
             try:
-                rows = self.list_offers(band)
+                rows = (
+                    self.list_offers(band, force_refresh=True)
+                    if force_refresh
+                    else self.list_offers(band)
+                )
             except Exception as exc:
                 last_error = exc
                 continue

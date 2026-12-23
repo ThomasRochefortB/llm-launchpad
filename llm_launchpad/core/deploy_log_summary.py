@@ -195,7 +195,11 @@ _FIT_ARITHMETIC_MARKERS = (
 # speculative decoding is actually on, whether the architecture was verified,
 # and what context and concurrency the endpoint was launched with.
 _PREFLIGHT_DECISION_PREFIXES = (
-    "MTP preflight", "Compatibility preflight", "Serving plan:", "Speculative decoding disabled",
+    "MTP preflight",
+    "Speculative preflight",
+    "Compatibility preflight",
+    "Serving plan:",
+    "Speculative decoding disabled",
 )
 
 

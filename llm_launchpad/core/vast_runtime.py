@@ -23,6 +23,9 @@ from .serving_runtime import (
     gguf_exec_command,
     llamacpp_fit_marker,
     projector_setup,
+    speculative_draft_binding,
+    speculative_draft_server_args,
+    speculative_draft_setup,
     stage_llamacpp_model,
     vllm_serve_args,
 )
@@ -349,6 +352,11 @@ def vast_runtime_script(config: DeploymentConfig) -> str:
         engram_setup_text, engram_path = engram_setup(config, root=VAST_RUNTIME_DIR)
         setup += engram_setup_text
         arguments.extend(["--ple", engram_path])
+    if (draft_binding := speculative_draft_binding(config)) is not None:
+        spec_type, draft_artifact, draft_n_max = draft_binding
+        draft_setup_text, draft_path = speculative_draft_setup(draft_artifact, root=VAST_RUNTIME_DIR)
+        setup += draft_setup_text
+        arguments.extend(speculative_draft_server_args(spec_type, draft_path, draft_n_max=draft_n_max))
     if config.vision is not None and config.vision.enabled:
         projector_setup_text, projector_path = projector_setup(config, root=VAST_RUNTIME_DIR)
         setup += projector_setup_text

@@ -85,6 +85,7 @@ _SERVING_SUFFIXES: dict[str, str] = {
     "loop.start": "loop_start",
     "loop.end": "loop_end",
     "loop.count": "loop_count",
+    "dflash.block_size": "dflash_block_size",
 }
 
 
@@ -188,6 +189,7 @@ class GgufServingMetadata:
     loop_start: int | None = None
     loop_end: int | None = None
     loop_count: int | None = None
+    dflash_block_size: int | None = None
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> GgufServingMetadata:
@@ -466,8 +468,11 @@ class _ServingMetadataReader(_IncrementalMetadataCursor):
         layer_sizes: dict[str, tuple[int, ...]] = {}
         patterns: dict[str, tuple[bool, ...]] = {}
         for suffix, field in _SERVING_SUFFIXES.items():
-            fallback = None if field == "nextn_predict_layers" else self.values.get(suffix)
-            value = self.values.get(f"{self.architecture}.{suffix}", fallback)
+            if suffix == "dflash.block_size":
+                value = self.values.get("dflash.block_size") if self.architecture == "dflash" else None
+            else:
+                fallback = None if field == "nextn_predict_layers" else self.values.get(suffix)
+                value = self.values.get(f"{self.architecture}.{suffix}", fallback)
             if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
                 if field != "recurrent_layers" and (
                     value > 0 or field in {

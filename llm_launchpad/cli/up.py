@@ -201,6 +201,7 @@ def _build_deployment_config_for_placement(
         server_args=server_args,
         serving_requirements=requirements,
         runtime_tuning=tuning,
+        speculative_decoding=inspection.speculative_decoding if inspection.engine == BackendType.LLAMACPP else None,
         vision_mode=spec.vision,
         projector_file=inspection.projector_file,
         gguf_architecture=inspection.architecture,
@@ -214,9 +215,14 @@ def _build_deployment_config_for_placement(
 def _print_placement_table(inspection: ModelInspection, placements: list[PlacementCandidate]) -> None:
     vision_str = "on" if inspection.vision_enabled else ("supported (off)" if inspection.vision_supported else "text-only")
     quant_str = f" ({inspection.quant})" if inspection.quant else ""
+    spec_str = ""
+    if inspection.speculative_decoding is not None:
+        spec_cfg = inspection.speculative_decoding
+        kind = f"{spec_cfg.method.display_name} draft" if spec_cfg.draft_artifact is not None else "native MTP"
+        spec_str = f"  spec={kind}"
     typer.echo(
         f"Model: {inspection.repo_id}{quant_str}  engine={inspection.engine.value}  "
-        f"est_vram={inspection.total_vram_gib:.1f} GiB  ctx={inspection.context_tokens:,}  vision={vision_str}"
+        f"est_vram={inspection.total_vram_gib:.1f} GiB  ctx={inspection.context_tokens:,}  vision={vision_str}{spec_str}"
     )
     if inspection.engine == BackendType.VLLM:
         typer.echo(

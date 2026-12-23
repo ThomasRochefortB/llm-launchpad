@@ -7,7 +7,15 @@ import hashlib
 from pathlib import PurePosixPath
 import shlex
 
-from ..protocol.models import LLAMACPP_FIT_START_MARKER, DeploymentConfig, EngramTable, GgufArtifact, ProjectorArtifact
+from ..protocol.enums import SpeculativeDecodingMethod
+from ..protocol.models import (
+    LLAMACPP_FIT_START_MARKER,
+    DeploymentConfig,
+    EngramTable,
+    GgufArtifact,
+    ProjectorArtifact,
+    SpeculativeDraftArtifact,
+)
 from .coerce import positive_int
 from .hf_download import hf_download_env
 
@@ -554,8 +562,46 @@ def engram_setup(config: DeploymentConfig, *, root: str) -> tuple[str, str]:
     return _gguf_sidecar_setup(artifact, directory=f"{root}/engrams", extension=".gguf_file")
 
 
+def speculative_draft_binding(
+    config: DeploymentConfig,
+) -> tuple[str, SpeculativeDraftArtifact, int | None] | None:
+    """Return (spec_type, artifact, draft_n_max) when a sidecar draft is configured."""
+    if config.dspark_draft is not None:
+        return ("draft-dspark", config.dspark_draft, None)
+    spec = config.speculative_decoding
+    if spec is None or spec.draft_artifact is None:
+        return None
+    draft_n_max = (
+        spec.num_speculative_tokens
+        if spec.method == SpeculativeDecodingMethod.MTP and spec.num_speculative_tokens > 0
+        else None
+    )
+    return (spec.method.llamacpp_spec_type, spec.draft_artifact, draft_n_max)
+
+
+def speculative_draft_setup(artifact: SpeculativeDraftArtifact, *, root: str) -> tuple[str, str]:
+    """Stage a revision-pinned speculative draft GGUF atomically under ``root``."""
+    return _gguf_sidecar_setup(artifact, directory=f"{root}/drafts", extension=".gguf")
+
+
+def speculative_draft_server_args(
+    spec_type: str,
+    draft_path: str,
+    *,
+    draft_n_max: int | None = None,
+) -> list[str]:
+    """Build llama-server flags for a staged standalone speculative draft GGUF."""
+    args = ["--spec-type", spec_type, "--spec-draft-model", draft_path, "--spec-draft-ngl", "all"]
+    if draft_n_max is not None and draft_n_max > 0:
+        args.extend(["--spec-draft-n-max", str(draft_n_max)])
+    return args
+
+
 def _gguf_sidecar_setup(
-    artifact: ProjectorArtifact | EngramTable, *, directory: str, extension: str,
+    artifact: ProjectorArtifact | EngramTable | SpeculativeDraftArtifact,
+    *,
+    directory: str,
+    extension: str,
 ) -> tuple[str, str]:
     from huggingface_hub import hf_hub_url
 

@@ -24,9 +24,10 @@ from ..protocol.models import (
     RuntimeTuning,
     ServingRequirements,
     SpeculativeDecodingConfig,
+    SpeculativeDraftArtifact,
 )
 
-QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 18
+QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 19
 
 
 def _quick_deploy_catalog_cache_path() -> Path:
@@ -65,6 +66,17 @@ def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
     speculative = None
     if isinstance(speculative_payload, dict):
         try:
+            draft_payload = speculative_payload.get("draft_artifact")
+            draft_artifact = (
+                SpeculativeDraftArtifact(
+                    repo_id=str(draft_payload["repo_id"]),
+                    revision=str(draft_payload["revision"]),
+                    filename=str(draft_payload["filename"]),
+                    size_bytes=int(draft_payload["size_bytes"]),
+                )
+                if isinstance(draft_payload, dict)
+                else None
+            )
             speculative = SpeculativeDecodingConfig(
                 method=SpeculativeDecodingMethod(str(speculative_payload.get("method") or "mtp")),
                 num_speculative_tokens=int(speculative_payload.get("num_speculative_tokens") or 0),
@@ -73,8 +85,9 @@ def _quick_deploy_profile_from_dict(payload: Any) -> QuickDeployProfile | None:
                     if speculative_payload.get("nextn_predict_layers") is not None
                     else None
                 ),
+                draft_artifact=draft_artifact,
             )
-        except (ValueError, TypeError):
+        except (KeyError, ValueError, TypeError):
             speculative = None
     requirements = _serving_requirements_from_dict(payload.get("serving_requirements"))
     tuning = _runtime_tuning_from_dict(payload.get("runtime_tuning"), speculative_decoding=speculative)

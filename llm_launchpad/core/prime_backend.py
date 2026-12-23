@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shlex
 import subprocess
+import time
 from typing import Any
 
 import requests
@@ -19,6 +20,12 @@ from .coerce import optional_float
 from .config import SETTINGS_DIR
 from .diagnostics import log_exception
 from .naming import infer_instance_from_app_name
+from .offer_cache import (
+    DEFAULT_OFFER_CACHE_MAX_ENTRIES,
+    DEFAULT_OFFER_CACHE_STALE_SECONDS,
+    DEFAULT_OFFER_CACHE_TTL_SECONDS,
+    OfferDiscoveryCache,
+)
 from .prime_auth import PrimeConfig, load_prime_config
 from .prime_offers import (
     PRIME_DEFAULT_BOOTSTRAP_IMAGE as PRIME_DEFAULT_BOOTSTRAP_IMAGE,
@@ -216,6 +223,17 @@ def _parse_prime_tunnel(payload: Any, *, credentials_required: bool) -> PrimeTun
 
 PRIME_PODS_RETIRED = "Prime no longer offers new GPU pods. Connect Modal or Vast.ai to deploy."
 
+_PRIME_OFFER_CACHE: OfferDiscoveryCache[ComputeOffer] = OfferDiscoveryCache(
+    ttl_seconds=DEFAULT_OFFER_CACHE_TTL_SECONDS,
+    stale_seconds=DEFAULT_OFFER_CACHE_STALE_SECONDS,
+    max_entries=DEFAULT_OFFER_CACHE_MAX_ENTRIES,
+)
+
+
+def clear_prime_offer_cache() -> None:
+    """Clear the process-local Prime offer discovery cache."""
+    _PRIME_OFFER_CACHE.clear()
+
 
 class PrimeBackend:
     """Small requests-based client compatible with Prime CLI authentication state."""
@@ -380,9 +398,12 @@ class PrimeBackend:
         gpu_count: int | None = None,
         region: str | None = None,
         disk_id: str | None = None,
+        force_refresh: bool = False,
     ) -> list[ComputeOffer]:
         if not self.config.supports_pod_creation:
             raise PrimeApiError(PRIME_PODS_RETIRED)
+        if not self.config.api_key:
+            raise PrimeApiError("Prime API key is not configured.", status_code=401)
         params: dict[str, Any] = {}
         if gpu_type:
             params["gpu_type"] = gpu_type
@@ -390,11 +411,28 @@ class PrimeBackend:
             params["gpu_count"] = gpu_count
         if disk_id:
             params["disks"] = [disk_id]
-        rows = (
-            parse_prime_offer(item)
-            for item in self._iter_availability("/availability/gpus", params)
+        cache_key = _PRIME_OFFER_CACHE.make_key(
+            credential=self.config.api_key,
+            query=params,
+            scope=f"prime:{self.config.base_url}:{self.config.team_id or ''}",
         )
-        return [row for row in rows if is_prime_gpu_offer(row) and prime_offer_matches_location(row, region)]
+        fresh, stale = _PRIME_OFFER_CACHE.lookup(
+            cache_key, force_refresh=force_refresh, now=time.monotonic(),
+        )
+        if fresh is not None:
+            return [row for row in fresh if prime_offer_matches_location(row, region)]
+        try:
+            gpu_rows = [
+                row
+                for item in self._iter_availability("/availability/gpus", params)
+                if is_prime_gpu_offer(row := parse_prime_offer(item))
+            ]
+        except PrimeApiError as exc:
+            if exc.status_code == 429 and stale is not None:
+                return [row for row in stale if prime_offer_matches_location(row, region)]
+            raise
+        _PRIME_OFFER_CACHE.store(cache_key, tuple(gpu_rows), now=time.monotonic())
+        return [row for row in gpu_rows if prime_offer_matches_location(row, region)]
 
     def _iter_availability(
         self, path: str, params: dict[str, Any] | None = None,

@@ -43,7 +43,7 @@ from ...core.quick_deploy import (
     QuickDeployCatalogInfo, QuickDeployModel, QuickDeployProfile, format_context_length,
     get_quick_deploy_catalog_info, list_quick_deploy_models, model_for_context, quick_deploy_recipe,
 )
-from ...protocol.enums import ComputeProvider, ServingObjective
+from ...protocol.enums import ComputeProvider, ServingObjective, SpeculativeDecodingMethod
 from ...protocol.models import (
     CatalogExclusion, ComputeAvailabilitySnapshot, ComputeConfiguration, ComputePlacement,
     InferencePlan, ProviderQuote,
@@ -181,7 +181,7 @@ MODEL_ROW_GUTTER = "  "
 
 
 def _model_supports_mtp(model: QuickDeployModel) -> bool:
-    """Whether any recipe for this model resolved native MTP.
+    """Whether any recipe for this model resolved native MTP or a sidecar draft.
 
     False also covers "not probed yet": the catalog attaches recommendations
     on a trailing pass, so an unmarked row is never a claim that the model
@@ -189,6 +189,19 @@ def _model_supports_mtp(model: QuickDeployModel) -> bool:
     """
 
     return any(profile.speculative_decoding is not None for profile in model.profiles)
+
+
+def _model_speculative_label(model: QuickDeployModel) -> str:
+    """Describe the speculative decoding method resolved for this model."""
+
+    for profile in model.profiles:
+        spec = profile.speculative_decoding
+        if spec is None:
+            continue
+        if spec.method == SpeculativeDecodingMethod.MTP and spec.draft_artifact is None:
+            return "native MTP"
+        return f"{spec.method.display_name} draft"
+    return ""
 
 
 def _model_row_gutter(model: QuickDeployModel) -> str:
@@ -312,7 +325,8 @@ def _model_detail(model: QuickDeployModel) -> str:
     )
     # Names the bolt in the list for the one model the reader has selected,
     # so the marker does not have to be guessed at from the rows alone.
-    mtp_note = f" · {MTP_GLYPH} native MTP" if _model_supports_mtp(model) else ""
+    spec_label = _model_speculative_label(model)
+    mtp_note = f" · {MTP_GLYPH} {spec_label}" if spec_label else ""
     profile = model.profiles[0]
     sizes = [f"{n:g}B {label}" for n, label in ((profile.parameter_count_b, "total"),
              (profile.active_parameter_count_b, "active")) if n is not None]

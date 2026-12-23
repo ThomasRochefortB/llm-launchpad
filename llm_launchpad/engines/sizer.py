@@ -10,12 +10,13 @@ from dataclasses import dataclass, replace
 import math
 from typing import Any
 
-from ..core.gguf_metadata import GgufServingMetadata, fetch_gguf_serving_metadata
+from ..core.gguf_metadata import GgufMtpStatus, GgufServingMetadata, fetch_gguf_serving_metadata
 from ..core.hf_models import (
     fetch_gguf_quant_metadata,
     fetch_vllm_memory_breakdown,
     gguf_metadata_for_artifact,
     host_resident_ple_bytes,
+    resolve_sidecar_speculative_decoding,
 )
 from ..core.llamacpp_planner import (
     attention_head_count,
@@ -31,7 +32,11 @@ from ..core.llamacpp_planner import (
 )
 from ..core.modal_gpu import MODAL_GPU_MEMORY_GB, modal_gpu_capacity_gib, modal_gpu_count_options
 from ..core.prime_offers import prime_gpu_capacity_gib
-from ..core.runtime_support import evaluate_llamacpp_architecture
+from ..core.runtime_support import (
+    DEFAULT_MTP_DRAFT_TOKENS,
+    evaluate_llamacpp_architecture,
+    evaluate_llamacpp_mtp,
+)
 from ..core.vast_comparison import (
     VAST_DRIVER_OVERHEAD_GIB,
     VAST_FAST_DEPLOY_MIN_COMPUTE_CAPABILITY,
@@ -41,8 +46,8 @@ from ..core.vast_comparison import (
     _vast_min_download_mbps,
 )
 from ..core.vast_runtime import VAST_MIN_CUDA_VERSION
-from ..protocol.enums import BackendType, ServingObjective, VisionMode
-from ..protocol.models import GgufArtifact, MemoryEstimate, RuntimeTuning
+from ..protocol.enums import BackendType, ServingObjective, SpeculativeDecodingMethod, VisionMode
+from ..protocol.models import GgufArtifact, MemoryEstimate, RuntimeTuning, SpeculativeDecodingConfig
 from .parsers import ParserRecommendation, detect_vllm_parsers
 from .spec import DeploySpec, LaunchpadManifest
 
@@ -80,6 +85,7 @@ class ModelInspection:
     serving_metadata: GgufServingMetadata | None = None
     runtime_tuning: RuntimeTuning | None = None
     gguf_artifact: GgufArtifact | None = None
+    speculative_decoding: SpeculativeDecodingConfig | None = None
 
     @property
     def total_vram_gib(self) -> float:
@@ -180,7 +186,10 @@ def inspect_model(
     engine = detect_engine(spec.repo_id, spec.engine, repo_files=files)
 
     if engine == BackendType.LLAMACPP:
-        meta = fetch_gguf_quant_metadata(spec.repo_id, inspect_serving=True)
+        try:
+            meta = fetch_gguf_quant_metadata(spec.repo_id, inspect_serving=True, require_weight_sizes=True)
+        except Exception:
+            meta = fetch_gguf_quant_metadata(spec.repo_id, inspect_serving=True)
         chosen_quant = _pick_gguf_quant(meta.quantizations, spec.quant)
         artifact: GgufArtifact | None = None
         if meta.artifacts_by_quant and chosen_quant:
@@ -219,9 +228,26 @@ def inspect_model(
             raise ValueError(f"{spec.repo_id} has no mmproj GGUF projector for --vision on.")
         vision_enabled = spec.vision == VisionMode.ON or (spec.vision == VisionMode.AUTO and vision_supported)
 
+        speculative: SpeculativeDecodingConfig | None = None
+        if (
+            meta.mtp is not None
+            and meta.mtp.status == GgufMtpStatus.SUPPORTED
+            and meta.mtp.nextn_predict_layers
+            and evaluate_llamacpp_mtp(meta.architecture, meta.mtp.nextn_predict_layers).is_supported
+        ):
+            speculative = SpeculativeDecodingConfig(
+                method=SpeculativeDecodingMethod.MTP,
+                num_speculative_tokens=DEFAULT_MTP_DRAFT_TOKENS,
+                nextn_predict_layers=meta.mtp.nextn_predict_layers,
+            )
+        elif meta.sidecar_drafts:
+            speculative = resolve_sidecar_speculative_decoding(spec.repo_id, meta)
+        if speculative is not None and speculative.draft_artifact is not None:
+            disk_gib += bytes_to_gib(speculative.draft_artifact.size_bytes)
+
         req = serving_requirements(spec.context_tokens, objective=ServingObjective.GENERAL_PURPOSE)
         tuning = replace(
-            tuning_for_objective(req.objective),
+            tuning_for_objective(req.objective, speculative_decoding=speculative),
             parallel_slots=max(1, spec.concurrency),
         )
         tuning = tuning_for_architecture(tuning, meta.architecture, layout=meta.serving_metadata)
@@ -275,6 +301,7 @@ def inspect_model(
             serving_metadata=meta.serving_metadata,
             runtime_tuning=tuning,
             gguf_artifact=artifact,
+            speculative_decoding=speculative,
         )
 
     # vLLM path
