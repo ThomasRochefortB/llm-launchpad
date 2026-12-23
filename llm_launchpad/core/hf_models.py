@@ -15,8 +15,15 @@ from threading import Event, Lock
 from typing import Any, Literal
 from collections.abc import Generator
 
-from ..gguf_files import GGUF_SHARD_RE, is_target_gguf
-from ..protocol.models import GgufArtifact
+from ..gguf_files import (
+    GGUF_SHARD_RE,
+    is_dflash_gguf,
+    is_dspark_gguf,
+    is_standalone_mtp_gguf,
+    is_target_gguf,
+)
+from ..protocol.enums import SpeculativeDecodingMethod
+from ..protocol.models import GgufArtifact, SpeculativeDecodingConfig, SpeculativeDraftArtifact
 from .coerce import optional_str, positive_int
 from .diagnostics import log_debug
 from .json_store import write_json_atomic
@@ -80,6 +87,8 @@ class GgufQuantMetadata:
     # sizes are unknown, never that the model publishes none.
     weight_size_error: str | None = None
     artifacts_by_quant: dict[str, GgufArtifact] | None = None
+    sidecar_drafts: tuple[tuple[SpeculativeDecodingMethod, SpeculativeDraftArtifact], ...] = ()
+    verified_sidecar_speculation: SpeculativeDecodingConfig | None = None
 
 
 @dataclass(frozen=True)
@@ -546,12 +555,16 @@ def fetch_gguf_quant_metadata(
         return GgufQuantMetadata(quantizations=[], vram_gb_by_quant={})
     if inspect_serving and require_weight_sizes:
         info = _call_model_info(api, normalized_repo, revision_key or None, files_metadata=True)
-        artifacts = _gguf_artifacts(getattr(info, "siblings", None), getattr(info, "sha", None))
+        siblings = getattr(info, "siblings", None)
+        sha = getattr(info, "sha", None)
+        artifacts = _gguf_artifacts(siblings, sha)
+        sidecar_drafts = _speculative_sidecar_drafts(normalized_repo, siblings, sha)
         quants = sorted(artifacts, key=_quant_sort_key)
         metadata = GgufQuantMetadata(
             quantizations=quants,
             vram_gb_by_quant={quant: artifact.size_bytes / 1e9 for quant, artifact in artifacts.items()},
             artifacts_by_quant=artifacts,
+            sidecar_drafts=sidecar_drafts,
         )
         representative = _normalize_quant_label(mtp_quant) if mtp_quant else next(iter(quants), "")
         if representative in artifacts:
@@ -689,6 +702,7 @@ def fetch_gguf_quant_metadata(
         attention_value_length=attention_value_length,
         serving_metadata=serving_metadata,
         weight_size_error=weight_size_error,
+        sidecar_drafts=_speculative_sidecar_drafts(normalized_repo, siblings, getattr(info, "sha", None)),
     )
     if weight_size_error is None:
         # Never cache a reading the page failed to supply: one throttled
@@ -752,6 +766,157 @@ def _gguf_artifacts(siblings: Any, revision: str | None) -> dict[str, GgufArtifa
         except ValueError:
             continue
     return artifacts
+
+
+_OLD_SIDECAR_RE = re.compile(r"(?i)(?:^|[-_.])old(?:[-_.]|$)")
+_SIDECAR_QUANT_PRIORITY: tuple[tuple[str, int], ...] = (
+    ("q8_0", 0),
+    ("q6_k", 1),
+    ("q5_k_m", 2),
+    ("q5_k_s", 2),
+    ("q5_k", 2),
+    ("q4_k_m", 3),
+    ("q4_k_s", 3),
+    ("q4_k", 3),
+    ("kquant", 3),
+    ("mxfp4", 4),
+    ("q4_0", 5),
+    ("bf16", 7),
+    ("f16", 7),
+    ("nvfp4", 9),
+)
+
+
+def _sidecar_draft_sort_key(filename: str, size: int) -> tuple[int, int, int, int, str]:
+    path = PurePosixPath(filename)
+    stem = path.stem.casefold()
+    is_old = 1 if _OLD_SIDECAR_RE.search(stem) else 0
+    is_nested = 1 if "/" in filename else 0
+    quant_rank = 6
+    for token, rank in _SIDECAR_QUANT_PRIORITY:
+        if token in stem:
+            quant_rank = rank
+            break
+    return (is_old, is_nested, quant_rank, size, filename.casefold())
+
+
+def _speculative_sidecar_drafts(
+    repo_id: str,
+    siblings: Any,
+    revision: str | None,
+) -> tuple[tuple[SpeculativeDecodingMethod, SpeculativeDraftArtifact], ...]:
+    """Select the single best revision-pinned sidecar draft per speculative method."""
+    if not revision or not re.fullmatch(r"[0-9a-f]{40}", revision):
+        return ()
+    buckets: dict[SpeculativeDecodingMethod, list[tuple[str, int]]] = {
+        SpeculativeDecodingMethod.MTP: [],
+        SpeculativeDecodingMethod.DSPARK: [],
+        SpeculativeDecodingMethod.DFLASH: [],
+    }
+    for sibling in siblings or ():
+        name = getattr(sibling, "rfilename", "")
+        size = getattr(sibling, "size", None)
+        if (
+            not isinstance(name, str)
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size <= 0
+            or GGUF_SHARD_RE.fullmatch(name) is not None
+        ):
+            continue
+        path = PurePosixPath(name)
+        if path.is_absolute() or path.as_posix() != name or ".." in path.parts:
+            continue
+        if is_standalone_mtp_gguf(name):
+            buckets[SpeculativeDecodingMethod.MTP].append((name, size))
+        elif is_dspark_gguf(name):
+            buckets[SpeculativeDecodingMethod.DSPARK].append((name, size))
+        elif is_dflash_gguf(name):
+            buckets[SpeculativeDecodingMethod.DFLASH].append((name, size))
+    selected: list[tuple[SpeculativeDecodingMethod, SpeculativeDraftArtifact]] = []
+    for method in (
+        SpeculativeDecodingMethod.MTP,
+        SpeculativeDecodingMethod.DSPARK,
+        SpeculativeDecodingMethod.DFLASH,
+    ):
+        candidates = buckets[method]
+        if not candidates:
+            continue
+        best_name, best_size = min(candidates, key=lambda item: _sidecar_draft_sort_key(item[0], item[1]))
+        selected.append(
+            (
+                method,
+                SpeculativeDraftArtifact(
+                    repo_id=repo_id,
+                    revision=revision,
+                    filename=best_name,
+                    size_bytes=best_size,
+                ),
+            )
+        )
+    return tuple(selected)
+
+
+def resolve_sidecar_speculative_decoding(
+    repo_id: str,
+    metadata: GgufQuantMetadata,
+    *,
+    image_ref: str | None = None,
+) -> SpeculativeDecodingConfig | None:
+    """Verify and return the best compatible standalone sidecar draft for a repo."""
+    from .runtime_support import (
+        DEFAULT_MTP_DRAFT_TOKENS,
+        evaluate_llamacpp_dflash,
+        evaluate_llamacpp_mtp,
+    )
+
+    if not metadata.sidecar_drafts or not metadata.architecture:
+        return None
+    target_arch = metadata.architecture.strip().casefold()
+    for method, draft in metadata.sidecar_drafts:
+        if method == SpeculativeDecodingMethod.MTP:
+            if not evaluate_llamacpp_mtp(target_arch, 1, image_ref=image_ref).is_supported:
+                continue
+            try:
+                layout = _pinned_gguf_header(draft.repo_id, draft.revision, draft.filename)
+            except Exception as exc:
+                log_debug(f"Could not inspect standalone MTP draft {repo_id}/{draft.filename}: {exc}")
+                continue
+            layers = layout.nextn_predict_layers
+            if (
+                (layout.architecture or "").strip().casefold() != target_arch
+                or layers <= 0
+                or not evaluate_llamacpp_mtp(target_arch, layers, image_ref=image_ref).is_supported
+            ):
+                continue
+            return SpeculativeDecodingConfig(
+                method=SpeculativeDecodingMethod.MTP,
+                num_speculative_tokens=DEFAULT_MTP_DRAFT_TOKENS,
+                nextn_predict_layers=layers,
+                draft_artifact=draft,
+            )
+        if not evaluate_llamacpp_dflash(target_arch, image_ref=image_ref).is_supported:
+            continue
+        try:
+            layout = _pinned_gguf_header(draft.repo_id, draft.revision, draft.filename)
+        except Exception as exc:
+            log_debug(f"Could not inspect {method.display_name} draft {repo_id}/{draft.filename}: {exc}")
+            continue
+        if not evaluate_llamacpp_dflash(
+            target_arch,
+            draft_architecture=layout.architecture,
+            image_ref=image_ref,
+        ).is_supported:
+            continue
+        block_size = layout.dflash_block_size or 16
+        draft_tokens = block_size if method == SpeculativeDecodingMethod.DSPARK else max(1, block_size - 1)
+        return SpeculativeDecodingConfig(
+            method=method,
+            num_speculative_tokens=draft_tokens,
+            nextn_predict_layers=None,
+            draft_artifact=draft,
+        )
+    return None
 
 
 def gguf_metadata_for_artifact(

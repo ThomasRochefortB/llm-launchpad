@@ -29,11 +29,16 @@ from ..core.llamacpp_planner import (
     tuning_for_objective,
 )
 from ..core.runtime_support import load_llamacpp_support_manifest
-from ..core.serving_runtime import stage_pinned_gguf, vllm_serve_args
+from ..core.serving_runtime import (
+    speculative_draft_server_args,
+    speculative_draft_setup,
+    stage_pinned_gguf,
+    vllm_serve_args,
+)
 from ..core.tool_call_probe import verify_tool_calling
 from ..engines.sizer import ModelInspection
 from ..engines.spec import DeploySpec, SshHostConfig
-from ..protocol.enums import BackendType, ComputeProvider
+from ..protocol.enums import BackendType, ComputeProvider, SpeculativeDecodingMethod
 from ..protocol.models import DeploymentConfig, EndpointInfo
 from .ssh_driver import SshContainerDriver, SshTarget, is_loopback_port_open, pick_free_loopback_port
 
@@ -308,19 +313,48 @@ def deploy_ssh_host(
         ]
         if not inspection.vision_enabled:
             server_tail.append("--no-mmproj")
+        draft_setup = ""
+        if inspection.speculative_decoding is not None:
+            spec_cfg = inspection.speculative_decoding
+            if spec_cfg.draft_artifact is not None:
+                draft_setup, draft_path = speculative_draft_setup(
+                    spec_cfg.draft_artifact,
+                    root="/root/.cache/llama.cpp",
+                )
+                draft_n_max = (
+                    spec_cfg.num_speculative_tokens
+                    if spec_cfg.method == SpeculativeDecodingMethod.MTP and spec_cfg.num_speculative_tokens > 0
+                    else None
+                )
+                server_tail.extend(
+                    speculative_draft_server_args(
+                        spec_cfg.method.llamacpp_spec_type,
+                        draft_path,
+                        draft_n_max=draft_n_max,
+                    )
+                )
+            elif spec_cfg.method == SpeculativeDecodingMethod.MTP and spec_cfg.num_speculative_tokens > 0:
+                server_tail.extend(
+                    ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(spec_cfg.num_speculative_tokens)]
+                )
         volumes = [
             (f"{host_cfg.cache_dir.rstrip('/')}/llama.cpp", "/root/.cache/llama.cpp"),
             (f"{host_cfg.cache_dir.rstrip('/')}/huggingface", "/root/.cache/huggingface"),
         ]
         if inspection.gguf_artifact is not None:
-            # Stage pinned shards with 16-stream parallel curl+dd into the persistent
+            # Stage pinned shards with parallel curl+dd into the persistent
             # host cache volume so subsequent launches start in seconds.
             setup, model_path = stage_pinned_gguf(
                 inspection.repo_id,
                 inspection.gguf_artifact,
                 root="/root/.cache/llama.cpp",
             )
-            inner = setup + "exec " + shlex.join(["/app/llama-server", "--model", model_path, *server_tail])
+            inner = setup + draft_setup + "exec " + shlex.join(["/app/llama-server", "--model", model_path, *server_tail])
+            entrypoint = "/bin/sh"
+            cmd = ["-lc", inner]
+        elif draft_setup:
+            hf_ref = f"{inspection.repo_id}:{inspection.quant}" if inspection.quant else inspection.repo_id
+            inner = draft_setup + "exec " + shlex.join(["/app/llama-server", "-hf", hf_ref, *server_tail])
             entrypoint = "/bin/sh"
             cmd = ["-lc", inner]
         else:

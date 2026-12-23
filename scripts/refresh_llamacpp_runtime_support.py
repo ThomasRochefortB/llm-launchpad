@@ -16,6 +16,7 @@ import requests
 from llm_launchpad.core.runtime_support import (
     DEFAULT_LLAMACPP_IMAGE_REF,
     extract_llamacpp_architectures,
+    extract_llamacpp_dflash_architectures,
     extract_llamacpp_mtp_architectures,
 )
 
@@ -64,6 +65,10 @@ def build_manifest(
         "generated_at": generated_at or _utc_now_iso(),
         "architectures": architectures,
         "mtp_architectures": extract_llamacpp_mtp_architectures(
+            source,
+            model_sources,
+        ),
+        "dflash_architectures": extract_llamacpp_dflash_architectures(
             source,
             model_sources,
         ),

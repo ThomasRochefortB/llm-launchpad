@@ -33,6 +33,25 @@ class SpeculativeDecodingMethod(str, Enum):
     """Speculative decoding methods understood by launchpad runtimes."""
 
     MTP = "mtp"
+    DSPARK = "dspark"
+    DFLASH = "dflash"
+
+    @property
+    def display_name(self) -> str:
+        return {
+            SpeculativeDecodingMethod.MTP: "MTP",
+            SpeculativeDecodingMethod.DSPARK: "DSpark",
+            SpeculativeDecodingMethod.DFLASH: "DFlash",
+        }[self]
+
+    @property
+    def llamacpp_spec_type(self) -> str:
+        # In llama.cpp, --spec-type draft-dflash inspects the draft GGUF's
+        # variant at load time and automatically dispatches DSpark, DFlash2,
+        # Lilicorr, or DFlash without risking a variant-mismatch startup error.
+        if self == SpeculativeDecodingMethod.MTP:
+            return "draft-mtp"
+        return "draft-dflash"
 
 
 class ServingObjective(str, Enum):

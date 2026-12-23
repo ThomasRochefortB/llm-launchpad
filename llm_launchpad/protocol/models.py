@@ -169,6 +169,9 @@ class DSparkDraft:
     size_bytes: int
 
 
+SpeculativeDraftArtifact = DSparkDraft
+
+
 @dataclass(frozen=True)
 class EngramTable:
     """A revision-pinned external per-layer embedding (--ple) GGUF table."""
@@ -201,6 +204,7 @@ class SpeculativeDecodingConfig:
     method: SpeculativeDecodingMethod
     num_speculative_tokens: int
     nextn_predict_layers: int | None = None
+    draft_artifact: SpeculativeDraftArtifact | None = None
 
 
 @dataclass(frozen=True)

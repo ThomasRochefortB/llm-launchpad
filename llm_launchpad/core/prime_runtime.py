@@ -24,6 +24,9 @@ from .serving_runtime import (
     llamacpp_fit_relevant_args,
     pinned_gguf_directory,
     projector_setup,
+    speculative_draft_binding,
+    speculative_draft_server_args,
+    speculative_draft_setup,
     stage_llamacpp_model,
     vllm_serve_args,
 )
@@ -210,6 +213,13 @@ def _llamacpp_docker_command(
         setup += engram_prelude
         llama_args.extend(["--ple", engram_path])
         fit_args.extend(["--ple", engram_path])
+    if (draft_binding := speculative_draft_binding(config)) is not None:
+        spec_type, draft_artifact, draft_n_max = draft_binding
+        draft_prelude, draft_path = speculative_draft_setup(draft_artifact, root=stage_root)
+        setup += draft_prelude
+        draft_args = speculative_draft_server_args(spec_type, draft_path, draft_n_max=draft_n_max)
+        llama_args.extend(draft_args)
+        fit_args.extend(draft_args)
     if config.vision is not None:
         if config.vision.enabled:
             vision_setup, projector_path = projector_setup(config, root=stage_root)
@@ -427,17 +437,19 @@ def redact_runtime_log(value: str) -> str:
 
 def expected_model_bytes(config: DeploymentConfig) -> int:
     """Bytes the pod will actually download, for model-load percentages."""
+    draft_binding = speculative_draft_binding(config)
+    draft_bytes = draft_binding[1].size_bytes if draft_binding is not None else 0
     if artifact := config.gguf_artifact:
         table = config.engram_table
         if table is not None:
-            return sum(size for name, size in artifact.files if name != table.replaced_shard) + table.size_bytes
-        return artifact.size_bytes
+            return sum(size for name, size in artifact.files if name != table.replaced_shard) + table.size_bytes + draft_bytes
+        return artifact.size_bytes + draft_bytes
     assessment = config.placement_assessment
     memory = getattr(assessment, "memory", None)
     weights_gb = getattr(memory, "weights_gb", None)
     if not weights_gb or weights_gb <= 0:
-        return 0
-    return int(float(weights_gb) * (1000**3))
+        return draft_bytes
+    return int(float(weights_gb) * (1000**3)) + draft_bytes
 
 
 def parse_docker_byte_count(value: str) -> int | None:

@@ -629,8 +629,18 @@ def estimate_memory(
         # 1 GiB allowance for activations and workspace independent of quant.
         compute = _GIB_TO_BYTES
     scratch, scratch_known = _attention_scratch_bytes(metadata, context, tuning)
+    draft_bytes = (
+        tuning.speculative_decoding.draft_artifact.size_bytes
+        if tuning.speculative_decoding is not None
+        and tuning.speculative_decoding.draft_artifact is not None
+        else 0
+    )
     speculative = (
-        max(_GIB_TO_BYTES // 2, _ceil_div(weights * 4, 100))
+        draft_bytes
+        + max(
+            _GIB_TO_BYTES if draft_bytes else _GIB_TO_BYTES // 2,
+            _ceil_div(weights * 4, 100),
+        )
         if tuning.speculative_decoding is not None
         else 0
     )

@@ -39,6 +39,7 @@ from .hf_models import (
     gguf_metadata_for_artifact,
     host_resident_ple_bytes,
     list_llamacpp_candidates,
+    resolve_sidecar_speculative_decoding,
 )
 from .modal_gpu import (
     MODAL_GPU_MEMORY_GB as _GPU_MEMORY_GB,
@@ -1731,7 +1732,11 @@ def attach_quick_deploy_mtp_recommendations(
             upgraded.append(profile)
             continue
         metadata = metadata_by_repo.get(profile.repo_id)
-        recommendation = _mtp_recommendation(metadata) if metadata is not None else None
+        recommendation = (
+            _mtp_recommendation(metadata) or resolve_sidecar_speculative_decoding(profile.repo_id, metadata)
+            if metadata is not None
+            else None
+        )
         if recommendation is None or metadata is None:
             upgraded.append(profile)
             continue
@@ -1956,6 +1961,8 @@ def _profiles_for_model(
             except Exception as exc:
                 fetched_by_quant[quant] = (None, exc)
 
+    sidecar_resolved = False
+    sidecar_speculation: SpeculativeDecodingConfig | None = None
     for quant, artifact in quant_artifacts:
         quant_metadata = metadata
         if quant in fetched_by_quant:
@@ -1978,6 +1985,12 @@ def _profiles_for_model(
                 rejected.append(f"{quant}: the selected GGUF does not declare its context length.")
             continue
         quant_context = quant_metadata.context_length or context_tokens
+        speculative = _mtp_recommendation(quant_metadata)
+        if speculative is None and quant_metadata.sidecar_drafts:
+            if not sidecar_resolved:
+                sidecar_speculation = resolve_sidecar_speculative_decoding(model.repo_id, quant_metadata)
+                sidecar_resolved = True
+            speculative = sidecar_speculation
         built = _profiles_for_quant(
             repo_id=model.repo_id,
             display_name=display_name,
@@ -1989,7 +2002,7 @@ def _profiles_for_model(
             ranked_candidate=ranked_candidate,
             size_bucket=size_bucket,
             llamacpp_runtime_id=quant_compatibility.runtime_id,
-            speculative_decoding=_mtp_recommendation(quant_metadata),
+            speculative_decoding=speculative,
             rejected=rejected,
             include_unplaced=True,
         )

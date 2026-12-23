@@ -59,7 +59,7 @@ from .deployment_states import is_terminal_deployment_state
 from .fit_calibration import FitCalibrationRecorder
 from .operation_events import fail_operation, tag_operation
 from .gguf_metadata import GgufMtpStatus
-from .hf_models import fetch_gguf_quant_metadata
+from .hf_models import fetch_gguf_quant_metadata, resolve_sidecar_speculative_decoding
 from .modal_gpu import fetch_modal_gpu_catalog
 from .modal_auth import get_modal_auth_status
 from .llamacpp_planner import compile_server_args_string, tuning_for_objective, tuning_for_architecture
@@ -79,6 +79,7 @@ from .runtime_support import (
     RuntimeCompatibility,
     RuntimeCompatibilityDecision,
     evaluate_llamacpp_architecture,
+    evaluate_llamacpp_dflash,
     evaluate_llamacpp_mtp,
     load_llamacpp_support_manifest,
 )
@@ -108,11 +109,11 @@ def _configured_llamacpp_image(config: DeploymentConfig) -> str:
 
 
 def _has_mtp_args(server_args: str | None) -> bool:
-    """Report whether these server args already carry MTP flags."""
+    """Report whether these server args already carry speculative decoding flags."""
 
     return any(
-        token in {"--spec-type", "--spec-draft-n-max"}
-        or token.startswith(("--spec-type=", "--spec-draft-n-max="))
+        token in {"--spec-type", "--spec-draft-n-max", "--spec-draft-model", "--model-draft", "-md"}
+        or token.startswith(("--spec-type=", "--spec-draft-n-max=", "--spec-draft-model=", "--model-draft="))
         for token in shlex.split(server_args or "")
     )
 
@@ -621,11 +622,48 @@ class Orchestrator:
             # to resolve and nothing to warn about.
             config.speculative_decoding = None
             return
-        if requested is not None and requested.method != SpeculativeDecodingMethod.MTP:
+        if requested is not None and requested.method not in {
+            SpeculativeDecodingMethod.MTP,
+            SpeculativeDecodingMethod.DSPARK,
+            SpeculativeDecodingMethod.DFLASH,
+        }:
             config.speculative_decoding = None
             yield LogEvent(
                 line="Speculative decoding disabled: unsupported method requested.",
                 operation=OperationType.DEPLOY,
+            )
+            return
+        if requested is not None and requested.draft_artifact is not None:
+            architecture = config.gguf_architecture
+            image_ref = _configured_llamacpp_image(config)
+            if requested.method == SpeculativeDecodingMethod.MTP:
+                decision = evaluate_llamacpp_mtp(
+                    architecture,
+                    requested.nextn_predict_layers or 1,
+                    image_ref=image_ref,
+                )
+            else:
+                decision = evaluate_llamacpp_dflash(architecture, image_ref=image_ref)
+            if not decision.is_supported:
+                config.speculative_decoding = None
+                yield LogEvent(
+                    line=(
+                        f"Speculative preflight warning: {decision.message} "
+                        "Disabling speculative decoding and continuing with normal decoding."
+                    ),
+                    operation=OperationType.DEPLOY,
+                )
+                return
+            config.gguf_architecture = decision.architecture
+            config.llamacpp_runtime_id = decision.runtime_id
+            config.speculative_decoding = requested
+            yield LogEvent(
+                line=(
+                    f"Speculative preflight: enabled {requested.method.display_name} sidecar draft "
+                    f"({requested.draft_artifact.filename}, {requested.draft_artifact.size_bytes / 1e9:.2f} GB)."
+                ),
+                operation=OperationType.DEPLOY,
+                is_milestone=True,
             )
             return
         if requested is None and (config.placement_assessment is not None or config.gguf_artifact is not None):
@@ -641,6 +679,7 @@ class Orchestrator:
             else DEFAULT_MTP_DRAFT_TOKENS
         )
 
+        metadata = None
         try:
             capability = None
             architecture = config.gguf_architecture
@@ -672,6 +711,24 @@ class Orchestrator:
             detail = f"metadata lookup failed: {exc}"
 
         if decision is None or not decision.is_supported or layers is None:
+            if requested is None and metadata is not None and metadata.sidecar_drafts:
+                sidecar = resolve_sidecar_speculative_decoding(
+                    config.repo_id or "",
+                    metadata,
+                    image_ref=_configured_llamacpp_image(config),
+                )
+                if sidecar is not None and sidecar.draft_artifact is not None:
+                    config.gguf_architecture = metadata.architecture or config.gguf_architecture
+                    config.speculative_decoding = sidecar
+                    yield LogEvent(
+                        line=(
+                            f"Speculative preflight: enabled {sidecar.method.display_name} sidecar draft "
+                            f"({sidecar.draft_artifact.filename}, {sidecar.draft_artifact.size_bytes / 1e9:.2f} GB)."
+                        ),
+                        operation=OperationType.DEPLOY,
+                        is_milestone=True,
+                    )
+                    return
             config.speculative_decoding = None
             if requested is not None or decision is None:
                 # An explicit request that cannot be honoured, and a probe that

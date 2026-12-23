@@ -330,6 +330,18 @@ class ModalBackend:
             args += ["--vision-json", json.dumps(vision_to_dict(config.vision))]
         if config.dspark_draft is not None:
             args += ["--dspark-json", json.dumps(asdict(config.dspark_draft))]
+        elif (
+            (spec := config.speculative_decoding) is not None
+            and (draft := spec.draft_artifact) is not None
+        ):
+            spec_payload: dict[str, Any] = {
+                **asdict(draft),
+                "spec_type": spec.method.llamacpp_spec_type,
+                "method": spec.method.value,
+            }
+            if spec.method.value == "mtp" and spec.num_speculative_tokens > 0:
+                spec_payload["draft_n_max"] = spec.num_speculative_tokens
+            args += ["--spec-draft-json", json.dumps(spec_payload)]
         if config.engram_table is not None:
             args += ["--engram-json", json.dumps(asdict(config.engram_table))]
         if config.preload:

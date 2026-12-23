@@ -33,6 +33,7 @@ from llm_launchpad.gguf_files import (
     cached_gguf_quant as _extract_quant,
     is_dspark_gguf,
     is_engram_table_file,
+    is_speculative_draft_gguf,
     is_target_gguf,
 )
 from llm_launchpad.protocol.models import LLAMACPP_FIT_START_MARKER
@@ -1325,6 +1326,17 @@ def download_dspark(artifact: dict[str, Any]) -> str:
 @app.function(
     image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
 )
+def download_spec_draft(artifact: dict[str, Any]) -> str:
+    """Cache a pinned speculative draft GGUF (MTP, DSpark, or DFlash)."""
+    filename = artifact["filename"]
+    if not is_speculative_draft_gguf(filename) or Path(filename).is_absolute() or ".." in Path(filename).parts:
+        raise ValueError("Speculative draft must identify a draft GGUF in the selected revision.")
+    return _cache_exact_gguf(artifact, "Speculative draft")
+
+
+@app.function(
+    image=download_image, volumes={cache_dir: model_cache}, timeout=PREDOWNLOAD_TIMEOUT_MINUTES * MINUTES, cpu=DOWNLOAD_CPU,
+)
 def download_engram(artifact: dict[str, Any]) -> str:
     """Cache a pinned external Engram (--ple) GGUF table in the shared volume."""
     filename = artifact["filename"]
@@ -1596,6 +1608,7 @@ except Exception:
     scaledown_window=SCALEDOWN_WINDOW,  # keep container warm after requests (overridable via env)
     max_containers=1,  # cap number of containers (replicas) to 1
 )
+@modal.concurrent(max_inputs=32)
 @modal.web_server(SERVE_PORT, startup_timeout=SERVE_STARTUP_TIMEOUT_MINUTES * MINUTES, label=WEB_LABEL)
 def serve():
     """Run llama.cpp's HTTP server for the specified model.
@@ -1662,10 +1675,19 @@ def serve():
         engram_path = download_engram.remote(engram)
         print(f"🦙 using external Engram table (--ple): {engram_path}")
     draft_path: str | None = None
+    draft_spec_type = "draft-dspark"
+    draft_n_max: int | None = None
     if draft := cfg.get("dspark"):
         draft_path = download_dspark.remote(draft)
         print(f"🦙 using DSpark draft file: {draft_path}")
         server_args = _dspark_fit_args(server_args, draft["size_bytes"])
+    elif spec_draft := cfg.get("spec_draft"):
+        draft_path = download_spec_draft.remote(spec_draft)
+        draft_spec_type = str(spec_draft.get("spec_type") or "draft-dflash")
+        raw_n_max = spec_draft.get("draft_n_max")
+        draft_n_max = int(raw_n_max) if isinstance(raw_n_max, int) and raw_n_max > 0 else None
+        print(f"🦙 using speculative draft file ({draft_spec_type}): {draft_path}")
+        server_args = _dspark_fit_args(server_args, spec_draft["size_bytes"])
     vision = cfg.get("vision") or {}
     projector_path: str | None = None
     if vision.get("enabled"):
@@ -1790,7 +1812,9 @@ def serve():
     elif cfg.get("vision") is not None:
         command += ["--no-mmproj"]
     if draft_path:
-        command += ["--spec-type", "draft-dspark", "--spec-draft-model", draft_path, "--spec-draft-ngl", "all"]
+        command += ["--spec-type", draft_spec_type, "--spec-draft-model", draft_path, "--spec-draft-ngl", "all"]
+        if draft_n_max is not None:
+            command += ["--spec-draft-n-max", str(draft_n_max)]
     if engram_path:
         command += ["--ple", engram_path]
     if api_key and not _server_args_define_api_key(server_args):
@@ -1843,8 +1867,8 @@ def main(
     preload: bool = True, preset: str | None = None, repo_id: str | None = None, quant: str | None = None,
     revision: str | None = None, server_args: str | None = None, host: str = "0.0.0.0", port: int = 8080,
     n_gpu_layers: int | None = None, serving_fingerprint: str | None = None, vision_json: str | None = None,
-    dspark_json: str | None = None, engram_json: str | None = None, deploy: bool = False,
-    gguf_artifact_json: str | None = None,
+    dspark_json: str | None = None, spec_draft_json: str | None = None, engram_json: str | None = None,
+    deploy: bool = False, gguf_artifact_json: str | None = None,
 ):
     """Configure, optionally preload weights, and optionally deploy the server.
 
@@ -1875,6 +1899,7 @@ def main(
     cfg["served_model_name"] = _default_llamacpp_served_model_name(cfg.get("repo_id"), cfg.get("quant"))
     cfg["vision"] = json.loads(vision_json) if vision_json else None
     cfg["dspark"] = json.loads(dspark_json) if dspark_json else None
+    cfg["spec_draft"] = json.loads(spec_draft_json) if spec_draft_json else None
     cfg["engram"] = json.loads(engram_json) if engram_json else None
     artifact = None
     if gguf_artifact_json:
@@ -1916,6 +1941,9 @@ def main(
     dspark_cfg = cfg.get("dspark")
     if preload and isinstance(dspark_cfg, dict):
         download_dspark.remote(dspark_cfg)
+    spec_draft_cfg = cfg.get("spec_draft")
+    if preload and isinstance(spec_draft_cfg, dict):
+        download_spec_draft.remote(spec_draft_cfg)
     engram_cfg = cfg.get("engram")
     if preload and isinstance(engram_cfg, dict):
         download_engram.remote(engram_cfg)

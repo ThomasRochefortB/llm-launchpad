@@ -256,6 +256,9 @@ def quick_deploy_recipe(profile: QuickDeployProfile) -> InferenceRecipe:
     if profile.gguf_artifact is not None:
         artifact = profile.gguf_artifact
         fingerprint += f"\0{artifact.revision}\0{artifact.entrypoint}"
+    if profile.speculative_decoding is not None and profile.speculative_decoding.draft_artifact is not None:
+        draft = profile.speculative_decoding.draft_artifact
+        fingerprint += f"\0{draft.revision}\0{draft.filename}"
     digest = hashlib.sha256(fingerprint.encode("utf-8")).hexdigest()[:10]
     recipe_id = f"{slugify_instance_name(profile.display_name)}-{profile.backend.value}-{digest}"
     return InferenceRecipe(

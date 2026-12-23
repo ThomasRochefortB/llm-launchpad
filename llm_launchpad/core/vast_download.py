@@ -34,14 +34,21 @@ def fetch_download_files(config: DeploymentConfig) -> tuple[DownloadFile, ...]:
     if not repo:
         return ()
     if artifact := config.gguf_artifact:
-        from .serving_runtime import pinned_gguf_directory
+        import hashlib
+        from .serving_runtime import pinned_gguf_directory, speculative_draft_binding
 
         root = PurePosixPath("gguf") / pinned_gguf_directory(repo, artifact)
         excluded = config.engram_table.replaced_shard if config.engram_table else None
-        return tuple(
-            DownloadFile(str(root / name), size, str(root / artifact.entrypoint))
+        group = str(root / artifact.entrypoint)
+        files = [
+            DownloadFile(str(root / name), size, group)
             for name, size in artifact.files if name != excluded
-        )
+        ]
+        if (draft_binding := speculative_draft_binding(config)) is not None:
+            _, draft, _ = draft_binding
+            identity = hashlib.sha256(f"{draft.repo_id}@{draft.revision}/{draft.filename}".encode()).hexdigest()
+            files.append(DownloadFile(f"drafts/{identity}.gguf", draft.size_bytes, group))
+        return tuple(files)
     try:
         revision = (
             (config.model_revision or config.revision)

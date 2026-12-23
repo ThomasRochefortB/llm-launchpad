@@ -49,6 +49,7 @@ class LlamaCppSupportManifest:
     architectures: frozenset[str]
     compatible_image_refs: frozenset[str] = frozenset()
     mtp_architectures: frozenset[str] = frozenset()
+    dflash_architectures: frozenset[str] = frozenset()
     mtp_support_known: bool = False
     build_recipe: str | None = None
 
@@ -82,24 +83,57 @@ def extract_llamacpp_architectures(source: str) -> list[str]:
     return sorted(architectures)
 
 
+def _architecture_by_symbol(architecture_source: str) -> dict[str, str]:
+    return {
+        re.sub(r"[^a-z0-9]+", "", enum_name.removeprefix("LLM_ARCH_").casefold()): architecture.strip().casefold()
+        for enum_name, architecture in _ARCHITECTURE_ROW_RE.findall(architecture_source)
+        if enum_name not in _IGNORED_ARCHITECTURE_ENUMS and architecture.strip()
+    }
+
+
 def extract_llamacpp_mtp_architectures(
     architecture_source: str,
     model_sources: Iterable[str],
 ) -> list[str]:
     """Extract architectures whose pinned model code implements native MTP."""
 
-    architecture_by_symbol = {
-        re.sub(r"[^a-z0-9]+", "", enum_name.removeprefix("LLM_ARCH_").casefold()): architecture.strip().casefold()
-        for enum_name, architecture in _ARCHITECTURE_ROW_RE.findall(architecture_source)
-        if enum_name not in _IGNORED_ARCHITECTURE_ENUMS and architecture.strip()
-    }
+    architecture_by_symbol = _architecture_by_symbol(architecture_source)
     supported: set[str] = set()
     for source in model_sources:
         # Newer releases read the NextN count centrally. A graph dispatch
-        # that throws (as on DeepSeek 4.1) does not implement native MTP.
-        dispatches_mtp = re.search(r"LLM_GRAPH_TYPE_DECODER_MTP\s*\)\s*\{\s*return std::make_unique<graph_mtp>", source)
+        # that throws (as on DeepSeek 4.1 or Hy-V4-Flash) does not implement
+        # native MTP, whereas templated graph_mtp<...> (Mellum) and inline
+        # build_mtp() dispatch (NemoChonk) do.
+        dispatches_graph_mtp = re.search(
+            r"LLM_GRAPH_TYPE_DECODER_MTP\s*\)\s*\{[^}]*return\s+std::make_unique<graph_mtp\b",
+            source,
+            re.DOTALL,
+        )
+        dispatches_inline_mtp = (
+            "LLM_GRAPH_TYPE_DECODER_MTP" in source
+            and "build_mtp(" in source
+            and not re.search(r"LLM_GRAPH_TYPE_DECODER_MTP\s*\)\s*\{\s*throw\b", source)
+        )
         legacy_mtp = "LLM_KV_NEXTN_PREDICT_LAYERS" in source and "LLM_GRAPH_TYPE_DECODER_MTP" in source
-        if not (dispatches_mtp or legacy_mtp):
+        if not (dispatches_graph_mtp or dispatches_inline_mtp or legacy_mtp):
+            continue
+        for symbol in _MODEL_SYMBOL_RE.findall(source):
+            architecture = architecture_by_symbol.get(re.sub(r"[^a-z0-9]+", "", symbol.casefold()))
+            if architecture:
+                supported.add(architecture)
+    return sorted(supported)
+
+
+def extract_llamacpp_dflash_architectures(
+    architecture_source: str,
+    model_sources: Iterable[str],
+) -> list[str]:
+    """Extract target architectures exposing t_layer_inp for DFlash/DSpark drafts."""
+
+    architecture_by_symbol = _architecture_by_symbol(architecture_source)
+    supported: set[str] = set()
+    for source in model_sources:
+        if "t_layer_inp" not in source:
             continue
         for symbol in _MODEL_SYMBOL_RE.findall(source):
             architecture = architecture_by_symbol.get(re.sub(r"[^a-z0-9]+", "", symbol.casefold()))
@@ -149,6 +183,7 @@ def load_llamacpp_support_manifest(architecture: str | None = None) -> LlamaCppS
         architectures=architectures,
         compatible_image_refs=_string_set(payload.get("compatible_image_refs")),
         mtp_architectures=_string_set(payload.get("mtp_architectures")),
+        dflash_architectures=_string_set(payload.get("dflash_architectures")),
         mtp_support_known=schema_version >= 2,
         build_recipe=build_recipe,
     )
@@ -227,6 +262,48 @@ def evaluate_llamacpp_mtp(
         status = RuntimeCompatibility.UNSUPPORTED
         message = (
             f"llama.cpp {support.runtime_build} does not advertise native MTP for "
+            f"architecture {normalized_architecture!r}."
+        )
+    return RuntimeCompatibilityDecision(
+        status, normalized_architecture, support.runtime_id, support.runtime_build, selected_image, message,
+    )
+
+
+def evaluate_llamacpp_dflash(
+    architecture: str | None,
+    *,
+    draft_architecture: str | None = "dflash",
+    image_ref: str | None = None,
+    manifest: LlamaCppSupportManifest | None = None,
+) -> RuntimeCompatibilityDecision:
+    """Check whether one exact llama.cpp runtime supports DFlash/DSpark drafts for a target."""
+
+    support = manifest or _manifest_for_image(architecture, image_ref)
+    selected_image = (image_ref or support.image_ref).strip()
+    normalized_architecture = _optional_string(architecture)
+    normalized_draft = _optional_string(draft_architecture)
+    if not _image_matches_manifest(selected_image, support):
+        status = RuntimeCompatibility.UNKNOWN
+        message = f"DFlash/DSpark compatibility is unknown for custom llama.cpp image {selected_image!r}."
+    elif normalized_architecture is None or normalized_draft is None:
+        status = RuntimeCompatibility.UNKNOWN
+        message = "DFlash/DSpark draft metadata could not be verified."
+    elif normalized_draft != "dflash":
+        status = RuntimeCompatibility.UNSUPPORTED
+        message = f"Expected draft GGUF architecture 'dflash', got {normalized_draft!r}."
+    elif "dflash" not in support.architectures:
+        status = RuntimeCompatibility.UNSUPPORTED
+        message = f"llama.cpp {support.runtime_build} does not support DFlash/DSpark draft models."
+    elif normalized_architecture in support.dflash_architectures:
+        status = RuntimeCompatibility.SUPPORTED
+        message = (
+            f"DFlash/DSpark speculative decoding is supported for {normalized_architecture!r} "
+            f"on llama.cpp {support.runtime_build}."
+        )
+    else:
+        status = RuntimeCompatibility.UNSUPPORTED
+        message = (
+            f"llama.cpp {support.runtime_build} does not expose DFlash/DSpark target layers for "
             f"architecture {normalized_architecture!r}."
         )
     return RuntimeCompatibilityDecision(
