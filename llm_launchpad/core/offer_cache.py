@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-import hashlib
+import hmac
 import json
 import threading
 import time
@@ -14,18 +14,6 @@ T = TypeVar("T")
 DEFAULT_OFFER_CACHE_TTL_SECONDS = 30.0
 DEFAULT_OFFER_CACHE_STALE_SECONDS = 300.0
 DEFAULT_OFFER_CACHE_MAX_ENTRIES = 64
-
-
-def offer_cache_key(
-    *,
-    credential: str,
-    query: Any,
-    scope: str = "",
-) -> tuple[str, str, str]:
-    """Build a secret-safe cache key from a credential digest and canonical query."""
-    key_digest = hashlib.sha256(credential.encode("utf-8")).hexdigest()[:16]
-    canonical = json.dumps(query, sort_keys=True, separators=(",", ":"))
-    return (key_digest, scope, canonical)
 
 
 class OfferDiscoveryCache(Generic[T]):
@@ -45,13 +33,40 @@ class OfferDiscoveryCache(Generic[T]):
         self.min_request_interval_seconds = min_request_interval_seconds
         self._lock = threading.Lock()
         self._entries: dict[tuple[str, str, str], tuple[float, tuple[T, ...]]] = {}
+        self._credential_handles: list[tuple[bytes, str]] = []
         self._last_request_monotonic = 0.0
 
     def clear(self) -> None:
-        """Drop all cached entries and reset the pacing clock."""
+        """Drop all cached entries, credential handles, and the pacing clock."""
         with self._lock:
             self._entries.clear()
+            self._credential_handles.clear()
             self._last_request_monotonic = 0.0
+
+    def make_key(
+        self,
+        *,
+        credential: str,
+        query: Any,
+        scope: str = "",
+    ) -> tuple[str, str, str]:
+        """Build an opaque per-process cache key for a credential and canonical query."""
+        encoded = credential.encode("utf-8")
+        with self._lock:
+            handle = self._credential_handle_locked(encoded)
+        canonical = json.dumps(query, sort_keys=True, separators=(",", ":"))
+        return (handle, scope, canonical)
+
+    def _credential_handle_locked(self, encoded: bytes) -> str:
+        for existing, handle in self._credential_handles:
+            if hmac.compare_digest(existing, encoded):
+                return handle
+        if len(self._credential_handles) >= self.max_entries:
+            self._credential_handles.clear()
+            self._entries.clear()
+        handle = f"cred-{len(self._credential_handles) + 1}"
+        self._credential_handles.append((encoded, handle))
+        return handle
 
     def lookup(
         self,

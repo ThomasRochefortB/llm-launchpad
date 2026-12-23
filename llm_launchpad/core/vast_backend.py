@@ -20,7 +20,6 @@ from .offer_cache import (
     DEFAULT_OFFER_CACHE_STALE_SECONDS,
     DEFAULT_OFFER_CACHE_TTL_SECONDS,
     OfferDiscoveryCache,
-    offer_cache_key,
 )
 from .vast_auth import VastCredentials, normalize_vast_api_key, resolve_vast_credentials
 
@@ -354,7 +353,7 @@ class VastBackend:
         search_payload = vast_offer_search_payload(query)
         if not self.credentials.api_key:
             raise VastApiError("No Vast API key configured. Run llm-launchpad vast-auth login.")
-        cache_key = offer_cache_key(
+        cache_key = _OFFER_CACHE.make_key(
             credential=normalize_vast_api_key(self.credentials.api_key),
             query=search_payload,
             scope="vast:/bundles/",

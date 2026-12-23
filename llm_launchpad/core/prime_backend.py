@@ -25,7 +25,6 @@ from .offer_cache import (
     DEFAULT_OFFER_CACHE_STALE_SECONDS,
     DEFAULT_OFFER_CACHE_TTL_SECONDS,
     OfferDiscoveryCache,
-    offer_cache_key,
 )
 from .prime_auth import PrimeConfig, load_prime_config
 from .prime_offers import (
@@ -412,7 +411,7 @@ class PrimeBackend:
             params["gpu_count"] = gpu_count
         if disk_id:
             params["disks"] = [disk_id]
-        cache_key = offer_cache_key(
+        cache_key = _PRIME_OFFER_CACHE.make_key(
             credential=self.config.api_key,
             query=params,
             scope=f"prime:{self.config.base_url}:{self.config.team_id or ''}",
