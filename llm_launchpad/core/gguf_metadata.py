@@ -79,6 +79,7 @@ _SERVING_SUFFIXES: dict[str, str] = {
     "attention.key_length_swa": "attention_key_length_swa",
     "attention.value_length_swa": "attention_value_length_swa",
     "expert_count": "expert_count",
+    "expert_used_count": "expert_used_count",
     "feed_forward_length": "feed_forward_length",
     "shortconv.l_cache": "shortconv_cache_length",
     "loop.start": "loop_start",
@@ -180,6 +181,7 @@ class GgufServingMetadata:
     attention_key_length_swa: int | None = None
     attention_value_length_swa: int | None = None
     expert_count: int = 0
+    expert_used_count: int = 0
     feed_forward_length: int | None = None
     feed_forward_length_by_layer: tuple[int, ...] = ()
     shortconv_cache_length: int | None = None

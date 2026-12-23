@@ -224,6 +224,64 @@ class _Host:
         )
         curl.chmod(0o755)
 
+    def pinned_range_downloads(
+        self,
+        data: bytes,
+        *,
+        support_ranges: bool = True,
+        fail_first_range: str | None = None,
+    ) -> None:
+        payload = self.root / "range_payload.bin"
+        payload.write_bytes(data)
+        marker = self.root / "failed_once.marker"
+        curl = self.bin / "curl"
+        curl.write_text(
+            f"#!{self._python}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "argv = sys.argv[1:]\n"
+            f"with open({str(self.records / 'curl.jsonl')!r}, 'a') as log:\n"
+            "    log.write(json.dumps({'argv': argv}) + '\\n')\n"
+            f"blob = Path({str(payload)!r}).read_bytes()\n"
+            "byte_range = None\n"
+            "out_path = None\n"
+            "write_out = None\n"
+            "idx = 0\n"
+            "while idx < len(argv):\n"
+            "    arg = argv[idx]\n"
+            "    if arg == '--range':\n"
+            "        byte_range = argv[idx + 1]; idx += 2; continue\n"
+            "    if arg == '-o':\n"
+            "        out_path = argv[idx + 1]; idx += 2; continue\n"
+            "    if arg == '-w':\n"
+            "        write_out = argv[idx + 1]; idx += 2; continue\n"
+            "    idx += 1\n"
+            f"support_ranges = {support_ranges!r}\n"
+            f"fail_first_range = {fail_first_range!r}\n"
+            f"marker = Path({str(marker)!r})\n"
+            "if byte_range is not None and fail_first_range == byte_range and not marker.exists():\n"
+            "    marker.write_text('1')\n"
+            "    sys.stdout.buffer.write(blob[:123])\n"
+            "    sys.exit(18)\n"
+            "if byte_range is not None and support_ranges:\n"
+            "    start_s, end_s = byte_range.split('-', 1)\n"
+            "    chunk = blob[int(start_s):int(end_s) + 1]\n"
+            "    status = '206'\n"
+            "else:\n"
+            "    chunk = blob\n"
+            "    status = '200'\n"
+            "if out_path == '/dev/null':\n"
+            "    pass\n"
+            "elif out_path:\n"
+            "    Path(out_path).write_bytes(chunk)\n"
+            "else:\n"
+            "    sys.stdout.buffer.write(chunk)\n"
+            "if write_out == '%{http_code}':\n"
+            "    sys.stdout.write(status)\n",
+            encoding="utf-8",
+        )
+        curl.chmod(0o755)
+
     def run(
         self, shell: str, script: str, *, env: dict[str, str] | None = None
     ) -> subprocess.CompletedProcess[str]:
@@ -331,6 +389,60 @@ class VastScriptExecutionTests(unittest.TestCase):
         model_path = Path(_flag(server["argv"], "--model"))
         self.assertTrue(model_path.as_posix().endswith(SHARD))
         self.assertEqual((model_path.parent / Path(SECOND_SHARD).name).read_bytes(), b"GGUF")
+
+    def test_pinned_script_stages_large_shard_in_parallel_and_recovers_chunk_retry(self) -> None:
+        # Non-block-aligned payload (> 4 KiB * 4 workers) exercises disjoint
+        # dd offsets, trailing partial block, and chunk-level retry without corruption.
+        payload = b"GGUF" + bytes((idx * 37 + 11) % 256 for idx in range(73_000))
+        artifact = GgufArtifact("b" * 40, (("UD-Q2_K_XL/Model-Single.gguf", len(payload)),))
+        config = _vast_llamacpp(gguf_artifact=artifact, revision=artifact.revision)
+        script = self._localise(vast_runtime_script(config))
+        # Worker 1 covers blocks 5..9 (20480..40959) for 18 blocks / 4 workers (step=5).
+        self.host.pinned_range_downloads(payload, fail_first_range="20480-40959")
+        self.host.recorder("llama-server")
+
+        for shell in ("sh", "bash"):
+            if shell == "bash":
+                # Delete staged file so bash exercises the full download path too.
+                for gguf in (self.host.root / "runtime").rglob("*.gguf"):
+                    gguf.unlink()
+            completed = self.host.run(
+                shell,
+                script,
+                env={
+                    "LLM_LAUNCHPAD_PARALLEL_MIN_BYTES": "1",
+                    "LLM_LAUNCHPAD_PARALLEL_WORKERS": "4",
+                },
+            )
+            self.assertEqual(completed.returncode, 0, completed.stderr[-800:])
+            self.assertIn("parallel streams", completed.stdout)
+            calls = self.host.calls("llama-server")
+            model_path = Path(_flag(calls[-1]["argv"], "--model"))
+            self.assertEqual(model_path.read_bytes(), payload)
+            self.assertEqual(list(self.host.root.rglob("*.incomplete")), [])
+        range_calls = [c["argv"] for c in self.host.calls("curl") if "--range" in c["argv"]]
+        self.assertGreaterEqual(len(range_calls), 10)  # probe + 4 workers + retry, x2 shells
+
+    def test_pinned_script_falls_back_to_single_stream_when_ranges_unsupported(self) -> None:
+        payload = b"GGUF" + bytes((idx * 17) % 256 for idx in range(20_000))
+        artifact = GgufArtifact("c" * 40, (("UD-Q2_K_XL/Model-Single.gguf", len(payload)),))
+        config = _vast_llamacpp(gguf_artifact=artifact, revision=artifact.revision)
+        script = self._localise(vast_runtime_script(config))
+        self.host.pinned_range_downloads(payload, support_ranges=False)
+        self.host.recorder("llama-server")
+
+        completed = self.host.run(
+            "sh",
+            script,
+            env={
+                "LLM_LAUNCHPAD_PARALLEL_MIN_BYTES": "1",
+                "LLM_LAUNCHPAD_PARALLEL_WORKERS": "4",
+            },
+        )
+        self.assertEqual(completed.returncode, 0, completed.stderr[-800:])
+        self.assertNotIn("parallel streams", completed.stdout)
+        (server,) = self.host.calls("llama-server")
+        self.assertEqual(Path(_flag(server["argv"], "--model")).read_bytes(), payload)
 
     def test_vllm_script_serves_with_stated_limits_and_the_key_in_the_environment(
         self,

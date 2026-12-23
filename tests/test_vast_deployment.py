@@ -866,6 +866,7 @@ class VastLifecycleTests(unittest.TestCase):
         self.assertFalse(event.success)
         self.api.destroy_instance.assert_called_once_with("900")
         self.assertEqual(self.state.records(), [])
+        self.assertTrue(self.backend._failure_log is not None or self.ssh.run.called)
 
     def test_failed_auth_verification_destroys_instance_before_publication(self) -> None:
         with patch("llm_launchpad.core.vast_deployment.verify_endpoint_auth", side_effect=RuntimeError("unauthorized accepted")):

@@ -1722,6 +1722,94 @@ class ProgressiveCatalogRefreshTests(unittest.TestCase):
                 second = hf_models._pinned_gguf_header("unsloth/Test-GGUF", revision, "model-Q4_K_M.gguf")
             self.assertEqual(second, layout)
 
+    def test_host_resident_ple_shard_is_excluded_from_gpu_weights_but_kept_in_artifact(self) -> None:
+        from llm_launchpad.core import hf_models
+        from llm_launchpad.core.gguf_metadata import GgufPleTensorInfo, PLE_TENSOR_NAME
+        from llm_launchpad.core.quick_deploy_refresh import _profiles_for_model
+        from llm_launchpad.protocol.models import GgufArtifact
+
+        revision = "d" * 40
+        gpu_shard_bytes = 23 * 1024**3
+        ple_shard_bytes = 11 * 1024**3
+        artifact = GgufArtifact(
+            revision,
+            (
+                ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", gpu_shard_bytes),
+                ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", ple_shard_bytes),
+            ),
+        )
+        ple_info = GgufPleTensorInfo(
+            name=PLE_TENSOR_NAME,
+            dims=(128, 160_003_584),
+            type_id=20,
+            source_file=artifact.files[1][0],
+        )
+        hf_models._PINNED_PLE_SHARD_CACHE.clear()
+        with patch("llm_launchpad.core.hf_models.fetch_gguf_ple_tensor_info", return_value=ple_info) as probe:
+            self.assertEqual(
+                hf_models.host_resident_ple_bytes("unsloth/Qwen4-35B-A3B-GGUF", "qwen4exp", artifact),
+                ple_shard_bytes,
+            )
+            # Second call hits the in-memory cache.
+            self.assertEqual(
+                hf_models.host_resident_ple_bytes("unsloth/Qwen4-35B-A3B-GGUF", "qwen4exp", artifact),
+                ple_shard_bytes,
+            )
+            self.assertEqual(probe.call_count, 1)
+        # Non-PLE architectures and single-shard artifacts never subtract.
+        self.assertEqual(hf_models.host_resident_ple_bytes("unsloth/Llama-GGUF", "llama", artifact), 0)
+        single = GgufArtifact(revision, (("Model-Q4_K_M.gguf", gpu_shard_bytes),))
+        self.assertEqual(hf_models.host_resident_ple_bytes("unsloth/Qwen4-Single-GGUF", "qwen4exp", single), 0)
+
+        layout = GgufServingMetadata(
+            architecture="qwen4exp",
+            context_length=1_048_576,
+            block_count=41,
+            embedding_length=2048,
+            attention_head_count=16,
+            attention_head_count_kv=2,
+            attention_key_length=256,
+            attention_value_length=256,
+            attention_head_count_kv_by_layer=tuple(
+                2 if (i + 1) % 4 == 0 or i == 40 else 0 for i in range(41)
+            ),
+            ssm_conv_kernel=4,
+            ssm_inner_size=4096,
+            ssm_state_size=128,
+            ssm_group_count=16,
+            indexer_key_length=128,
+            indexer_kpool=16,
+            nextn_predict_layers=1,
+            expert_count=256,
+            expert_used_count=8,
+            source_file=artifact.entrypoint,
+        )
+        meta = GgufQuantMetadata(
+            quantizations=["UD-Q4_K_XL"],
+            vram_gb_by_quant={"UD-Q4_K_XL": artifact.size_bytes / 1e9},
+            architecture="qwen4exp",
+            context_length=1_048_576,
+            block_count=41,
+            serving_metadata=layout,
+            artifacts_by_quant={"UD-Q4_K_XL": artifact},
+        )
+        catalog = [ModalGpuSpec("L40S", price_per_hour_usd=1.95)]
+        with patch("llm_launchpad.core.hf_models.fetch_gguf_ple_tensor_info", return_value=ple_info):
+            profiles = _profiles_for_model(
+                ModelCandidate("unsloth/Qwen4-35B-A3B-GGUF"),
+                catalog,
+                metadata=meta,
+                prefer_mtp=False,
+            )
+        self.assertTrue(profiles)
+        profile = profiles[0]
+        assert profile.memory_estimate is not None
+        assert profile.gguf_artifact is not None
+        self.assertAlmostEqual(profile.memory_estimate.weights_gb, 23.0, places=2)
+        self.assertEqual(profile.gguf_artifact.size_bytes, gpu_shard_bytes + ple_shard_bytes)
+        self.assertEqual(profile.gpu_type, "L40S")
+        self.assertEqual(profile.gpu_count, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

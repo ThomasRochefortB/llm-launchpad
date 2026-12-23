@@ -37,6 +37,7 @@ from .hf_models import (
     fetch_gguf_quant_metadata,
     fetch_model_max_context,
     gguf_metadata_for_artifact,
+    host_resident_ple_bytes,
     list_llamacpp_candidates,
 )
 from .modal_gpu import (
@@ -2098,7 +2099,11 @@ def _profiles_for_quant(
     include_unplaced: bool = False,
 ) -> list[QuickDeployProfile]:
     artifact = (metadata.artifacts_by_quant or {}).get(_quant_key(quant))
-    weights_gb = bytes_to_gib(artifact.size_bytes) if artifact else _required_vram_for_quant(metadata, quant)
+    if artifact is not None:
+        ple_bytes = host_resident_ple_bytes(repo_id, metadata.architecture, artifact)
+        weights_gb = bytes_to_gib(max(1, artifact.size_bytes - ple_bytes))
+    else:
+        weights_gb = _required_vram_for_quant(metadata, quant)
     if weights_gb is None:
         return []
     requirements = serving_requirements(context_tokens, objective=ServingObjective.GENERAL_PURPOSE)

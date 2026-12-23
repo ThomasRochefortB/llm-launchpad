@@ -263,7 +263,13 @@ def _frontier_tiers(
     """Name the cheapest, best-value and fastest points at one quality level."""
 
     cheapest = min(plans, key=economy_sort_key)
-    fastest = max(plans, key=lambda plan: _throughput(plan, objective))
+    fastest = max(
+        plans,
+        key=lambda plan: (
+            _throughput(plan, objective),
+            -(price if (price := _comparison_price(plan)) is not None else float("inf")),
+        ),
+    )
     balanced = max(
         plans,
         key=lambda plan: (

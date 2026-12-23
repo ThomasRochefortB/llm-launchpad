@@ -819,7 +819,15 @@ class VastDeploymentBackend:
             instance, ssh_ready_at = yield from self._wait_for_ssh(record, ssh, cancellation, rental_started)
             url = yield from self._bootstrap_and_open_tunnel(record, instance, ssh, config, offer, required, script)
             yield from self._wait_for_healthy_endpoint(record, instance, ssh, config, url, download_files, cancellation)
-            endpoint = self._finalize_deployment(record, offer, url, rental_started, ssh_ready_at, cancellation)
+            try:
+                endpoint = self._finalize_deployment(record, offer, url, rental_started, ssh_ready_at, cancellation)
+            except Exception:
+                if ssh.connected(instance):
+                    for line in self._failure_log(
+                        record, instance, (), include_fit=config.gguf_artifact is not None
+                    ):
+                        yield LogEvent(line=f"Vast runtime log: {line}")
+                raise
             completed = True
             yield LogEvent(
                 line="Vast streaming chat verified. The endpoint is local to this computer; stop destroys the rental and its disk.",

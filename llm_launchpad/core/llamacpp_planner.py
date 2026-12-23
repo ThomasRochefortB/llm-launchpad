@@ -35,32 +35,77 @@ from .hf_models import GgufQuantMetadata
 PLANNER_SCHEMA_VERSION = 4
 CERTIFICATE_CACHE_PATH = SETTINGS_DIR / "serving_certificates.json"
 
-# Conservative relative decode capacity. The values only rank unmeasured
-# candidates; measured performance always supersedes them. Keys are matched
-# canonically (exact first, then the normalized form), so "A100-80GB" resolves
-# to its own entry rather than to the earlier "A100" substring.
+# Conservative relative decode capacity (roughly memory-bandwidth anchored to
+# T4 = 1.0). The values only rank unmeasured candidates; measured performance
+# always supersedes them. Keys are matched canonically (exact first, then the
+# normalized form), so "A100-80GB" resolves to its own entry rather than to
+# the earlier "A100" substring.
 _GPU_THROUGHPUT_INDEX = {
     "T4": 1.0,
+    "RTX 3060": 1.1,
+    "RTX 4060 Ti": 1.1,
     "L4": 1.25,
+    "RTX A4000": 1.3,
+    "RTX 4000 Ada": 1.3,
     "A10": 1.4,
+    "RTX 4500 Ada": 1.6,
+    "RTX A4500": 1.7,
+    "RTX 5060 Ti": 1.7,
+    "RTX 4070 Ti": 1.8,
+    "A40": 2.0,
+    "RTX A5000": 2.0,
+    "RTX 5000 Ada": 2.1,
+    "RTX A6000": 2.2,
+    "RTX 3090": 2.3,
+    "RTX 4080": 2.4,
+    "RTX PRO 4500": 2.4,
     "A100": 2.8,
     "A100-40GB": 2.8,
+    "RTX 5070 Ti": 2.8,
     "A100-80GB": 3.0,
+    "RTX 5080": 3.1,
+    "RTX 6000 Ada": 3.2,
     "L40S": 3.3,
+    "RTX 4090": 3.5,
+    "RTX PRO 5000": 3.9,
+    "RTX 5090": 4.7,
     "RTX-PRO-6000": 4.8,
     "H100": 5.5,
     "H100!": 5.5,
     "H200": 6.1,
     "B200": 9.0,
     "B200+": 9.0,
+    "B300": 9.8,
 }
 
 # Canonical names plus the spellings providers and logs use for the same card.
 _GPU_TYPE_ALIASES = {
     "A100": ("A100-40GB",),
-    "H100": ("H100!",),
-    "B200": ("B200+",),
-    "RTX-PRO-6000": ("RTX PRO 6000", "RTXPRO6000", "RTX-PRO6000"),
+    "A100-80GB": ("A100 SXM4", "A100-SXM4-80GB", "A100 PCIE", "A100-PCIE-80GB"),
+    "H100": ("H100!", "H100 SXM", "H100 SXM5", "H100 NVL", "H100 PCIE"),
+    "H200": ("H200 SXM", "H200 NVL"),
+    "B200": ("B200+", "B200 SXM"),
+    "RTX 3090": ("RTX 3090 Ti",),
+    "RTX 4000 Ada": ("RTX 4000 SFF Ada", "RTX 4000 Ada Generation"),
+    "RTX 4070 Ti": ("RTX 4070 Ti SUPER",),
+    "RTX 4080": ("RTX 4080 SUPER",),
+    "RTX 4090": ("RTX 4090D", "GeForce RTX 4090"),
+    "RTX 5090": ("RTX 5090D", "GeForce RTX 5090"),
+    "RTX 6000 Ada": ("RTX 6000Ada", "RTX 6000 Ada Generation", "L40"),
+    "RTX PRO 4500": ("RTX PRO 4500 Blackwell",),
+    "RTX PRO 5000": ("RTX PRO 5000 Blackwell", "RTX PRO 5000 WS"),
+    "RTX-PRO-6000": (
+        "RTX PRO 6000",
+        "RTXPRO6000",
+        "RTX-PRO6000",
+        "RTX PRO 6000 WS",
+        "RTX PRO 6000 S",
+        "RTX PRO 6000 Max-Q",
+        "RTX PRO 6000 Blackwell",
+        "RTX PRO 6000 Blackwell Workstation Edition",
+        "RTX PRO 6000 Blackwell Server Edition",
+        "RTX PRO 6000 Blackwell Max-Q",
+    ),
 }
 
 _CACHE_BLOCKS = {
@@ -593,6 +638,15 @@ def estimate_memory(
     layers = metadata.block_count or (layout.block_count if layout else None)
     layer_count = layers - nextn if layers else None
     complete = allocation.complete and scratch_known
+    active_weights_gb: float | None = None
+    if (
+        layout is not None
+        and layout.expert_count > 0
+        and 0 < layout.expert_used_count < layout.expert_count
+    ):
+        # MoE decode reads shared attention/norms/embeddings plus active experts.
+        active_ratio = min(1.0, 0.12 + 0.88 * (layout.expert_used_count / layout.expert_count))
+        active_weights_gb = bytes_to_gib(weights) * active_ratio
     memory = MemoryEstimate(
         weights_gb=bytes_to_gib(weights),
         kv_cache_gb=bytes_to_gib(allocation.total_bytes),
@@ -607,6 +661,7 @@ def estimate_memory(
         recurrent_gb=bytes_to_gib(allocation.recurrent_bytes),
         recurrent_state_copies=_recurrent_state_copies(tuning),
         layer_cache_bytes=allocation.layer_bytes,
+        active_weights_gb=active_weights_gb,
     )
     return memory_on_topology(memory, gpu_count, gpu_memory_gb)
 
@@ -821,6 +876,7 @@ def _assess_with_evidence(
             gpu_count=count,
             tuning=tuning,
             price_per_hour_usd=price_per_hour_usd,
+            active_weights_gb=memory.active_weights_gb,
         )
     )
     # Evidence precedence: an exact successful runtime observation outranks
@@ -964,19 +1020,26 @@ def predict_performance(
     gpu_count: int,
     tuning: RuntimeTuning,
     price_per_hour_usd: float | None,
+    active_weights_gb: float | None = None,
 ) -> tuple[PerformancePoint, ...]:
     """Return heuristic relative performance for an uncertified placement.
 
     This is a ranking heuristic, not a calibrated throughput model: it knows
-    the GPU family and the weight size, and nothing about the architecture,
-    quantization kernels, prompt length, or interconnect. Callers must present
-    it as an estimate and never compare its ratios against measured points.
+    the GPU family and the weight size (or active MoE weights when known), and
+    nothing about quantization kernels, prompt length, or interconnect. Callers
+    must present it as an estimate and never compare its ratios against
+    measured points.
     """
 
     from ..protocol.enums import CachePolicy
 
     index = _gpu_index(gpu_type)
-    weight_factor = (10.0 / max(1.0, weights_gb)) ** 0.82
+    effective_weights_gb = (
+        active_weights_gb
+        if active_weights_gb is not None and 0.0 < active_weights_gb < weights_gb
+        else weights_gb
+    )
+    weight_factor = (10.0 / max(1.0, effective_weights_gb)) ** 0.82
     # llama.cpp splits layers across devices (--split-mode layer, the default
     # everywhere in this codebase -- nothing here emits --tensor-split). One
     # request walks those layers in sequence, so a second GPU buys memory, not
@@ -1263,7 +1326,13 @@ def _attention_plane_bytes(
     mask_bytes = 2 if tuning.flash_attention else 4
     planes = 1
     layout = metadata.serving_metadata
-    if layout is not None and layout.indexer_key_length:
+    if (
+        layout is not None
+        and layout.indexer_key_length
+        # qwen4exp with FlashAttention uses compact fused sel_group row lists
+        # (ggml_internal_top_k_rows), not dense [n_ctx, n_ubatch] mask planes.
+        and not (metadata.architecture == "qwen4exp" and tuning.flash_attention)
+    ):
         planes += _SPARSE_ATTENTION_MASK_PLANES
     total = planes * mask_bytes
     if not tuning.flash_attention and heads:
@@ -1646,11 +1715,24 @@ def canonical_gpu_name(gpu_type: str) -> str:
 
 def _gpu_index(gpu_type: str) -> float:
     normalized = _normalized_gpu(gpu_type)
+    if not normalized:
+        return 1.0
     for key, value in _GPU_THROUGHPUT_INDEX.items():
         candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
         if any(_normalized_gpu(candidate) == normalized for candidate in candidates):
             return value
-    return 1.0
+    # Fall back to the longest token-boundary prefix match so provider edition
+    # suffixes (e.g. "RTX PRO 6000 Blackwell Max-Q", "H100 SXM5 80GB") resolve
+    # to the right GPU family rather than T4-class fallback speed.
+    best_len = 0
+    best_value = 1.0
+    for key, value in _GPU_THROUGHPUT_INDEX.items():
+        for candidate in (key, *_GPU_TYPE_ALIASES.get(key, ())):
+            cand_norm = _normalized_gpu(candidate)
+            if cand_norm and len(cand_norm) > best_len and normalized.startswith(f"{cand_norm}-"):
+                best_len = len(cand_norm)
+                best_value = value
+    return best_value
 
 
 def _jsonable(value: Any) -> Any:
@@ -1692,6 +1774,7 @@ def _attestation_from_dict(raw: Any) -> RuntimeAttestation | None:
                 recurrent_gb=float(memory_raw.get("recurrent_gb", 0.0)),
                 recurrent_state_copies=int(memory_raw.get("recurrent_state_copies", 1)),
                 attention_scratch_gb=float(memory_raw.get("attention_scratch_gb", 0.0)),
+                active_weights_gb=optional_float(memory_raw.get("active_weights_gb")),
                 total_layer_count=(
                     int(memory_raw["total_layer_count"])
                     if memory_raw.get("total_layer_count") is not None

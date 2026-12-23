@@ -76,10 +76,11 @@ class VastModelComparisonTests(unittest.TestCase):
 
     def test_vast_transfer_counts_when_choosing_economy_across_providers(self) -> None:
         # $0.20/hr beats Modal's $0.80/hr on rent, but 8 GB at $0.10/GB makes
-        # its first hour $1.00: Modal is the cheaper way to serve one session.
+        # its first hour $1.00: on the same GPU (L4), Modal is strictly cheaper
+        # and dominates Vast across every serving tier.
         snapshot = replace(
             aggregate_compute_availability(modal_catalog=[ModalGpuSpec("L4", price_per_hour_usd=0.8)]),
-            vast_offers=(vast_offer(dph_total=0.2, inet_down_cost=0.1),),
+            vast_offers=(vast_offer(gpu_name="L4", dph_total=0.2, inet_down_cost=0.1),),
         )
         rows = infra_rows_for_model(comparison_model(), snapshot)
         vast = next(row.plan for row in rows if row.plan.quote.provider == ComputeProvider.VAST)
@@ -335,6 +336,49 @@ class VastPlanIdentityTests(unittest.TestCase):
         assert plan is not None
         self.assertEqual(plan.quote.configuration_id, profile.id)
         self.assertIs(quick_deploy_profile_for_plan(plan, (profile,)), profile)
+        self.assertGreater(plan.quote.estimated_output_tokens_per_second or 0.0, 0.0)
+        self.assertGreater(plan.estimated_cost_per_million_output_tokens_usd or 0.0, 0.0)
+
+    def test_balanced_tier_prefers_high_bandwidth_single_gpu_over_layer_split_pair(self) -> None:
+        model = comparison_model(weights=22, total=38)
+        slow_pair = vast_offer(
+            id=2001, gpu_name="RTX A6000", num_gpus=2, gpu_ram=49152,
+            compute_cap=860, dph_base=0.60, dph_total=0.62,
+        )
+        fast_single = vast_offer(
+            id=2002, gpu_name="RTX PRO 6000 WS", num_gpus=1, gpu_ram=98304,
+            compute_cap=1200, dph_base=0.78, dph_total=0.80,
+        )
+        snapshot = replace(aggregate_compute_availability(), providers=(), vast_offers=(slow_pair, fast_single))
+        rows = infra_rows_for_model(model, snapshot)
+        tiers = {tier.key: tier for tier in serving_tiers([row.plan for row in rows], ServingObjective.GENERAL_PURPOSE)}
+        self.assertEqual(tiers["economy"].plan.quote.gpu_type, "RTX A6000")
+        self.assertEqual(tiers["balanced"].plan.quote.gpu_type, "RTX PRO 6000 WS")
+        self.assertGreater(
+            tiers["balanced"].output_tokens_per_second,
+            tiers["economy"].output_tokens_per_second * 1.8,
+        )
+
+    def test_excludes_mining_skus_pre_turing_and_mainland_china_unless_opted_in(self) -> None:
+        import os
+
+        model = comparison_model()
+        mining = vast_offer(id=3001, gpu_name="CMP 170HX", gpu_ram=65536, compute_cap=800, dph_total=0.20)
+        volta = vast_offer(id=3002, gpu_name="Tesla V100", gpu_ram=32768, compute_cap=700, dph_total=0.25)
+        mainland_cn = vast_offer(id=3003, gpu_name="RTX 4090", geolocation="Sichuan, CN", dph_total=0.30)
+        hong_kong = vast_offer(id=3004, gpu_name="RTX 4090", geolocation="Hong Kong, HK", dph_total=0.45)
+        sweden = vast_offer(id=3005, gpu_name="RTX 5090", gpu_ram=32768, compute_cap=1200, geolocation="SE", dph_total=0.50)
+
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("LLM_LAUNCHPAD_VAST_ALLOW_CN", None)
+            rows = vast_offers_for_model(model, (mining, volta, mainland_cn, hong_kong, sweden))
+        self.assertEqual({row.offer.id for row in rows}, {"3004", "3005"})
+
+        with patch.dict(os.environ, {"LLM_LAUNCHPAD_VAST_ALLOW_CN": "1"}):
+            rows_cn = vast_offers_for_model(model, (mining, volta, mainland_cn, hong_kong, sweden))
+        # Cheaper CN RTX 4090 replaces HK RTX 4090 for the same shape when explicitly opted in;
+        # mining CMP and pre-Turing Volta remain excluded.
+        self.assertEqual({row.offer.id for row in rows_cn}, {"3003", "3005"})
 
     def test_the_profile_resolves_without_a_matching_recipe_in_the_catalog(self) -> None:
         # The catalog offered here carries a different recipe, which is exactly

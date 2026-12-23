@@ -151,9 +151,9 @@ class PickerTests(unittest.IsolatedAsyncioTestCase):
                 plan = app.quick_deploy_calls[-1][0]
                 self.assertEqual((plan.quote.gpu_count, plan.quote.price_per_hour_usd), (1, 1))
                 config = build_quick_deploy_config(app.catalog_profiles[-1], plan=plan)
-                self.assertEqual(config.max_context_tokens, 32768)
-                self.assertEqual(config.serving_requirements.context_tokens, 32768)
-                self.assertIn("--ctx-size 32768", config.server_args)
+                self.assertEqual(config.max_context_tokens, 131072)
+                self.assertEqual(config.serving_requirements.context_tokens, 131072)
+                self.assertIn("--ctx-size 131072", config.server_args)
                 self.assertEqual(config.provider_options.max_hourly_cost_usd, 1)
                 app.push_screen(FastDeployScreen(initial_model_id=model.id, preferred_context=8192))
                 await pilot.pause()

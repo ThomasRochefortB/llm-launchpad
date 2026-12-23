@@ -192,18 +192,87 @@ def stage_pinned_gguf(
     from huggingface_hub import hf_hub_url
 
     directory = PurePosixPath(root) / pinned_gguf_directory(repo_id, artifact)
-    # curl is available even in the upstream runtime image without hf-xet.
+    # curl is available even in the upstream runtime image without python3 or hf-xet.
     # Concurrent launches can share the immutable destination, never a partial.
+    # Large shards (>= 64 MiB) use parallel HTTP Range streams written directly to
+    # disjoint offsets of "$tmp" via dd conv=notrunc so disk usage stays 1x and
+    # allocated blocks reflect real-time progress; smaller files or servers without
+    # HTTP 206 range support fall back transparently to single-stream curl.
     setup = r"""
 llp_stage_gguf() (
     path=$1 size=$2 url=$3
     if [ "$(stat -c %s "$path" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$path")" = GGUF ]; then exit 0; fi
     mkdir -p "$(dirname "$path")" || exit $?
     tmp=$(mktemp --suffix=.incomplete "$path.XXXXXX") || exit $?
-    trap 'rm -f "$tmp"' EXIT
-    set -- --fail --location --retry 3 --connect-timeout 20 --silent --show-error
+    wdir=""
+    pids=""
+    trap 'if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; fi; rm -rf "$tmp" "$wdir"' EXIT
+    set -- --fail --location --connect-timeout 20 --silent --show-error
     if [ -n "${HF_TOKEN:-}" ]; then set -- "$@" --header "Authorization: Bearer $HF_TOKEN"; fi
-    curl "$@" "$url" -o "$tmp" || exit $?
+    min_parallel=${LLM_LAUNCHPAD_PARALLEL_MIN_BYTES:-67108864}
+    workers=${LLM_LAUNCHPAD_PARALLEL_WORKERS:-16}
+    staged=0
+    if [ "$size" -ge "$min_parallel" ] && [ "$workers" -ge 2 ]; then
+        if [ "$size" -ge 67108864 ]; then bs=1048576; else bs=4096; fi
+        total_blocks=$(( (size + bs - 1) / bs ))
+        if [ "$total_blocks" -ge 2 ]; then
+            probe=$(curl "$@" --range 0-0 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+            if [ "$probe" = 206 ]; then
+                n=$workers
+                if [ "$n" -gt "$total_blocks" ]; then n=$total_blocks; fi
+                step=$(( (total_blocks + n - 1) / n ))
+                wdir=$(mktemp -d "${TMPDIR:-/tmp}/llp-stage.XXXXXX") || wdir=""
+                if [ -n "$wdir" ]; then
+                    printf 'Staging %s (%s bytes, %s parallel streams)\n' "$(basename "$path")" "$size" "$n"
+                    i=0
+                    while :; do
+                        seek_blk=$(( i * step ))
+                        start=$(( seek_blk * bs ))
+                        if [ "$start" -ge "$size" ]; then break; fi
+                        end=$(( (seek_blk + step) * bs - 1 ))
+                        if [ "$end" -ge "$size" ]; then end=$(( size - 1 )); fi
+                        expected=$(( end - start + 1 ))
+                        (
+                            trap - EXIT
+                            ok=0
+                            for attempt in 1 2 3 4; do
+                                rm -f "$wdir/$i.rc" "$wdir/$i.dd"
+                                {
+                                    curl "$@" --speed-time 30 --speed-limit 1024 --range "${start}-${end}" "$url"
+                                    printf '%s' "$?" >"$wdir/$i.rc"
+                                } | LC_ALL=C dd of="$tmp" bs="$bs" seek="$seek_blk" iflag=fullblock conv=notrunc 2>"$wdir/$i.dd"
+                                dd_rc=$?
+                                curl_rc=$(cat "$wdir/$i.rc" 2>/dev/null)
+                                copied=$(awk '/ bytes/{print $1; exit}' "$wdir/$i.dd" 2>/dev/null)
+                                if [ "$dd_rc" = 0 ] && [ "$curl_rc" = 0 ] && [ "$copied" = "$expected" ]; then
+                                    ok=1
+                                    break
+                                fi
+                                sleep "$attempt"
+                            done
+                            [ "$ok" = 1 ]
+                        ) &
+                        pids="$pids $!"
+                        i=$(( i + 1 ))
+                    done
+                    fail=0
+                    for pid in $pids; do
+                        wait "$pid" || fail=1
+                    done
+                    pids=""
+                    if [ "$fail" = 0 ] && [ "$(stat -c %s "$tmp" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$tmp")" = GGUF ]; then
+                        staged=1
+                    else
+                        printf 'Parallel staging incomplete for %s; falling back to single-stream curl.\n' "$(basename "$path")" >&2
+                        : >"$tmp"
+                    fi
+                fi
+            fi
+        fi
+    fi
+    if [ "$staged" = 0 ]; then
+        curl "$@" --retry 3 "$url" -o "$tmp" || exit $?
+    fi
     if [ "$(stat -c %s "$tmp")" != "$size" ] || [ "$(head -c 4 "$tmp")" != GGUF ]; then
         printf 'Downloaded GGUF did not match the planned artifact: %s\n' "$path" >&2
         exit 1

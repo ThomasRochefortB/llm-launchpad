@@ -882,3 +882,66 @@ class TopologyEstimateTests(unittest.TestCase):
         )
         self.assertTrue(points)
         self.assertFalse(any(point.measured for point in points))
+
+    def test_qwen4exp_flash_attention_skips_dense_sparse_mask_planes(self) -> None:
+        layout = GgufServingMetadata(
+            architecture="qwen4exp",
+            context_length=1_048_576,
+            block_count=41,
+            embedding_length=2048,
+            attention_head_count=16,
+            attention_head_count_kv=2,
+            attention_key_length=256,
+            attention_value_length=256,
+            attention_head_count_kv_by_layer=tuple(
+                2 if (i + 1) % 4 == 0 or i == 40 else 0 for i in range(41)
+            ),
+            ssm_conv_kernel=4,
+            ssm_inner_size=4096,
+            ssm_state_size=128,
+            ssm_group_count=16,
+            indexer_key_length=128,
+            indexer_kpool=16,
+            nextn_predict_layers=1,
+            expert_count=256,
+            expert_used_count=8,
+        )
+        meta = GgufQuantMetadata([], {}, architecture="qwen4exp", block_count=41, serving_metadata=layout)
+        req = serving_requirements(1_048_576)
+        fa_on = estimate_memory(
+            meta, weights_gb=23.02, requirements=req,
+            tuning=RuntimeTuning(flash_attention=True, ubatch_size=512, cache_type_k="q8_0", cache_type_v="q8_0"),
+        )
+        # 1,048,576 * 512 * 2 bytes (1 f16 mask plane) = 1.0 GiB, not 6.0 GiB.
+        self.assertAlmostEqual(fa_on.attention_scratch_gb, 1.0, places=2)
+        self.assertIsNotNone(fa_on.active_weights_gb)
+        assert fa_on.active_weights_gb is not None
+        self.assertLess(fa_on.active_weights_gb, 4.0)
+        # Fits on a single 48 GiB GPU at full 1M context once PLE is excluded from VRAM.
+        self.assertLess(max(fa_on.per_device_required_gb), 46.0)
+
+        # Without flash attention, dense mask planes + scores still apply.
+        fa_off = estimate_memory(
+            meta, weights_gb=23.02, requirements=req,
+            tuning=RuntimeTuning(flash_attention=False, ubatch_size=64, cache_type_k="f16", cache_type_v="f16"),
+        )
+        self.assertGreater(fa_off.attention_scratch_gb, fa_on.attention_scratch_gb)
+
+    def test_vast_gpu_bandwidth_index_and_moe_active_weight_speed_scaling(self) -> None:
+        tuning = RuntimeTuning(parallel_slots=4)
+
+        def _c1(gpu: str, *, active: float | None = None) -> float:
+            pts = predict_performance(
+                weights_gb=23.0, gpu_type=gpu, gpu_count=1,
+                tuning=tuning, price_per_hour_usd=1.0, active_weights_gb=active,
+            )
+            return next(p.output_tokens_per_second for p in pts if p.concurrency == 1) or 0.0
+
+        self.assertGreater(_c1("RTX 5090"), _c1("RTX 4090"))
+        self.assertGreater(_c1("RTX 4090"), _c1("RTX A6000"))
+        self.assertGreater(_c1("RTX A6000"), _c1("L4"))
+        self.assertGreater(_c1("RTX PRO 6000 Blackwell Workstation Edition"), _c1("RTX 4090"))
+        self.assertEqual(_c1("RTX PRO 6000 WS"), _c1("RTX-PRO-6000"))
+        self.assertEqual(_c1("H100 SXM"), _c1("H100"))
+        self.assertEqual(_c1("H200 NVL"), _c1("H200"))
+        self.assertGreater(_c1("RTX A6000", active=3.4), _c1("RTX A6000") * 4.0)

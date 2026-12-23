@@ -26,7 +26,7 @@ from ..protocol.models import (
     SpeculativeDecodingConfig,
 )
 
-QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 17
+QUICK_DEPLOY_CATALOG_CACHE_SCHEMA_VERSION = 18
 
 
 def _quick_deploy_catalog_cache_path() -> Path:
@@ -198,6 +198,11 @@ def _memory_estimate_from_dict(payload: Any) -> MemoryEstimate | None:
             recurrent_gb=float(payload.get("recurrent_gb", 0.0)),
             recurrent_state_copies=int(payload.get("recurrent_state_copies", 1)),
             layer_cache_bytes=tuple(int(value) for value in payload.get("layer_cache_bytes", ())),
+            active_weights_gb=(
+                float(payload["active_weights_gb"])
+                if payload.get("active_weights_gb") is not None
+                else None
+            ),
             total_layer_count=(
                 int(payload["total_layer_count"])
                 if payload.get("total_layer_count") is not None

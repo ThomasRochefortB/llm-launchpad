@@ -297,6 +297,10 @@ class MemoryEstimate:
     # Allocation by repeating block, in bytes. Empty for older estimates and
     # layouts whose block-level memory cannot be established offline.
     layer_cache_bytes: tuple[int, ...] = ()
+    # Estimated active resident weights per decoded token for MoE models.
+    # None for dense models or legacy estimates; decode throughput scales with
+    # active weights while VRAM fit still budgets all resident weights.
+    active_weights_gb: float | None = None
 
 
 @dataclass(frozen=True)
