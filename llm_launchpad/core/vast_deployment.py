@@ -229,6 +229,7 @@ class VastDeploymentBackend:
             WATCHDOG_SCRIPT_NAME,
             WatchdogSpec,
             describe_idle_shutdown,
+            max_runtime_for_spend_cap,
             resolve_idle_shutdown,
             start_command,
             vast_destroy_command,
@@ -236,7 +237,11 @@ class VastDeploymentBackend:
         )
 
         idle = resolve_idle_shutdown(config)
-        if idle <= 0:
+        max_runtime = max_runtime_for_spend_cap(
+            config.max_spend_usd,
+            config.price_per_hour_usd,
+        )
+        if idle <= 0 and not max_runtime:
             yield LogEvent(line="Idle shutdown is off: this rental bills until you stop it.")
             return
         script = watchdog_script(WatchdogSpec(
@@ -245,6 +250,7 @@ class VastDeploymentBackend:
             idle_seconds=idle,
             destroy_command=vast_destroy_command(),
             runtime_dir=VAST_RUNTIME_DIR,
+            max_runtime_seconds=max_runtime,
         ))
         try:
             ssh.run(instance, f"cat > {VAST_RUNTIME_DIR}/{WATCHDOG_SCRIPT_NAME}", input_text=script)
@@ -255,7 +261,8 @@ class VastDeploymentBackend:
                 is_milestone=True,
             )
             return
-        yield LogEvent(line=f"Idle shutdown: {describe_idle_shutdown(idle)}.", is_milestone=True)
+        budget_note = f"; hard spend cap ${config.max_spend_usd:.2f} (~{max_runtime // 60}m max)" if max_runtime and config.max_spend_usd else ""
+        yield LogEvent(line=f"Idle shutdown: {describe_idle_shutdown(idle)}{budget_note}.", is_milestone=True)
 
     def deploy(self, config: DeploymentConfig) -> Generator[BaseEvent, None, None]:
         """Rent once, bootstrap, verify streaming, and clean up failures."""
@@ -812,7 +819,15 @@ class VastDeploymentBackend:
             instance, ssh_ready_at = yield from self._wait_for_ssh(record, ssh, cancellation, rental_started)
             url = yield from self._bootstrap_and_open_tunnel(record, instance, ssh, config, offer, required, script)
             yield from self._wait_for_healthy_endpoint(record, instance, ssh, config, url, download_files, cancellation)
-            endpoint = self._finalize_deployment(record, offer, url, rental_started, ssh_ready_at, cancellation)
+            try:
+                endpoint = self._finalize_deployment(record, offer, url, rental_started, ssh_ready_at, cancellation)
+            except Exception:
+                if ssh.connected(instance):
+                    for line in self._failure_log(
+                        record, instance, (), include_fit=config.gguf_artifact is not None
+                    ):
+                        yield LogEvent(line=f"Vast runtime log: {line}")
+                raise
             completed = True
             yield LogEvent(
                 line="Vast streaming chat verified. The endpoint is local to this computer; stop destroys the rental and its disk.",

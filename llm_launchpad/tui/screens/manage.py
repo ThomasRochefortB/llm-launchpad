@@ -18,7 +18,7 @@ from textual.widgets.option_list import Option
 
 import time
 
-from ...core.benchmark import BENCHMARK_UNAVAILABLE_REASON, parse_concurrency_values
+from ...core.benchmark import parse_concurrency_values
 from ...core.endpoint_runtime import attach_endpoint_runtime
 from ...core.vision_probe import image_test_command
 from ...protocol.enums import ComputeProvider, VisionVerification
@@ -942,7 +942,9 @@ class ManageScreen(RefreshingScreen):
             self.app.begin_logs(row, follow=True)
 
     def action_benchmark_selected(self) -> None:
-        self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
+        row = self._row_for_action("benchmark")
+        if row is not None:
+            self.app.push_screen(BenchmarkOptionsScreen(row))
 
     def action_stop_selected(self) -> None:
         row = self._row_for_action("stop")
@@ -1192,6 +1194,7 @@ class EndpointActionsScreen(CopyEnabledScreen):
         Binding("escape", "pop_screen", "Back", show=True),
         Binding("c", "quick_connection", "Connect", show=False),
         Binding("s", "quick_status", "Status", show=False),
+        Binding("b", "quick_benchmark", "Benchmark", show=False),
         Binding("l", "quick_logs", "Logs", show=False),
         Binding("f", "quick_live_metrics", "Metrics", show=False),
         Binding("x", "quick_stop", "Stop", show=False),
@@ -1200,6 +1203,7 @@ class EndpointActionsScreen(CopyEnabledScreen):
     _ACTION_KEYS: dict[str, str] = {
         "connection": "c",
         "status": "s",
+        "benchmark": "b",
         "logs": "l",
         "live-metrics": "f",
         "stop": "x",
@@ -1210,6 +1214,7 @@ class EndpointActionsScreen(CopyEnabledScreen):
         ("status", "  Check status"),
         ("logs", "  View logs"),
         ("live-metrics", "  Fetch live metrics"),
+        ("benchmark", "  Benchmark throughput"),
         ("stop", "  Stop endpoint"),
     )
 
@@ -1255,6 +1260,9 @@ class EndpointActionsScreen(CopyEnabledScreen):
 
     def action_quick_status(self) -> None:
         self._submit("status")
+
+    def action_quick_benchmark(self) -> None:
+        self._submit("benchmark")
 
     def action_quick_logs(self) -> None:
         self._submit("logs")
@@ -1331,7 +1339,7 @@ class EndpointActionsScreen(CopyEnabledScreen):
         elif action == "logs":
             self.app.begin_logs(endpoint, follow=True)
         elif action == "benchmark":
-            self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
+            self.app.push_screen(BenchmarkOptionsScreen(endpoint))
         elif action == "stop":
             self.app.push_screen(StopConfirmScreen(endpoint))
 
@@ -1347,6 +1355,8 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         Binding("i", "copy_image_request", "Copy image", show=False),
         Binding("e", "copy_curl_example", "Copy curl", show=True),
         Binding("j", "copy_json_config", "Copy JSON", show=True),
+        Binding("a", "copy_claude_code", "Claude Code", show=False),
+        Binding("v", "copy_shell_env", "Copy env", show=False),
     ]
 
     def __init__(self, endpoint: EndpointInfo) -> None:
@@ -1403,7 +1413,22 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         rows.append(("API key", (payload.get("api_key") or "").strip() or "none"))
         if vision is not None:
             rows.append(("Images", _vision_summary(vision)))
+        gateway_note = ConnectionInfoScreen._gateway_summary()
+        if gateway_note:
+            rows.append(("Gateway", gateway_note))
         return labelled_rows_markup([(label, escape(value)) for label, value in rows])
+
+    @staticmethod
+    def _gateway_summary() -> str | None:
+        try:
+            from ...gateway.config import load_gateway_config
+
+            cfg = load_gateway_config()
+            if cfg is None:
+                return None
+            return f"{cfg.base_url} (OpenAI /v1 + Anthropic /v1/messages)"
+        except Exception:
+            return None
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "connection-copy-url":
@@ -1467,6 +1492,23 @@ class ConnectionInfoScreen(CopyEnabledScreen):
             return
         self.app.copy_to_clipboard(example)
         self.notify("Copy requested: client JSON", timeout=2)
+
+    def action_copy_claude_code(self) -> None:
+        from ...clients.connectors import connect_client
+        from ...gateway.config import ensure_gateway_config
+
+        alias = (self.endpoint.instance_name or self.endpoint.served_model_name or self.endpoint.name or "default").strip()
+        res = connect_client("claude-code", ensure_gateway_config(), [], model=alias)
+        self.app.copy_to_clipboard(res.instructions)
+        self.notify("Copy requested: Claude Code command", timeout=2)
+
+    def action_copy_shell_env(self) -> None:
+        from ...clients.connectors import render_shell_env
+        from ...gateway.config import ensure_gateway_config
+
+        alias = (self.endpoint.instance_name or self.endpoint.served_model_name or self.endpoint.name or "default").strip()
+        self.app.copy_to_clipboard(render_shell_env(ensure_gateway_config(), model=alias))
+        self.notify("Copy requested: shell exports", timeout=2)
 
     def action_pop_screen(self) -> None:
         self.app.pop_screen()
@@ -1557,7 +1599,7 @@ class StatusOptionsScreen(_EndpointOptionsScreen):
 
 
 class BenchmarkOptionsScreen(_EndpointOptionsScreen):
-    """AIPerf options for one preselected endpoint."""
+    """Built-in streaming benchmark options for one preselected endpoint."""
 
     BINDINGS = [
         Binding("enter", "do_submit", "Benchmark", show=True),
@@ -1572,16 +1614,16 @@ class BenchmarkOptionsScreen(_EndpointOptionsScreen):
         yield FormField(
             "Concurrency sweep",
             "benchmark-concurrency",
-            default="1,2,4,8,16",
+            default="1,2,4,8",
             hint="Comma or space separated values.",
         )
         yield FormField(
             "Request count (optional)",
             "benchmark-request-count",
-            hint="Blank uses max(24, concurrency * 4).",
+            hint="Blank runs a fast warmup + timed sweep.",
         )
         yield FormField("Input tokens", "benchmark-input-tokens", default="550")
-        yield FormField("Output tokens", "benchmark-output-tokens", default="256")
+        yield FormField("Output tokens", "benchmark-output-tokens", default="128")
         yield FormField("Tokenizer", "benchmark-tokenizer", default="gpt2")
         yield FormField(
             "Output directory (optional)",

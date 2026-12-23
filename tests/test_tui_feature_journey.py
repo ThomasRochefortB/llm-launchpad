@@ -21,7 +21,12 @@ from llm_launchpad.tui.app import TuiApp
 from llm_launchpad.tui.screens.deploy import LlamaCppDeployScreen, VllmDeployScreen
 from llm_launchpad.tui.screens.fast_deploy import FastDeployScreen
 from llm_launchpad.tui.screens.main_menu import MainMenuScreen
-from llm_launchpad.tui.screens.manage import ConnectionInfoScreen, ManageScreen, StopConfirmScreen
+from llm_launchpad.tui.screens.manage import (
+    BenchmarkOptionsScreen,
+    ConnectionInfoScreen,
+    ManageScreen,
+    StopConfirmScreen,
+)
 from llm_launchpad.tui.screens.monitor import MonitorScreen
 from llm_launchpad.tui.screens.quick_deploy import QuickDeployScreen
 from llm_launchpad.tui.screens.settings import SettingsScreen
@@ -232,10 +237,13 @@ class TuiFeatureJourneyTests(unittest.IsolatedAsyncioTestCase):
             self._capture("status-result")
             await pilot.press("enter", "b")
             await self._settle(pilot)
-            self.assertIsInstance(self.app.screen, ManageScreen)
-            self.orchestrator.benchmark.assert_not_called()
-            self._capture("benchmark-unavailable")
-            await pilot.press("l")
+            self.assertIsInstance(self.app.screen, BenchmarkOptionsScreen)
+            await pilot.press("enter")
+            await self._settle(pilot)
+            self.assertIsInstance(self.app.screen, MonitorScreen)
+            self.orchestrator.benchmark.assert_called_once()
+            self._capture("benchmark-result")
+            await pilot.press("enter", "l")
             await self._settle(pilot)
             await pilot.press("/", "e", "r", "r", "o", "r", "enter", "n")
             self.assertIsInstance(self.app.screen, MonitorScreen)

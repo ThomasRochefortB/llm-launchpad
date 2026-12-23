@@ -58,6 +58,26 @@ class WatchdogSpec:
     runtime_dir: str
     startup_grace_seconds: int = STARTUP_GRACE_SECONDS
     poll_seconds: int = POLL_SECONDS
+    # Hard maximum wall-clock runtime derived from --max-spend / hourly_rate.
+    # Runs on the rented host so even a closed laptop cannot exceed the cap.
+    max_runtime_seconds: int | None = None
+
+
+def max_runtime_for_spend_cap(
+    max_spend_usd: float | None,
+    hourly_cost_usd: float | None,
+    *,
+    one_time_cost_usd: float = 0.0,
+    safety_margin_seconds: int = 60,
+) -> int | None:
+    """Convert a dollar spend cap and hourly rate into an on-machine runtime limit."""
+    if max_spend_usd is None or max_spend_usd <= 0:
+        return None
+    if hourly_cost_usd is None or hourly_cost_usd <= 0:
+        return None
+    remaining_compute_usd = max(0.0, float(max_spend_usd) - max(0.0, float(one_time_cost_usd)))
+    raw_seconds = int((remaining_compute_usd / float(hourly_cost_usd)) * 3600.0)
+    return max(60, raw_seconds - max(0, int(safety_margin_seconds)))
 
 
 def _pattern(names: tuple[str, ...]) -> str:
@@ -66,19 +86,21 @@ def _pattern(names: tuple[str, ...]) -> str:
 
 def watchdog_script(spec: WatchdogSpec) -> str:
     """POSIX sh + curl: both runtime images and Prime's host carry them."""
-    if spec.idle_seconds <= 0:
-        raise ValueError("An idle watchdog needs a positive idle window.")
+    max_runtime = max(0, int(spec.max_runtime_seconds or 0))
+    if spec.idle_seconds <= 0 and max_runtime <= 0:
+        raise ValueError("An idle watchdog needs a positive idle window or max runtime.")
     state = f"{spec.runtime_dir}/{WATCHDOG_STATE_NAME}"
     return "\n".join(
         [
             "#!/bin/sh",
-            "# llm-launchpad idle watchdog: destroys this machine once its model",
-            "# has served nothing for the idle window. Delete this file and kill",
-            "# the process to keep the machine running.",
+            "# llm-launchpad idle + budget watchdog: destroys this machine once its model",
+            "# has served nothing for the idle window or hits its hard spend cap.",
+            "# Delete this file and kill the process to keep the machine running.",
             "umask 077",
             f"METRICS_URL={shlex.quote(spec.metrics_url)}",
             f"ENDPOINT_KEY={shlex.quote(spec.endpoint_api_key)}",
-            f"IDLE={int(spec.idle_seconds)}",
+            f"IDLE={max(0, int(spec.idle_seconds))}",
+            f"MAX_RUNTIME={max_runtime}",
             f"GRACE={int(spec.startup_grace_seconds)}",
             f"POLL={int(spec.poll_seconds)}",
             f"STATE={shlex.quote(state)}",
@@ -103,9 +125,12 @@ def watchdog_script(spec: WatchdogSpec) -> str:
             "last_active=$started",
             "last_counters=''",
             "healthy=0",
-            'echo "$(date -u +%FT%TZ) watching $METRICS_URL; idle window ${IDLE}s"',
+            'echo "$(date -u +%FT%TZ) watching $METRICS_URL; idle=${IDLE}s max_runtime=${MAX_RUNTIME}s"',
             "while :; do",
             "  now=$(date +%s)",
+            "  if [ $MAX_RUNTIME -gt 0 ] && [ $((now - started)) -ge $MAX_RUNTIME ]; then",
+            '    destroy "hard spend cap reached after $((now - started))s"',
+            "  fi",
             '  if body=$(curl -fsS -m 10 -H "Authorization: Bearer $ENDPOINT_KEY" "$METRICS_URL" 2>/dev/null); then',
             "    if [ $healthy -eq 0 ]; then",
             '      echo "$(date -u +%FT%TZ) runtime is serving; idle clock started"',
@@ -121,10 +146,10 @@ def watchdog_script(spec: WatchdogSpec) -> str:
             "    fi",
             "  fi",
             '  printf "%s %s %s\\n" "$healthy" "$last_active" "$IDLE" > "$STATE"',
-            "  if [ $healthy -eq 0 ] && [ $((now - started)) -ge $GRACE ]; then",
+            "  if [ $IDLE -gt 0 ] && [ $healthy -eq 0 ] && [ $((now - started)) -ge $GRACE ]; then",
             '    destroy "the model never started serving"',
             "  fi",
-            "  if [ $healthy -eq 1 ] && [ $((now - last_active)) -ge $IDLE ]; then",
+            "  if [ $IDLE -gt 0 ] && [ $healthy -eq 1 ] && [ $((now - last_active)) -ge $IDLE ]; then",
             '    destroy "idle for $((now - last_active))s"',
             "  fi",
             "  sleep $POLL",

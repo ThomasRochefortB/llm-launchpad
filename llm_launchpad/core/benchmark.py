@@ -1,17 +1,23 @@
-"""AIPerf benchmark command construction and result parsing."""
+"""Built-in async OpenAI streaming benchmark and summary reporting."""
 
 from __future__ import annotations
 
+import asyncio
 import csv
 from dataclasses import asdict
 from datetime import datetime, UTC
 import json
+import math
 from pathlib import Path
 import re
 import shutil
+import statistics
 import sys
+import time
 from typing import Any
 from collections.abc import Iterable
+
+import aiohttp
 
 from ..protocol.enums import BackendType, ComputeProvider
 from ..protocol.models import (
@@ -24,28 +30,29 @@ from .config import SETTINGS_DIR
 from .coerce import optional_float
 from .diagnostics import log_exception
 from .naming import default_llamacpp_served_model_name, default_served_model_name, slugify_instance_name
+from .shutdown import is_shutting_down
 
-DEFAULT_CONCURRENCY = [1, 2, 4, 8, 16]
+DEFAULT_CONCURRENCY = [1, 2, 4, 8]
 DEFAULT_INPUT_TOKENS = 550
-DEFAULT_OUTPUT_TOKENS = 256
+DEFAULT_OUTPUT_TOKENS = 128
 DEFAULT_TOKENIZER = "gpt2"
 DEFAULT_RANDOM_SEED = 42
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 300
 BENCHMARKS_DIR = SETTINGS_DIR / "benchmarks"
 SUMMARY_FILENAME = "benchmark_summary.json"
 BENCHMARK_UNAVAILABLE_REASON = (
-    "Benchmarking is temporarily unavailable: AIPerf still requires "
-    "huggingface-hub <2.0, which conflicts with this project's huggingface-hub 2.x."
+    "AIPerf CLI is optional and not installed; Launchpad uses its built-in "
+    "async streaming benchmark by default."
 )
 
-# AIPerf runs one artifact directory per concurrency; each directory holds a
-# warmup phase followed by the timed phase. Only the timed phase scores, so
-# cold-start prefill never subsidizes or penalizes the reported rates.
+# Each concurrency level runs a warmup phase followed by the timed phase.
+# Only the timed phase scores, so cold-start prefill never distorts rates.
 BENCHMARK_WARMUP_FRACTION = 0.2
 MIN_REQUESTS_FOR_P95 = 20
 
 METRIC_KEYS = (
     "output_token_throughput",
+    "single_stream_tok_s",
     "request_throughput",
     "request_count",
     "time_to_first_token_avg",
@@ -57,6 +64,7 @@ METRIC_KEYS = (
     "request_latency_avg",
     "request_latency_p90",
     "request_latency_p99",
+    "effective_cost_per_million_tokens",
 )
 
 _METRIC_ALIASES = {
@@ -203,6 +211,7 @@ def benchmark_config_from_endpoint(
         output_dir=output_dir,
         aiperf_args=list(aiperf_args or []),
         api_key=api_key or (row.endpoint_api_key if row else None),
+        hourly_cost_usd=row.hourly_cost_usd if row else None,
     )
 
 
@@ -396,14 +405,17 @@ def format_benchmark_summary(summary: BenchmarkRunSummary) -> list[str]:
     for result in sorted_results:
         metrics = result.metrics
         throughput = _format_optional(metrics.get("output_token_throughput"))
+        single_tps = _format_optional(metrics.get("single_stream_tok_s"))
         request_rate = _format_optional(metrics.get("request_throughput"))
         ttft_p90 = _format_optional(metrics.get("time_to_first_token_p90"))
         latency_p90 = _format_optional(metrics.get("request_latency_p90"))
+        cost_1m = metrics.get("effective_cost_per_million_tokens")
+        cost_suffix = f"  $/1M_tok=${cost_1m:.2f}" if cost_1m is not None else ""
         status = "ok" if result.success else "failed"
         lines.append(
             f"  c={result.concurrency:<3} {status:<6} "
-            f"out_tok/s={throughput:<8} req/s={request_rate:<8} "
-            f"ttft_p90_ms={ttft_p90:<8} latency_p90_ms={latency_p90:<8}"
+            f"out_tok/s={throughput:<8} user_tok/s={single_tps:<8} req/s={request_rate:<8} "
+            f"ttft_p90_ms={ttft_p90:<8} latency_p90_ms={latency_p90:<8}{cost_suffix}"
         )
     if summary.best_concurrency is not None and summary.best_output_token_throughput is not None:
         lines.append(
@@ -413,6 +425,265 @@ def format_benchmark_summary(summary: BenchmarkRunSummary) -> list[str]:
         )
     lines.append(f"Summary: {Path(summary.run_dir) / SUMMARY_FILENAME}")
     return lines
+
+
+_PROMPT_FILLER = (
+    "Analyze the concurrency, caching, latency, and correctness tradeoffs in "
+    "distributed request routers serving streaming token responses to developer tools. "
+)
+
+
+def _synthetic_prompt(input_tokens: int, request_index: int) -> str:
+    """Build a deterministic prompt approximately ``input_tokens`` tokens long."""
+    target_chars = max(32, int(input_tokens) * 4)
+    prefix = f"[bench-req-{request_index}] "
+    repeats = max(1, (target_chars - len(prefix)) // len(_PROMPT_FILLER) + 1)
+    body = (_PROMPT_FILLER * repeats)[: max(16, target_chars - len(prefix))]
+    return prefix + body + " Respond concisely with numbered engineering points."
+
+
+def _percentile(values: list[float], pct: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    rank = (len(ordered) - 1) * (pct / 100.0)
+    low = math.floor(rank)
+    high = math.ceil(rank)
+    if low == high:
+        return ordered[low]
+    weight = rank - low
+    return ordered[low] * (1.0 - weight) + ordered[high] * weight
+
+
+def _effective_cost_per_million(
+    hourly_cost_usd: float | None,
+    output_tok_per_sec: float | None,
+) -> float | None:
+    if hourly_cost_usd is None or hourly_cost_usd <= 0:
+        return None
+    if output_tok_per_sec is None or output_tok_per_sec <= 0:
+        return None
+    cost_per_sec = hourly_cost_usd / 3600.0
+    return (cost_per_sec / output_tok_per_sec) * 1_000_000.0
+
+
+async def _run_single_streaming_request(
+    session: aiohttp.ClientSession,
+    *,
+    endpoint_url: str,
+    model_name: str,
+    prompt: str,
+    output_tokens: int,
+    headers: dict[str, str],
+    timeout_seconds: int,
+) -> dict[str, Any]:
+    payload = {
+        "model": model_name,
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": max(1, int(output_tokens)),
+        "temperature": 0,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    started = time.perf_counter()
+    first_token_at: float | None = None
+    last_token_at: float | None = None
+    chunk_tokens = 0
+    reported_completion_tokens: int | None = None
+    itl_samples_ms: list[float] = []
+    timeout = aiohttp.ClientTimeout(total=max(5, int(timeout_seconds)))
+
+    async with session.post(endpoint_url, json=payload, headers=headers, timeout=timeout) as response:
+        if response.status >= 400:
+            body = (await response.text())[:240].strip()
+            raise RuntimeError(f"HTTP {response.status}: {body or 'request failed'}")
+
+        buffer = ""
+        async for raw_chunk in response.content.iter_any():
+            if is_shutting_down():
+                raise RuntimeError("Benchmark cancelled.")
+            buffer += raw_chunk.decode("utf-8", errors="replace")
+            while "\n" in buffer:
+                line, buffer = buffer.split("\n", 1)
+                stripped = line.strip()
+                if not stripped or not stripped.startswith("data:"):
+                    continue
+                data = stripped[5:].strip()
+                if data == "[DONE]":
+                    break
+                try:
+                    event = json.loads(data)
+                except ValueError:
+                    continue
+                if not isinstance(event, dict):
+                    continue
+                usage = event.get("usage")
+                if isinstance(usage, dict):
+                    comp = usage.get("completion_tokens")
+                    if isinstance(comp, int) and comp > 0:
+                        reported_completion_tokens = comp
+                choices = event.get("choices")
+                if not isinstance(choices, list) or not choices:
+                    continue
+                delta = choices[0].get("delta") if isinstance(choices[0], dict) else None
+                if not isinstance(delta, dict):
+                    continue
+                piece = (delta.get("content") or "") + (delta.get("reasoning_content") or "")
+                if piece:
+                    now = time.perf_counter()
+                    if first_token_at is None:
+                        first_token_at = now
+                    elif last_token_at is not None:
+                        itl_samples_ms.append((now - last_token_at) * 1000.0)
+                    last_token_at = now
+                    chunk_tokens += max(1, len(piece) // 4)
+
+    ended = time.perf_counter()
+    total_tokens = reported_completion_tokens if reported_completion_tokens is not None else chunk_tokens
+    if total_tokens <= 0:
+        raise RuntimeError("Streaming response yielded no completion tokens.")
+    ttft_ms = ((first_token_at or ended) - started) * 1000.0
+    latency_ms = (ended - started) * 1000.0
+    decode_s = max(1e-6, ended - (first_token_at or started))
+    single_stream_tps = (max(1, total_tokens - 1) / decode_s) if total_tokens > 1 else (total_tokens / max(1e-6, ended - started))
+    return {
+        "tokens": total_tokens,
+        "ttft_ms": ttft_ms,
+        "latency_ms": latency_ms,
+        "itl_ms": itl_samples_ms,
+        "single_stream_tps": single_stream_tps,
+    }
+
+
+async def run_streaming_benchmark_level(
+    config: BenchmarkConfig,
+    *,
+    concurrency: int,
+    artifact_dir: Path,
+) -> BenchmarkConcurrencyResult:
+    """Execute one built-in concurrent streaming benchmark level via aiohttp."""
+    if not (config.server_url or "").strip():
+        raise ValueError("Benchmark target server URL is required.")
+    if not (config.model_name or "").strip():
+        raise ValueError("Benchmark target model name is required.")
+
+    root = normalize_aiperf_url(str(config.server_url))
+    endpoint_url = f"{root}/v1/chat/completions"
+    headers = {"Content-Type": "application/json"}
+    if config.api_key:
+        headers["Authorization"] = f"Bearer {config.api_key}"
+
+    if config.request_count is not None:
+        total_requests = max(1, int(config.request_count))
+        warmup_count = benchmark_warmup_requests(total_requests) if total_requests >= 5 else 0
+        timed_count = max(1, total_requests - warmup_count)
+    else:
+        # Fast, practical default: enough samples to stabilize throughput and p90
+        # without burning 5 minutes of GPU rent per concurrency level.
+        warmup_count = min(concurrency, 2)
+        timed_count = max(concurrency * 2, 6)
+
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    connector = aiohttp.TCPConnector(limit=max(4, concurrency * 2))
+    semaphore = asyncio.Semaphore(max(1, concurrency))
+    errors: list[str] = []
+
+    async with aiohttp.ClientSession(connector=connector) as session:
+        async def _guarded(req_idx: int) -> dict[str, Any] | None:
+            async with semaphore:
+                try:
+                    return await _run_single_streaming_request(
+                        session,
+                        endpoint_url=endpoint_url,
+                        model_name=str(config.model_name),
+                        prompt=_synthetic_prompt(config.input_tokens, req_idx),
+                        output_tokens=config.output_tokens,
+                        headers=headers,
+                        timeout_seconds=config.request_timeout_seconds,
+                    )
+                except Exception as exc:
+                    errors.append(str(exc))
+                    return None
+
+        if warmup_count > 0:
+            await asyncio.gather(*(_guarded(idx) for idx in range(warmup_count)))
+            errors.clear()
+
+        phase_start = time.perf_counter()
+        raw_results = await asyncio.gather(
+            *(_guarded(warmup_count + idx) for idx in range(timed_count))
+        )
+        phase_elapsed = max(1e-6, time.perf_counter() - phase_start)
+
+    samples = [sample for sample in raw_results if sample is not None]
+    metrics = _empty_metrics()
+    if not samples:
+        detail = errors[0] if errors else "All benchmark requests failed."
+        return BenchmarkConcurrencyResult(
+            concurrency=concurrency,
+            command=["builtin-streaming", endpoint_url, f"c={concurrency}"],
+            artifact_dir=str(artifact_dir),
+            exit_code=1,
+            success=False,
+            detail=detail,
+            metrics=metrics,
+        )
+
+    total_tokens = sum(int(sample["tokens"]) for sample in samples)
+    ttfts = [float(sample["ttft_ms"]) for sample in samples]
+    latencies = [float(sample["latency_ms"]) for sample in samples]
+    itls = [val for sample in samples for val in sample["itl_ms"]]
+    single_tps = [float(sample["single_stream_tps"]) for sample in samples]
+    agg_tps = total_tokens / phase_elapsed
+
+    metrics["output_token_throughput"] = round(agg_tps, 2)
+    metrics["single_stream_tok_s"] = round(statistics.median(single_tps), 2)
+    metrics["request_throughput"] = round(len(samples) / phase_elapsed, 3)
+    metrics["request_count"] = float(len(samples))
+    metrics["time_to_first_token_avg"] = round(statistics.fmean(ttfts), 2)
+    metrics["time_to_first_token_p50"] = round(_percentile(ttfts, 50) or 0.0, 2)
+    metrics["time_to_first_token_p90"] = round(_percentile(ttfts, 90) or 0.0, 2)
+    metrics["time_to_first_token_p99"] = round(_percentile(ttfts, 99) or 0.0, 2)
+    metrics["inter_token_latency_avg"] = round(statistics.fmean(itls), 2) if itls else None
+    metrics["inter_token_latency_p90"] = round(_percentile(itls, 90) or 0.0, 2) if itls else None
+    metrics["request_latency_avg"] = round(statistics.fmean(latencies), 2)
+    metrics["request_latency_p90"] = round(_percentile(latencies, 90) or 0.0, 2)
+    metrics["request_latency_p99"] = round(_percentile(latencies, 99) or 0.0, 2)
+    cost_1m = _effective_cost_per_million(config.hourly_cost_usd, agg_tps)
+    metrics["effective_cost_per_million_tokens"] = round(cost_1m, 4) if cost_1m is not None else None
+
+    (artifact_dir / "builtin_benchmark.json").write_text(
+        json.dumps({"concurrency": concurrency, "metrics": metrics, "errors": errors}, indent=2)
+    )
+
+    detail = f"{len(errors)} of {timed_count} requests failed" if errors else ""
+    return BenchmarkConcurrencyResult(
+        concurrency=concurrency,
+        command=["builtin-streaming", endpoint_url, f"c={concurrency}"],
+        artifact_dir=str(artifact_dir),
+        exit_code=0,
+        success=True,
+        detail=detail,
+        metrics=metrics,
+    )
+
+
+def run_streaming_benchmark_level_sync(
+    config: BenchmarkConfig,
+    *,
+    concurrency: int,
+    artifact_dir: Path,
+) -> BenchmarkConcurrencyResult:
+    """Synchronous wrapper around ``run_streaming_benchmark_level`` for threads/CLI."""
+    return asyncio.run(
+        run_streaming_benchmark_level(
+            config,
+            concurrency=concurrency,
+            artifact_dir=artifact_dir,
+        )
+    )
 
 
 def _format_optional(value: float | None) -> str:

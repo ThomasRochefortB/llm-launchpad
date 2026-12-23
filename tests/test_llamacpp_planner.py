@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from llm_launchpad.core.gguf_metadata import GgufMtpCapability, GgufMtpStatus, GgufServingMetadata
 from llm_launchpad.core.hf_models import GgufQuantMetadata, ModelCandidate
 from llm_launchpad.core.llamacpp_planner import (
+    F16_KV_ARCHITECTURES,
     assess_placement,
     bytes_to_gib,
     compile_server_args,
@@ -19,12 +20,12 @@ from llm_launchpad.core.llamacpp_planner import (
     memory_on_topology,
     predict_performance,
     save_runtime_attestation,
-    QUANTIZED_KV_ARCHITECTURES,
     default_cache_type,
     memory_for_cache_type,
     with_cache_type,
     serving_fingerprint,
     serving_requirements,
+    tuning_for_architecture,
     tuning_for_gpu_memory,
     tuning_for_objective,
 )
@@ -103,10 +104,18 @@ class LlamaCppPlannerTests(unittest.TestCase):
             metadata,
             weights_gb=8.0,
             requirements=requirements,
+            tuning=with_cache_type(tuning, "f16"),
+        )
+        q8_memory = estimate_memory(
+            metadata,
+            weights_gb=8.0,
+            requirements=requirements,
             tuning=tuning,
         )
 
+        self.assertEqual((tuning.cache_type_k, tuning.cache_type_v), ("q8_0", "q8_0"))
         self.assertEqual(memory.kv_cache_gb, 4.0)
+        self.assertAlmostEqual(q8_memory.kv_cache_gb, 4.0 * 34 / 64, places=4)
         self.assertEqual(memory.total_layer_count, 32)
         self.assertEqual(memory.source, "gguf-metadata")
         self.assertGreater(memory.total_gb, memory.weights_gb + memory.kv_cache_gb)
@@ -343,7 +352,7 @@ class CatalogGgufLayoutTests(unittest.TestCase):
                     GgufQuantMetadata([], {}, architecture="gemma4", serving_metadata=layout),
                     weights_gb=bytes_to_gib(18_822_970_304),
                     requirements=serving_requirements(context),
-                    tuning=tuning_for_objective(ServingObjective.GENERAL_PURPOSE),
+                    tuning=with_cache_type(tuning_for_objective(ServingObjective.GENERAL_PURPOSE), "f16"),
                 )
                 self.assertEqual(memory.kv_cache_gb, cache_mib / 1024)
                 self.assertEqual(memory.layer_cache_bytes.count(0), shared)
@@ -376,7 +385,11 @@ class CatalogGgufLayoutTests(unittest.TestCase):
         assert plan.assessment is not None
         memory = plan.assessment.memory
         self.assertEqual(plan.quote.gpu_count, 1)
-        self.assertEqual(memory.kv_cache_gb, bytes_to_gib(19_690_160_128 + 1_073_741_824))
+        # 16 attention layers with q8_0 KV (34/64 of f16) + 48 recurrent layers (4 slots * (1+3) rollback copies) + 1 f16 draft layer.
+        expected_attn_bytes = 16 * 262_144 * 2 * (4 * 256 // 32) * 34
+        expected_recr_bytes = 48 * ((4 - 1) * (6144 + 2 * 16 * 128) + 6144 * 128) * 4 * 16
+        expected_draft_bytes = 1024**3
+        self.assertEqual(memory.kv_cache_gb, bytes_to_gib(expected_attn_bytes + expected_recr_bytes + expected_draft_bytes))
         self.assertEqual(memory.layer_cache_bytes[-1], 1024**3)
 
         retuned = retune_quick_deploy_plan(profile, plan, ServingObjective.THROUGHPUT)
@@ -525,8 +538,8 @@ class KvCacheTypeTests(unittest.TestCase):
 
     def test_quantized_cache_halves_the_full_context_footprint(self) -> None:
         requirements = serving_requirements(262144)
-        f16 = self._tuning()
-        q8 = with_cache_type(f16, "q8_0")
+        q8 = self._tuning()
+        f16 = with_cache_type(q8, "f16")
         metadata = self._metadata()
 
         big = estimate_memory(
@@ -566,16 +579,16 @@ class KvCacheTypeTests(unittest.TestCase):
             "gpu_type": "RTX-PRO-6000",
             "gpu_count": 1,
         }
-        f16 = serving_fingerprint(tuning=self._tuning(), **common)
-        q8 = serving_fingerprint(
-            tuning=with_cache_type(self._tuning(), "q8_0"), **common
+        q8 = serving_fingerprint(tuning=self._tuning(), **common)
+        f16 = serving_fingerprint(
+            tuning=with_cache_type(self._tuning(), "f16"), **common
         )
 
         # A cached f16 certificate must never certify a q8_0 deployment.
         self.assertNotEqual(f16, q8)
 
     def test_quantized_cache_requires_flash_attention(self) -> None:
-        without_fa = replace(self._tuning(), flash_attention=False)
+        without_fa = replace(self._tuning(), flash_attention=False, cache_type_k="f16", cache_type_v="f16")
 
         with self.assertRaisesRegex(ValueError, "flash attention"):
             with_cache_type(without_fa, "q8_0")
@@ -594,7 +607,7 @@ class KvCacheTypeTests(unittest.TestCase):
             metadata,
             weights_gb=9.83,
             requirements=requirements,
-            tuning=self._tuning(),
+            tuning=with_cache_type(self._tuning(), "f16"),
             gpu_count=1,
         )
         recomputed = estimate_memory(
@@ -627,40 +640,210 @@ class KvCacheTypeTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "fallback heuristic"):
             memory_for_cache_type(fallback, from_cache_type="f16", to_cache_type="q8_0")
 
-    def test_an_unmeasured_architecture_plans_with_f16(self) -> None:
-        # The safe default must win for anything not in the allowlist, including
-        # an architecture string we have never seen.
-        self.assertEqual(default_cache_type("glm-dsa"), "f16")
-        self.assertEqual(default_cache_type("deepseek4"), "f16")
-        self.assertEqual(default_cache_type("some-future-arch"), "f16")
-        self.assertEqual(default_cache_type(None), "f16")
-        self.assertEqual(default_cache_type(""), "f16")
+    def test_standard_architectures_default_to_q8_kv_cache(self) -> None:
+        for architecture in ("llama", "qwen35", "muse-glimmer", "inkling2_loop", "nemochonk", "ergo", "mimo2", "some-future-arch", None, ""):
+            self.assertEqual(default_cache_type(architecture), "q8_0")
 
-    def test_mla_architectures_are_never_allowlisted(self) -> None:
-        # These compress KV in the attention design itself; quantizing on top
-        # is unmeasured, so they must not be added without a bake-off.
-        for architecture in ("deepseek2", "deepseek32", "deepseek4", "glm-dsa"):
-            self.assertNotIn(architecture, QUANTIZED_KV_ARCHITECTURES)
+    def test_mla_and_unaligned_head_dims_stay_on_f16(self) -> None:
+        for architecture in ("deepseek2", "deepseek32", "deepseek4", "deepseek41", "glm-dsa", "kimi-k3", "glm5next", "glm5-next", "mistral-large4"):
+            self.assertIn(architecture, F16_KV_ARCHITECTURES)
             self.assertEqual(default_cache_type(architecture), "f16")
+            tuned = tuning_for_architecture(self._tuning(), architecture)
+            self.assertEqual((tuned.cache_type_k, tuned.cache_type_v), ("f16", "f16"))
 
-    def test_an_allowlisted_architecture_plans_with_the_measured_type(self) -> None:
-        with patch(
-            "llm_launchpad.core.llamacpp_planner.QUANTIZED_KV_ARCHITECTURES",
-            frozenset({"qwen35"}),
-        ):
-            self.assertEqual(default_cache_type("qwen35"), "q8_0")
-            self.assertEqual(default_cache_type("QWEN35"), "q8_0")
-            self.assertEqual(default_cache_type("qwen3next"), "f16")
+        mla_layout = GgufServingMetadata(architecture="future-mla", attention_key_length_mla=192)
+        self.assertEqual(default_cache_type("future-mla", layout=mla_layout), "f16")
+
+        odd_head = GgufServingMetadata(architecture="odd-gqa", attention_key_length=80, attention_value_length=80)
+        self.assertEqual(default_cache_type("odd-gqa", layout=odd_head), "f16")
+        tuned_odd = tuning_for_architecture(self._tuning(), "odd-gqa", layout=odd_head)
+        self.assertEqual((tuned_odd.cache_type_k, tuned_odd.cache_type_v), ("f16", "f16"))
+
+    def test_tuning_for_architecture_preserves_explicit_f16_or_q4_overrides(self) -> None:
+        explicit_f16 = with_cache_type(self._tuning(), "f16")
+        self.assertEqual(
+            tuning_for_architecture(explicit_f16, "muse-glimmer").cache_type_k,
+            "f16",
+        )
+        explicit_q4 = with_cache_type(self._tuning(), "q4_0")
+        self.assertEqual(
+            tuning_for_architecture(explicit_q4, "muse-glimmer").cache_type_k,
+            "q4_0",
+        )
 
     def test_compiled_args_carry_the_selected_cache_type(self) -> None:
         args = compile_server_args(
             serving_requirements(262144),
-            with_cache_type(self._tuning(), "q8_0"),
+            self._tuning(),
         )
 
         self.assertIn("--cache-type-k", args)
         self.assertEqual(args[args.index("--cache-type-k") + 1], "q8_0")
         self.assertEqual(args[args.index("--cache-type-v") + 1], "q8_0")
+
+
+class MetadataDrivenHybridAndSwaPlannerTests(unittest.TestCase):
+    """Metadata-driven SWA, SSM hybrid, and inkling2_loop KV cache accounting."""
+
+    def test_inkling2_loop_expands_core_loop_passes_without_inflating_all_layers(self) -> None:
+        pattern = (True, True, True, True, True, False) * 4
+        layout = GgufServingMetadata(
+            architecture="inkling2_loop",
+            context_length=1_048_576,
+            block_count=24,
+            embedding_length=2304,
+            attention_head_count=24,
+            attention_head_count_kv_by_layer=(8,) * 24,
+            attention_key_length=128,
+            attention_value_length=128,
+            attention_key_length_swa=128,
+            attention_value_length_swa=128,
+            sliding_window=1024,
+            sliding_window_pattern=pattern,
+            shortconv_cache_length=4,
+            loop_start=6,
+            loop_end=18,
+            loop_count=3,
+        )
+        metadata = GgufQuantMetadata([], {}, architecture="inkling2_loop", block_count=24, serving_metadata=layout)
+        req = serving_requirements(1_048_576)
+
+        f16 = estimate_memory(
+            metadata, weights_gb=16.42, requirements=req,
+            tuning=with_cache_type(tuning_for_objective(ServingObjective.GENERAL_PURPOSE), "f16"),
+        )
+        q8 = estimate_memory(
+            metadata, weights_gb=16.42, requirements=req,
+            tuning=tuning_for_objective(ServingObjective.GENERAL_PURPOSE),
+        )
+
+        self.assertEqual(f16.source, "gguf-metadata")
+        self.assertEqual(len(f16.layer_cache_bytes), 24)
+        # 4 physical global layers with 2 inside the 3-pass core => 8 global KV streams (~32 GiB in f16).
+        self.assertGreater(f16.kv_cache_gb, 32.0)
+        self.assertLess(f16.kv_cache_gb, 33.5)
+        # q8_0 cuts 1M-ctx Inkling-2-Mini KV down to ~17.4 GiB so it fits on a single 48 GiB GPU.
+        self.assertGreater(q8.kv_cache_gb, 17.0)
+        self.assertLess(q8.kv_cache_gb, 18.0)
+        self.assertTrue(memory_fits_device(memory_on_topology(q8, 1, 48.0), 48.0))
+        # Looped core global layer (index 11) carries 3x the cache of prelude global layer (index 5).
+        self.assertEqual(f16.layer_cache_bytes[11], f16.layer_cache_bytes[5] * 3)
+
+        # Missing loop metadata must fall back conservatively rather than under-budgeting.
+        missing_loop = replace(layout, loop_count=None)
+        fallback = estimate_memory(
+            GgufQuantMetadata([], {}, architecture="inkling2_loop", block_count=24, serving_metadata=missing_loop),
+            weights_gb=16.42, requirements=req,
+            tuning=with_cache_type(tuning_for_objective(ServingObjective.GENERAL_PURPOSE), "f16"),
+        )
+        self.assertEqual(fallback.source, "conservative-fallback")
+        self.assertGreater(fallback.kv_cache_gb, 90.0)
+
+    def test_nemochonk_uses_householder_ssm_and_indexer_without_fallback(self) -> None:
+        kv_heads = (0, 0, 0, 1) * 10  # NemoChonk-Nano: 40 blocks, 30 recurrent, 10 attention
+        layout = GgufServingMetadata(
+            architecture="nemochonk",
+            context_length=1_048_576,
+            block_count=40,
+            embedding_length=3584,
+            attention_head_count=32,
+            attention_head_count_kv_by_layer=kv_heads,
+            attention_key_length=256,
+            attention_value_length=256,
+            indexer_key_length=128,
+            ssm_conv_kernel=4,
+            ssm_inner_size=1536,
+            ssm_state_size=128,
+            ssm_group_count=24,
+        )
+        metadata = GgufQuantMetadata([], {}, architecture="nemochonk", block_count=40, serving_metadata=layout)
+        req = serving_requirements(1_048_576)
+        q8 = estimate_memory(
+            metadata, weights_gb=49.7, requirements=req,
+            tuning=tuning_for_objective(ServingObjective.GENERAL_PURPOSE),
+        )
+        self.assertEqual(q8.source, "gguf-hybrid-metadata")
+        # 10 attention layers * (256+256+128) in q8_0 + 30 recurrent states << old 159.1 GiB fallback.
+        self.assertGreater(q8.kv_cache_gb, 6.5)
+        self.assertLess(q8.kv_cache_gb, 8.0)
+        # Sparse indexer adds 5 extra attention mask planes (6 planes total => 6 GiB at 1M ctx, ubatch 512).
+        self.assertAlmostEqual(q8.attention_scratch_gb, 6.0, places=2)
+        self.assertTrue(memory_fits_device(memory_on_topology(q8, 1, 80.0), 80.0))
+
+    def test_unseen_future_swa_and_ssm_architectures_plan_from_gguf_metadata(self) -> None:
+        future_swa = GgufServingMetadata(
+            architecture="future-swa-2027",
+            context_length=1_048_576,
+            block_count=64,
+            embedding_length=8192,
+            attention_head_count=64,
+            attention_head_count_kv=8,
+            attention_key_length=128,
+            attention_value_length=128,
+            sliding_window=512,
+            sliding_window_pattern=(True, True, True, False) * 16,
+        )
+        swa_mem = estimate_memory(
+            GgufQuantMetadata([], {}, architecture="future-swa-2027", block_count=64, serving_metadata=future_swa),
+            weights_gb=40.0,
+            requirements=serving_requirements(1_048_576),
+            tuning=with_cache_type(tuning_for_objective(ServingObjective.GENERAL_PURPOSE), "f16"),
+        )
+        self.assertEqual(swa_mem.source, "gguf-metadata")
+        # 16 full layers * 4 GiB + 48 tiny SWA layers ≈ 64.5 GiB (vs 256 GiB if all 64 layers were full).
+        self.assertGreater(swa_mem.kv_cache_gb, 64.0)
+        self.assertLess(swa_mem.kv_cache_gb, 66.0)
+
+        future_ssm = GgufServingMetadata(
+            architecture="future-ssm-2027",
+            context_length=1_048_576,
+            block_count=16,
+            embedding_length=2048,
+            attention_head_count=16,
+            attention_head_count_kv_by_layer=(0, 0, 0, 4) * 4,
+            attention_key_length=128,
+            attention_value_length=128,
+            ssm_conv_kernel=4,
+            ssm_inner_size=2048,
+            ssm_state_size=128,
+            ssm_group_count=8,
+        )
+        ssm_mem = estimate_memory(
+            GgufQuantMetadata([], {}, architecture="future-ssm-2027", block_count=16, serving_metadata=future_ssm),
+            weights_gb=20.0,
+            requirements=serving_requirements(1_048_576),
+            tuning=with_cache_type(tuning_for_objective(ServingObjective.GENERAL_PURPOSE), "f16"),
+        )
+        self.assertEqual(ssm_mem.source, "gguf-hybrid-metadata")
+        # 4 full attention layers * 2 GiB + 12 small SSM states ≈ 8.05 GiB.
+        self.assertGreater(ssm_mem.kv_cache_gb, 8.0)
+        self.assertLess(ssm_mem.kv_cache_gb, 9.0)
+
+    def test_deepseek41_sliding_window_is_not_treated_as_standard_iswa(self) -> None:
+        layout = GgufServingMetadata(
+            architecture="deepseek41",
+            context_length=1_048_576,
+            block_count=40,
+            embedding_length=5120,
+            attention_head_count=64,
+            attention_head_count_kv=1,
+            attention_key_length=512,
+            attention_value_length=512,
+            sliding_window=128,
+            sliding_window_pattern=(True,) * 40,
+        )
+        mem = estimate_memory(
+            GgufQuantMetadata([], {}, architecture="deepseek41", block_count=40, serving_metadata=layout),
+            weights_gb=200.0,
+            requirements=serving_requirements(1_048_576),
+            tuning=tuning_for_architecture(
+                tuning_for_objective(ServingObjective.GENERAL_PURPOSE),
+                "deepseek41",
+                layout=layout,
+            ),
+        )
+        # All 40 layers at f16 1*512 K+V => 80 GiB (not shrunk by standard SWA).
+        self.assertAlmostEqual(mem.kv_cache_gb, 80.0, places=2)
 
 
 if __name__ == "__main__":
@@ -699,3 +882,66 @@ class TopologyEstimateTests(unittest.TestCase):
         )
         self.assertTrue(points)
         self.assertFalse(any(point.measured for point in points))
+
+    def test_qwen4exp_flash_attention_skips_dense_sparse_mask_planes(self) -> None:
+        layout = GgufServingMetadata(
+            architecture="qwen4exp",
+            context_length=1_048_576,
+            block_count=41,
+            embedding_length=2048,
+            attention_head_count=16,
+            attention_head_count_kv=2,
+            attention_key_length=256,
+            attention_value_length=256,
+            attention_head_count_kv_by_layer=tuple(
+                2 if (i + 1) % 4 == 0 or i == 40 else 0 for i in range(41)
+            ),
+            ssm_conv_kernel=4,
+            ssm_inner_size=4096,
+            ssm_state_size=128,
+            ssm_group_count=16,
+            indexer_key_length=128,
+            indexer_kpool=16,
+            nextn_predict_layers=1,
+            expert_count=256,
+            expert_used_count=8,
+        )
+        meta = GgufQuantMetadata([], {}, architecture="qwen4exp", block_count=41, serving_metadata=layout)
+        req = serving_requirements(1_048_576)
+        fa_on = estimate_memory(
+            meta, weights_gb=23.02, requirements=req,
+            tuning=RuntimeTuning(flash_attention=True, ubatch_size=512, cache_type_k="q8_0", cache_type_v="q8_0"),
+        )
+        # 1,048,576 * 512 * 2 bytes (1 f16 mask plane) = 1.0 GiB, not 6.0 GiB.
+        self.assertAlmostEqual(fa_on.attention_scratch_gb, 1.0, places=2)
+        self.assertIsNotNone(fa_on.active_weights_gb)
+        assert fa_on.active_weights_gb is not None
+        self.assertLess(fa_on.active_weights_gb, 4.0)
+        # Fits on a single 48 GiB GPU at full 1M context once PLE is excluded from VRAM.
+        self.assertLess(max(fa_on.per_device_required_gb), 46.0)
+
+        # Without flash attention, dense mask planes + scores still apply.
+        fa_off = estimate_memory(
+            meta, weights_gb=23.02, requirements=req,
+            tuning=RuntimeTuning(flash_attention=False, ubatch_size=64, cache_type_k="f16", cache_type_v="f16"),
+        )
+        self.assertGreater(fa_off.attention_scratch_gb, fa_on.attention_scratch_gb)
+
+    def test_vast_gpu_bandwidth_index_and_moe_active_weight_speed_scaling(self) -> None:
+        tuning = RuntimeTuning(parallel_slots=4)
+
+        def _c1(gpu: str, *, active: float | None = None) -> float:
+            pts = predict_performance(
+                weights_gb=23.0, gpu_type=gpu, gpu_count=1,
+                tuning=tuning, price_per_hour_usd=1.0, active_weights_gb=active,
+            )
+            return next(p.output_tokens_per_second for p in pts if p.concurrency == 1) or 0.0
+
+        self.assertGreater(_c1("RTX 5090"), _c1("RTX 4090"))
+        self.assertGreater(_c1("RTX 4090"), _c1("RTX A6000"))
+        self.assertGreater(_c1("RTX A6000"), _c1("L4"))
+        self.assertGreater(_c1("RTX PRO 6000 Blackwell Workstation Edition"), _c1("RTX 4090"))
+        self.assertEqual(_c1("RTX PRO 6000 WS"), _c1("RTX-PRO-6000"))
+        self.assertEqual(_c1("H100 SXM"), _c1("H100"))
+        self.assertEqual(_c1("H200 NVL"), _c1("H200"))
+        self.assertGreater(_c1("RTX A6000", active=3.4), _c1("RTX A6000") * 4.0)

@@ -5,6 +5,8 @@ from __future__ import annotations
 from dataclasses import replace
 from functools import lru_cache
 import math
+import os
+import re
 from typing import Any
 
 from ..protocol.enums import BackendType, BillingModel, ComputeProvider, QuoteAvailability
@@ -15,11 +17,52 @@ from .quick_deploy import QuickDeployModel, QuickDeployProfile, quick_deploy_rec
 from .inference_options import COMPARISON_RENT_HOURS, COST_SCENARIO_WORKDAY, evaluate_quote_cost
 from .runtime_support import load_llamacpp_support_manifest
 from .modal_gpu import modal_gpu_capacity_gib
-from .vast_runtime import VAST_MAX_GPU_COUNT, VAST_MIN_COMPUTE_CAPABILITY, VAST_MIN_CUDA_VERSION
+from .vast_runtime import VAST_MAX_GPU_COUNT, VAST_MIN_CUDA_VERSION
 from .vast_startup_history import (
     load_vast_startup_history,
     machine_startup_stats,
 )
+
+# Fast Deploy targets interactive LLM serving with FlashAttention and tensor
+# cores: Turing (sm_75) and newer. Keep VAST_MIN_COMPUTE_CAPABILITY at 5.0 in
+# vast_runtime for manual deploys while filtering out legacy/mining SKUs and
+# HF-throttled Mainland China hosts from automated marketplace rankings.
+VAST_FAST_DEPLOY_MIN_COMPUTE_CAPABILITY = 7.5
+# Baseline CUDA driver/host framebuffer reservation observed on idle NVIDIA
+# marketplace cards (e.g. ~0.5-0.6 GiB between nvidia-smi memory.total and
+# memory.free on RTX 5090D / RTX 4090D). Accounting for it before rental stops
+# plans within 0.5 GiB of total VRAM from renting and failing pre-start checks.
+VAST_DRIVER_OVERHEAD_GIB = 0.6
+# Exclude ultra-slow residential links (< 250 Mbps when reported) so a 30+ GB
+# model does not burn 20-45 minutes of billed rent waiting on download. Override
+# with LLM_LAUNCHPAD_VAST_MIN_MBPS (set 0 to disable).
+VAST_MIN_DOWNLOAD_MBPS = 250.0
+_EXCLUDED_VAST_GPU_RE = re.compile(r"^(?:nvidia\s+)?cmp\b", re.IGNORECASE)
+
+
+def _vast_cn_allowed() -> bool:
+    return os.environ.get("LLM_LAUNCHPAD_VAST_ALLOW_CN", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
+def _vast_min_download_mbps() -> float:
+    raw = os.environ.get("LLM_LAUNCHPAD_VAST_MIN_MBPS", "").strip()
+    if not raw:
+        return VAST_MIN_DOWNLOAD_MBPS
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return VAST_MIN_DOWNLOAD_MBPS
+
+
+def _is_excluded_vast_gpu(gpu_type: str | None) -> bool:
+    return bool(_EXCLUDED_VAST_GPU_RE.match((gpu_type or "").strip()))
+
+
+def _is_mainland_china_location(location: str | None) -> bool:
+    normalized = (location or "").strip().upper()
+    return normalized == "CN" or normalized.endswith(", CN") or normalized.endswith(",CN")
 
 
 def vast_first_hour_cost_usd(costs: OfferCostBreakdown, download_gb: float) -> float | None:
@@ -51,8 +94,15 @@ def vast_gpu_label(offer: VastOffer) -> str:
 
 
 def vast_gpu_capacity_gib(offer: VastOffer) -> float:
-    """Use the reported MiB and bound known SKUs by their typical framebuffer."""
-    return min(offer.gpu_memory_gib, modal_gpu_capacity_gib(offer.gpu_type) or offer.gpu_memory_gib)
+    """Use the reported MiB, bound by SKU framebuffer, or minus driver overhead on consumer GPUs."""
+    known = modal_gpu_capacity_gib(offer.gpu_type)
+    if known is not None:
+        return min(offer.gpu_memory_gib, known)
+    return (
+        max(0.0, offer.gpu_memory_gib - VAST_DRIVER_OVERHEAD_GIB)
+        if offer.gpu_memory_gib > 4.0
+        else offer.gpu_memory_gib
+    )
 
 
 def vast_offer_is_rentable(offer: VastOffer) -> bool:
@@ -69,8 +119,13 @@ def vast_offer_is_rentable(offer: VastOffer) -> bool:
     )
 
 
-def _vast_offer_meets_runtime_floors(offer: VastOffer) -> bool:
-    """Whether a host clears the model-independent runtime floors.
+def _vast_offer_meets_runtime_floors(
+    offer: VastOffer,
+    *,
+    allow_cn: bool | None = None,
+    min_mbps: float | None = None,
+) -> bool:
+    """Whether a host clears the model-independent Fast Deploy runtime floors.
 
     This is the eligibility subset of ``vast_offer_is_rentable`` that does not
     depend on pricing. It must run *before* cheapest-offer selection: picking
@@ -78,11 +133,16 @@ def _vast_offer_meets_runtime_floors(offer: VastOffer) -> bool:
     lets a cheaper incompatible host shadow a slightly more expensive host
     that could actually serve the model.
     """
+    cn_ok = _vast_cn_allowed() if allow_cn is None else allow_cn
+    mbps_floor = _vast_min_download_mbps() if min_mbps is None else min_mbps
     return (
         1 <= offer.gpu_count <= VAST_MAX_GPU_COUNT
         and offer.cuda_max_good is not None and offer.cuda_max_good >= VAST_MIN_CUDA_VERSION
         and offer.compute_capability is not None
-        and offer.compute_capability >= VAST_MIN_COMPUTE_CAPABILITY
+        and offer.compute_capability >= VAST_FAST_DEPLOY_MIN_COMPUTE_CAPABILITY
+        and not _is_excluded_vast_gpu(offer.gpu_type)
+        and (cn_ok or not _is_mainland_china_location(offer.location))
+        and (offer.inet_down_mbps is None or offer.inet_down_mbps >= mbps_floor)
     )
 
 
@@ -94,6 +154,14 @@ def vast_plan_for_offer(row: VastModelOffer, profile: QuickDeployProfile) -> Inf
     # no offer can serve it however capable the hardware is.
     if manifest.build_recipe or not vast_offer_is_rentable(row.offer) or price is None or not math.isfinite(price) or price <= 0:
         return None
+    single_tps = max(
+        (
+            point.output_tokens_per_second or 0.0
+            for point in row.assessment.performance
+            if point.concurrency == 1
+        ),
+        default=0.0,
+    ) or None
     quote = ProviderQuote(
         id=row.id.replace(":comparison:", ":deploy:"), recipe_id=row.recipe.id,
         # Modal and Prime quotes carry this, and the deploy screen resolves a
@@ -106,6 +174,7 @@ def vast_plan_for_offer(row: VastModelOffer, profile: QuickDeployProfile) -> Inf
         price_per_hour_usd=price, billing_model=BillingModel.PROVISIONED,
         availability=QuoteAvailability.AVAILABLE, region=row.offer.location,
         security="datacenter" if row.offer.datacenter else "verified marketplace",
+        estimated_output_tokens_per_second=single_tps,
         provider_options=VastProviderOptions(
             row.offer.id, row.disk_gb, price, row.offer.machine_id, row.offer.gpu_count,
             max_first_hour_cost_usd=vast_first_hour_cost_usd(row.costs, row.download_gb),
@@ -121,11 +190,13 @@ def vast_plan_for_offer(row: VastModelOffer, profile: QuickDeployProfile) -> Inf
     return InferencePlan(
         recipe=row.recipe, quote=quote, assessment=row.assessment,
         estimated_monthly_cost_usd=evaluation.estimated_monthly_cost_usd,
+        estimated_cost_per_million_output_tokens_usd=(
+            evaluation.estimated_cost_per_million_output_tokens_usd
+        ),
         cost=evaluation,
     )
 
 
-@lru_cache(maxsize=128)
 def deployable_vast_offers(
     model: QuickDeployModel,
     offers: tuple[VastOffer, ...],
@@ -135,9 +206,19 @@ def deployable_vast_offers(
     Fast Deploy showed every memory-fitting offer and labelled the unrentable
     ones, which advertised prices and GPU types that led nowhere.
     """
+    return _deployable_vast_offers_cached(model, offers, _vast_cn_allowed(), _vast_min_download_mbps())
+
+
+@lru_cache(maxsize=128)
+def _deployable_vast_offers_cached(
+    model: QuickDeployModel,
+    offers: tuple[VastOffer, ...],
+    allow_cn: bool,
+    min_mbps: float,
+) -> tuple[VastModelOffer, ...]:
     profiles = {quick_deploy_recipe(profile).id: profile for profile in model.profiles}
     return tuple(
-        row for row in vast_offers_for_model(model, offers)
+        row for row in _vast_offers_for_model_cached(model, offers, allow_cn, min_mbps)
         if row.recipe.id in profiles
         and vast_plan_for_offer(row, profiles[row.recipe.id]) is not None
     )
@@ -158,7 +239,6 @@ def _costs_for_disk(offer: VastOffer, disk_gb: int) -> OfferCostBreakdown:
     return replace(costs, disk_per_hour_usd=disk, total_per_hour_usd=total)
 
 
-@lru_cache(maxsize=128)
 def vast_offers_for_model(
     model: QuickDeployModel,
     offers: tuple[VastOffer, ...],
@@ -168,6 +248,16 @@ def vast_offers_for_model(
     These comparisons do not certify the host, runtime, or endpoint transport.
     Incomplete model metadata cannot establish a fit and is excluded.
     """
+    return _vast_offers_for_model_cached(model, offers, _vast_cn_allowed(), _vast_min_download_mbps())
+
+
+@lru_cache(maxsize=128)
+def _vast_offers_for_model_cached(
+    model: QuickDeployModel,
+    offers: tuple[VastOffer, ...],
+    allow_cn: bool,
+    min_mbps: float,
+) -> tuple[VastModelOffer, ...]:
     result: list[VastModelOffer] = []
     seen_recipes: set[str] = set()
     for profile in model.profiles:
@@ -190,7 +280,7 @@ def vast_offers_for_model(
         required_disk = max(100, math.ceil(download_gb * 1.1 + 10))
         grouped: dict[tuple[str, int, float], tuple[VastOffer, int, OfferCostBreakdown]] = {}
         for offer in offers:
-            if not _vast_offer_meets_runtime_floors(offer):
+            if not _vast_offer_meets_runtime_floors(offer, allow_cn=allow_cn, min_mbps=min_mbps):
                 # Skip hosts that can never run the pinned runtime before
                 # price selection: an incompatible host must not shadow the
                 # cheapest eligible host of the same topology.
@@ -203,7 +293,8 @@ def vast_offers_for_model(
             shape = (offer.gpu_type, offer.gpu_count, offer.gpu_memory_gib)
             existing = grouped.get(shape)
             if existing is None or (
-                 (_cost_rank(costs, download_gb), offer.id) < (_cost_rank(existing[2], download_gb), existing[0].id)
+                (_cost_rank(costs, download_gb), -(offer.inet_down_mbps or 0.0), offer.id)
+                < (_cost_rank(existing[2], download_gb), -(existing[0].inet_down_mbps or 0.0), existing[0].id)
             ):
                 grouped[shape] = (offer, disk, costs)
         for offer, disk, costs in grouped.values():

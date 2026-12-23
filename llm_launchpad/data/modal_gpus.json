@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-12-22",
+  "source": "Modal published per-second GPU rates (fallback/offline catalog; overrides scraping fragility)",
+  "gpus": {
+    "T4": {"vram_gb": 16.0, "hourly_usd": 0.59},
+    "L4": {"vram_gb": 24.0, "hourly_usd": 0.80},
+    "A10": {"vram_gb": 24.0, "hourly_usd": 1.10},
+    "L40S": {"vram_gb": 48.0, "hourly_usd": 1.95},
+    "A100-40GB": {"vram_gb": 40.0, "hourly_usd": 2.10},
+    "A100-80GB": {"vram_gb": 80.0, "hourly_usd": 2.50},
+    "RTX-PRO-6000": {"vram_gb": 96.0, "hourly_usd": 3.03},
+    "H100": {"vram_gb": 80.0, "hourly_usd": 3.95},
+    "H200": {"vram_gb": 141.0, "hourly_usd": 4.54},
+    "B200": {"vram_gb": 180.0, "hourly_usd": 6.25}
+  }
+}

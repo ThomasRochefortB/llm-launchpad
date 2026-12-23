@@ -37,6 +37,7 @@ from .hf_models import (
     fetch_gguf_quant_metadata,
     fetch_model_max_context,
     gguf_metadata_for_artifact,
+    host_resident_ple_bytes,
     list_llamacpp_candidates,
 )
 from .modal_gpu import (
@@ -1736,7 +1737,7 @@ def attach_quick_deploy_mtp_recommendations(
             continue
         requirements = profile.serving_requirements or serving_requirements(profile.max_context_tokens)
         tuning = tuning_for_objective(requirements.objective, speculative_decoding=recommendation)
-        tuning = tuning_for_architecture(tuning, metadata.architecture)
+        tuning = tuning_for_architecture(tuning, metadata.architecture, layout=metadata.serving_metadata)
         tuning = tuning_for_attention_scratch(
             tuning,
             context_tokens=requirements.context_tokens,
@@ -2098,12 +2099,16 @@ def _profiles_for_quant(
     include_unplaced: bool = False,
 ) -> list[QuickDeployProfile]:
     artifact = (metadata.artifacts_by_quant or {}).get(_quant_key(quant))
-    weights_gb = bytes_to_gib(artifact.size_bytes) if artifact else _required_vram_for_quant(metadata, quant)
+    if artifact is not None:
+        ple_bytes = host_resident_ple_bytes(repo_id, metadata.architecture, artifact)
+        weights_gb = bytes_to_gib(max(1, artifact.size_bytes - ple_bytes))
+    else:
+        weights_gb = _required_vram_for_quant(metadata, quant)
     if weights_gb is None:
         return []
     requirements = serving_requirements(context_tokens, objective=ServingObjective.GENERAL_PURPOSE)
     runtime_tuning = tuning_for_objective(requirements.objective, speculative_decoding=speculative_decoding)
-    runtime_tuning = tuning_for_architecture(runtime_tuning, metadata.architecture)
+    runtime_tuning = tuning_for_architecture(runtime_tuning, metadata.architecture, layout=metadata.serving_metadata)
     runtime_tuning = tuning_for_attention_scratch(
         runtime_tuning,
         context_tokens=requirements.context_tokens,

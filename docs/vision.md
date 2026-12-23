@@ -86,8 +86,11 @@ quantization lists shown in the model pickers.
 
 ## vLLM
 
-Every provider serves vLLM `v0.19.1`. Image requests use vLLM's native
-multimodal path, controlled by two vLLM-specific options:
+Modal and Prime serve `vllm/vllm-openai:v0.19.1`; Vast serves a digest-pinned
+CUDA 13 image (`vllm_runtime` in `llm_launchpad/data/vast_runtime.json`,
+pre-baked with SSH via `llm_launchpad/data/launchpad_vllm_ssh.dockerfile`).
+Image requests use vLLM's native multimodal path, controlled by two
+vLLM-specific options:
 
 - `--image-limit` — maximum images per prompt (default `1`).
 - `--mm-processor-kwargs` — a JSON object forwarded to the image processor.

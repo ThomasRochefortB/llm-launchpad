@@ -20,49 +20,26 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 
-# Runtime dependencies for the CLI, TUI, and compute-provider integrations
+# Runtime dependencies for the CLI, TUI, local gateway, and compute-provider integrations
 dependencies = [
   "modal>=1.3.3",
   "coolname>=2.2.0",
-  # Prime support talks to the REST API directly; `prime-auth login` writes
-  # ~/.prime/config.json, so the Prime CLI package (which pinned Typer
-  # below 0.26) is no longer a dependency.
   "typer>=0.12.3",
   "rich>=13.7.1",
   "textual>=3.0.0",
   "requests>=2.32.0",
   "huggingface_hub>=0.26.2",
-  # Security floors for the provider dependency chain. Keep these in wheel
-  # metadata so installs cannot reuse vulnerable transitive versions.
+  # Local gateway daemon + built-in async streaming benchmark
   "aiohttp>=3.14.4,<4",
+  # Security floors for transitive runtime dependencies
   "certifi>=2026.10.19",
-  "datasets>=5.0.1,<6",
   "filelock>=4.2.1,<5",
-  "fsspec>=2026.6.0",
-  "mcp>=1.30.0,<3",
-  "opentelemetry-api>=1.45.1,<2",
-  "PyJWT>=2.15.1,<3",
   "urllib3>=2.8.0,<3",
-  # orjson (pulled in transitively by prime -> prime-traces) has unpatched
-  # critical vulnerabilities (PYSEC-2026-4403..4406 / CVE-2026-111182): no
-  # fixed release exists and the maintainer is unresponsive. meteorjson is
-  # Trail of Bits' patched, API-compatible fork; its [orjson] extra installs
-  # an import shim so prime-traces' `import orjson` keeps working, and the
-  # [tool.uv] exclude-dependencies setting below keeps orjson out of the lock.
-  # Drop both once prime-traces no longer depends on orjson.
-  "meteorjson[orjson]>=3.13.0",
 ]
-
-[project.optional-dependencies]
-# Keep the extra name compatible, but do not install AIPerf until it drops
-# its `huggingface-hub<2.0` pin: this project uses huggingface-hub 2.x, and
-# aiperf 0.15 still requires <2.0 (its Pillow pin is fixed at ~=13.0.0).
-# CLI/TUI benchmarking is disabled too; the command construction and summary
-# parsing in core/benchmark.py are kept for re-enablement.
-benchmark = []
 
 [project.scripts]
 llm-launchpad = "llm_launchpad.cli.main:main"
+launchpad = "llm_launchpad.cli.main:main"
 modal = "modal.__main__:main"
 
 [project.urls]
@@ -74,7 +51,21 @@ Changelog = "https://github.com/ThomasRochefortB/llm-launchpad/blob/main/CHANGEL
 Security = "https://github.com/ThomasRochefortB/llm-launchpad/blob/main/SECURITY.md"
 
 [tool.setuptools]
-packages = ["llm_launchpad", "llm_launchpad.backends", "llm_launchpad.cli", "llm_launchpad.core", "llm_launchpad.data", "llm_launchpad.protocol", "llm_launchpad.tui", "llm_launchpad.tui.screens", "llm_launchpad.tui.widgets"]
+packages = [
+    "llm_launchpad",
+    "llm_launchpad.backends",
+    "llm_launchpad.cli",
+    "llm_launchpad.clients",
+    "llm_launchpad.core",
+    "llm_launchpad.data",
+    "llm_launchpad.engines",
+    "llm_launchpad.gateway",
+    "llm_launchpad.protocol",
+    "llm_launchpad.providers",
+    "llm_launchpad.tui",
+    "llm_launchpad.tui.screens",
+    "llm_launchpad.tui.widgets",
+]
 
 [tool.setuptools.dynamic]
 version = { attr = "llm_launchpad._version.__version__" }
@@ -91,11 +82,6 @@ dev = [
     "ruff>=0.11.0",
     "ty>=0.0.17",
 ]
-
-[tool.uv]
-# Keep the vulnerable orjson out of the lockfile entirely; the
-# meteorjson[orjson] shim above provides the `orjson` module at runtime.
-exclude-dependencies = ["orjson"]
 
 [tool.pytest.ini_options]
 addopts = [

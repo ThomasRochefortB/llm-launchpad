@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from importlib import resources
 import json
+import os
 import shlex
 import time
 
@@ -283,17 +284,32 @@ def vast_refusal(config: DeploymentConfig) -> str | None:
 
 
 def vast_runtime(config: DeploymentConfig) -> VastRuntime:
-    """Resolve a digest-pinned runtime before allocating a rental."""
+    """Resolve a digest-pinned (or explicitly overridden) runtime before renting."""
     from .providers import refuse
 
     reason = refuse(config)
     if reason:
         raise ValueError(reason)
     if config.backend == BackendType.VLLM:
-        return load_vast_runtime(BackendType.VLLM)
+        base = load_vast_runtime(BackendType.VLLM)
+        override = (
+            os.environ.get("LLM_LAUNCHPAD_VAST_VLLM_IMAGE", "").strip()
+            or os.environ.get("LLM_LAUNCHPAD_RUNTIME_IMAGE", "").strip()
+        )
+        if override:
+            return VastRuntime(
+                image=override,
+                min_cuda_version=base.min_cuda_version,
+                min_compute_capability=base.min_compute_capability,
+            )
+        return base
     manifest = load_llamacpp_support_manifest(config.gguf_architecture)
+    override = (
+        os.environ.get("LLM_LAUNCHPAD_VAST_LLAMACPP_IMAGE", "").strip()
+        or os.environ.get("LLM_LAUNCHPAD_RUNTIME_IMAGE", "").strip()
+    )
     return VastRuntime(
-        image=manifest.image_ref.split("@")[0] + "@" + manifest.image_digest,
+        image=override or (manifest.image_ref.split("@")[0] + "@" + manifest.image_digest),
         min_cuda_version=VAST_MIN_CUDA_VERSION,
         min_compute_capability=VAST_MIN_COMPUTE_CAPABILITY,
     )

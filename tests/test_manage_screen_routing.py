@@ -149,8 +149,11 @@ class ManageScreenRoutingTests(unittest.IsolatedAsyncioTestCase):
             assert isinstance(screen, ManageScreen)
             screen.action_benchmark_selected()
             await pilot.pause()
-            self.assertIs(app.screen, screen)
-            self.assertEqual(app.benchmark_calls, [])
+            self.assertIsInstance(app.screen, BenchmarkOptionsScreen)
+            assert isinstance(app.screen, BenchmarkOptionsScreen)
+            self.assertIs(app.screen.endpoint, second)
+            app.pop_screen()
+            await pilot.pause()
 
             screen = app.screen
             assert isinstance(screen, ManageScreen)
@@ -314,7 +317,7 @@ class ManageScreenRoutingTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(
             app.benchmark_calls,
-            [(endpoint, "1,2,4,8,16", None, 550, 256, "gpt2", None)],
+            [(endpoint, "1,2,4,8", None, 550, 128, "gpt2", None)],
         )
 
     async def test_stop_confirmation_is_arrow_navigable_and_defaults_to_cancel(self) -> None:

@@ -1,0 +1,205 @@
+"""Shared OpenSSH + Docker container driver for BYO-SSH, Prime, and Vast hosts."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+import shlex
+import socket
+import subprocess
+
+from ..core.vast_runtime import GpuDevice, GPU_INVENTORY_COMMAND, parse_gpu_inventory
+
+
+class SshDriverError(RuntimeError):
+    """Raised when an SSH or remote Docker command fails."""
+
+
+@dataclass(frozen=True)
+class SshTarget:
+    """Connection parameters for any SSH-accessible GPU machine."""
+
+    target: str  # e.g. "ubuntu@10.0.0.5" or an alias in ~/.ssh/config
+    port: int = 22
+    identity_file: str | None = None
+    control_dir: Path | None = None
+    docker_bin: str = "docker"
+
+
+def pick_free_loopback_port() -> int:
+    """Allocate an unused local TCP port on 127.0.0.1."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def is_loopback_port_open(port: int, *, timeout: float = 0.4) -> bool:
+    """Return True when something is accepting TCP connections on 127.0.0.1:port."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+class SshContainerDriver:
+    """Manage GPU discovery, env-file secrets, Docker containers, and tunnels over SSH."""
+
+    def __init__(self, target: SshTarget) -> None:
+        self.target = target
+
+    @property
+    def control_socket(self) -> Path | None:
+        if self.target.control_dir is None:
+            return None
+        return self.target.control_dir / "control.sock"
+
+    def base_ssh_args(self) -> list[str]:
+        args = [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ServerAliveCountMax=3",
+            "-o",
+            "StrictHostKeyChecking=accept-new",
+        ]
+        if self.target.port and self.target.port != 22:
+            args.extend(["-p", str(self.target.port)])
+        if self.target.identity_file:
+            args.extend(["-i", str(Path(self.target.identity_file).expanduser()), "-o", "IdentitiesOnly=yes"])
+        return args
+
+    def run(self, remote_cmd: str, *, input_text: str | None = None, timeout: int = 60) -> str:
+        cmd = [*self.base_ssh_args(), self.target.target, remote_cmd]
+        try:
+            proc = subprocess.run(
+                cmd,
+                input=input_text,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SshDriverError(f"SSH command to {self.target.target} failed: {exc}") from None
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip().splitlines()
+            summary = err[-1][:240] if err else f"exit code {proc.returncode}"
+            raise SshDriverError(f"SSH command on {self.target.target} failed: {summary}")
+        return proc.stdout
+
+    def probe_gpus(self) -> tuple[GpuDevice, ...]:
+        """Inventory remote NVIDIA GPUs via nvidia-smi."""
+        output = self.run(GPU_INVENTORY_COMMAND, timeout=20)
+        return parse_gpu_inventory(output)
+
+    def write_secret_env_file(self, remote_path: str, values: dict[str, str]) -> None:
+        """Write an owner-only Docker --env-file over stdin so secrets never hit argv."""
+        for key, value in values.items():
+            if "\n" in value or "\r" in value:
+                raise ValueError(f"Environment value for {key} cannot contain newlines.")
+        body = "".join(f"{key}={value}\n" for key, value in values.items() if value)
+        parent = shlex.quote(str(Path(remote_path).parent))
+        quoted = shlex.quote(remote_path)
+        self.run(
+            f"umask 077 && mkdir -p {parent} && cat > {quoted} && chmod 600 {quoted}",
+            input_text=body,
+            timeout=30,
+        )
+
+    def start_container(
+        self,
+        *,
+        container_name: str,
+        image: str,
+        env_file: str,
+        volumes: list[tuple[str, str]],
+        remote_bind_port: int,
+        container_port: int = 8000,
+        entrypoint: str | None = None,
+        command: list[str] | None = None,
+    ) -> str:
+        """Replace any prior container of the same name and launch the GPU serving runtime."""
+        docker = shlex.quote(self.target.docker_bin)
+        name_q = shlex.quote(container_name)
+        args = [
+            self.target.docker_bin,
+            "run",
+            "-d",
+            "--rm",
+            "--gpus",
+            "all",
+            "--ipc=host",
+            "--name",
+            container_name,
+            "-p",
+            f"127.0.0.1:{remote_bind_port}:{container_port}",
+            "--env-file",
+            env_file,
+        ]
+        for host_path, container_path in volumes:
+            args.extend(["-v", f"{host_path}:{container_path}"])
+        if entrypoint:
+            args.extend(["--entrypoint", entrypoint])
+        args.append(image)
+        if command:
+            args.extend(command)
+        launch_cmd = (
+            f"{docker} rm -f {name_q} >/dev/null 2>&1 || true; "
+            + shlex.join(args)
+        )
+        return self.run(launch_cmd, timeout=180).strip()
+
+    def stop_container(self, container_name: str) -> None:
+        docker = shlex.quote(self.target.docker_bin)
+        name_q = shlex.quote(container_name)
+        self.run(f"{docker} rm -f {name_q} >/dev/null 2>&1 || true", timeout=30)
+
+    def container_logs(self, container_name: str, *, tail: int = 80) -> str:
+        docker = shlex.quote(self.target.docker_bin)
+        name_q = shlex.quote(container_name)
+        return self.run(f"{docker} logs --tail {int(tail)} {name_q} 2>&1 || true", timeout=30)
+
+    def open_tunnel(self, *, local_port: int, remote_port: int) -> None:
+        """Open a persistent detached loopback SSH forward via control socket."""
+        sock = self.control_socket
+        if sock is None:
+            raise SshDriverError("control_dir is required to open a persistent SSH tunnel.")
+        sock.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.close_tunnel()
+        cmd = [
+            *self.base_ssh_args(),
+            "-f",
+            "-N",
+            "-M",
+            "-S",
+            str(sock),
+            "-o",
+            "ExitOnForwardFailure=yes",
+            "-L",
+            f"127.0.0.1:{local_port}:127.0.0.1:{remote_port}",
+            self.target.target,
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise SshDriverError(f"Failed to open SSH tunnel to {self.target.target}: {exc}") from None
+        if proc.returncode != 0:
+            err = (proc.stderr or "").strip()[:240]
+            raise SshDriverError(f"SSH tunnel forward failed: {err or proc.returncode}")
+
+    def close_tunnel(self) -> None:
+        sock = self.control_socket
+        if sock is None or not sock.exists():
+            return
+        subprocess.run(
+            [*self.base_ssh_args(), "-S", str(sock), "-O", "exit", self.target.target],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        sock.unlink(missing_ok=True)

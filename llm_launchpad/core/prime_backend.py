@@ -214,6 +214,9 @@ def _parse_prime_tunnel(payload: Any, *, credentials_required: bool) -> PrimeTun
     )
 
 
+PRIME_PODS_RETIRED = "Prime no longer offers new GPU pods. Connect Modal or Vast.ai to deploy."
+
+
 class PrimeBackend:
     """Small requests-based client compatible with Prime CLI authentication state."""
 
@@ -378,6 +381,8 @@ class PrimeBackend:
         region: str | None = None,
         disk_id: str | None = None,
     ) -> list[ComputeOffer]:
+        if not self.config.supports_pod_creation:
+            raise PrimeApiError(PRIME_PODS_RETIRED)
         params: dict[str, Any] = {}
         if gpu_type:
             params["gpu_type"] = gpu_type

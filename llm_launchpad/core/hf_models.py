@@ -26,6 +26,7 @@ from .gguf_metadata import (
     GgufMtpStatus,
     GgufServingMetadata,
     fetch_gguf_mtp_capability,
+    fetch_gguf_ple_tensor_info,
     fetch_gguf_serving_metadata,
 )
 from .shutdown import is_shutting_down
@@ -781,13 +782,63 @@ def gguf_metadata_for_artifact(
     )
 
 
-_GGUF_HEADER_CACHE_SCHEMA_VERSION = 1
+_GGUF_HEADER_CACHE_SCHEMA_VERSION = 2
 _GGUF_HEADER_CACHE_MAX_ENTRIES = 2048
 _PINNED_HEADER_MEMORY_MAX_ENTRIES = 1024
 _PINNED_HEADER_LOCK = Lock()
 _PINNED_HEADER_CACHE: dict[tuple[str, str, str], GgufServingMetadata] = {}
 _PINNED_HEADER_FLIGHTS: dict[tuple[str, str, str], tuple[Event, list[Any]]] = {}
 _ACTIVE_GGUF_HEADER_CACHE: ContextVar[GgufHeaderCache | None] = ContextVar("_ACTIVE_GGUF_HEADER_CACHE", default=None)
+
+# Architectures whose llama.cpp loader assigns per_layer_token_embd.weight to
+# the CPU input device with TENSOR_READ_LAZY mmap (never resident in GPU VRAM).
+_HOST_RESIDENT_PLE_ARCHITECTURES = frozenset({"qwen4exp", "deepseek4", "deepseek41"})
+_PINNED_PLE_SHARD_LOCK = Lock()
+_PINNED_PLE_SHARD_CACHE: dict[tuple[str, str, str], bool] = {}
+
+
+def host_resident_ple_bytes(
+    repo_id: str,
+    architecture: str | None,
+    artifact: GgufArtifact | None,
+) -> int:
+    """Return byte size of a verified single-tensor host-resident PLE shard, or 0.
+
+    ``llama.cpp`` keeps ``per_layer_token_embd.weight`` on the host CPU input
+    device (lazily memory-mapped) rather than in GPU VRAM. When a split GGUF
+    stores that table in its own dedicated single-tensor shard (10.7-203 GiB on
+    Qwen4 and DeepSeek V4/V4.1), subtracting its verified byte size avoids
+    charging GPU VRAM for a host-resident table while ``artifact.size_bytes``
+    continues to account for full disk and network transfer bytes.
+    """
+    if artifact is None or len(artifact.files) < 2:
+        return 0
+    if (architecture or "").strip().casefold() not in _HOST_RESIDENT_PLE_ARCHITECTURES:
+        return 0
+    non_entry = artifact.files[1:]
+    # Qwen4 places the PLE shard last; DeepSeek V4.1 places it as the largest shard.
+    largest = max(non_entry, key=lambda item: (item[1], item[0]))
+    candidates: list[tuple[str, int]] = []
+    for candidate in (non_entry[-1], largest):
+        if candidate not in candidates:
+            candidates.append(candidate)
+    total_bytes = artifact.size_bytes
+    for shard_name, shard_size in candidates:
+        if shard_size <= 0 or shard_size >= total_bytes:
+            continue
+        cache_key = (repo_id, artifact.revision, shard_name)
+        with _PINNED_PLE_SHARD_LOCK:
+            cached = _PINNED_PLE_SHARD_CACHE.get(cache_key)
+        if cached is None:
+            info = fetch_gguf_ple_tensor_info(repo_id, shard_name, revision=artifact.revision)
+            cached = info is not None
+            with _PINNED_PLE_SHARD_LOCK:
+                if len(_PINNED_PLE_SHARD_CACHE) >= _PINNED_HEADER_MEMORY_MAX_ENTRIES:
+                    _PINNED_PLE_SHARD_CACHE.pop(next(iter(_PINNED_PLE_SHARD_CACHE)))
+                _PINNED_PLE_SHARD_CACHE[cache_key] = cached
+        if cached:
+            return shard_size
+    return 0
 
 
 def _gguf_header_cache_path() -> Path:

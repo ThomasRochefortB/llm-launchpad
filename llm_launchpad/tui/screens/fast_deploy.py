@@ -435,7 +435,7 @@ def _price_model(model: QuickDeployModel, snapshot: ComputeAvailabilitySnapshot)
 def _price_shorter_contexts(model: QuickDeployModel, snapshot: ComputeAvailabilitySnapshot) -> tuple[_ModelPrices, ...]:
     return tuple(
         _price_model(variant, snapshot)
-        for tokens in (32768, 8192)
+        for tokens in (262144, 131072, 32768, 8192)
         if tokens < model.max_context_tokens and (variant := model_for_context(model, tokens)) is not None
     )
 

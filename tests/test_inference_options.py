@@ -160,8 +160,17 @@ class InferenceRecipeTests(unittest.TestCase):
         self.assertIsNone(
             recommended_vllm_tool_call_parser("Qwen/Qwen3-VL-8B-Instruct")
         )
-        self.assertIsNone(
-            recommended_vllm_tool_call_parser("meta-llama/Llama-3.1-8B-Instruct")
+        self.assertEqual(
+            recommended_vllm_tool_call_parser("meta-llama/Llama-3.1-8B-Instruct"),
+            "llama3_json",
+        )
+        self.assertEqual(
+            recommended_vllm_tool_call_parser("deepseek-ai/DeepSeek-V3.1"),
+            "deepseek_v31",
+        )
+        self.assertEqual(
+            recommended_vllm_reasoning_parser("deepseek-ai/DeepSeek-R1"),
+            "deepseek_r1",
         )
 
     def test_dotted_qwen_releases_get_the_xml_tool_parser(self) -> None:

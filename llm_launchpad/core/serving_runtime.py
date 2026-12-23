@@ -185,25 +185,123 @@ def pinned_gguf_directory(repo_id: str, artifact: GgufArtifact) -> PurePosixPath
     return PurePosixPath("pinned") / identity
 
 
-def stage_pinned_gguf(
-    repo_id: str, artifact: GgufArtifact, *, root: str, excluded_shard: str | None = None,
-) -> tuple[str, str]:
-    """Stage a complete immutable artifact for llama.cpp's local model loader."""
-    from huggingface_hub import hf_hub_url
-
-    directory = PurePosixPath(root) / pinned_gguf_directory(repo_id, artifact)
-    # curl is available even in the upstream runtime image without hf-xet.
-    # Concurrent launches can share the immutable destination, never a partial.
-    setup = r"""
+# Shared POSIX sh GGUF staging helper. Uses curl + dd (available in minimal
+# CUDA runtime images without python3 or hf-xet). Large shards (>= 64 MiB)
+# pre-resolve the signed CDN URL once and run 24 dynamic work-stealing workers
+# over 32-128 MiB chunks written directly to disjoint offsets of "$tmp" via
+# dd conv=notrunc: 1x disk usage, zero straggler tail, fast per-chunk retries,
+# real-time block progress, and transparent fallback to single-stream curl.
+_LLP_STAGE_GGUF_FUNC = r"""
 llp_stage_gguf() (
     path=$1 size=$2 url=$3
     if [ "$(stat -c %s "$path" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$path")" = GGUF ]; then exit 0; fi
     mkdir -p "$(dirname "$path")" || exit $?
     tmp=$(mktemp --suffix=.incomplete "$path.XXXXXX") || exit $?
-    trap 'rm -f "$tmp"' EXIT
-    set -- --fail --location --retry 3 --connect-timeout 20 --silent --show-error
+    wdir=""
+    pids=""
+    trap 'if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; fi; rm -rf "$tmp" "$wdir"' EXIT
+    set -- --fail --location --connect-timeout 20 --silent --show-error
     if [ -n "${HF_TOKEN:-}" ]; then set -- "$@" --header "Authorization: Bearer $HF_TOKEN"; fi
-    curl "$@" "$url" -o "$tmp" || exit $?
+    min_parallel=${LLM_LAUNCHPAD_PARALLEL_MIN_BYTES:-67108864}
+    workers=${LLM_LAUNCHPAD_PARALLEL_WORKERS:-24}
+    staged=0
+    if [ "$size" -ge "$min_parallel" ] && [ "$workers" -ge 2 ]; then
+        if [ "$size" -ge 1073741824 ]; then
+            bs=1048576
+            chunk_blks=128
+        elif [ "$size" -ge 67108864 ]; then
+            bs=1048576
+            chunk_blks=32
+        else
+            bs=4096
+            chunk_blks=4
+        fi
+        chunk_bytes=$(( bs * chunk_blks ))
+        total_chunks=$(( (size + chunk_bytes - 1) / chunk_bytes ))
+        if [ "$total_chunks" -ge 2 ]; then
+            probe=$(curl "$@" --range 0-0 -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
+            probe_code=${probe%% *}
+            cdn_url=${probe#* }
+            if [ "$probe_code" = 206 ]; then
+                if [ -z "$cdn_url" ] || [ "$cdn_url" = "$probe_code" ]; then cdn_url=$url; fi
+                orig_host=$(printf '%s' "$url" | awk -F/ '{print $3}')
+                cdn_host=$(printf '%s' "$cdn_url" | awk -F/ '{print $3}')
+                same_origin=0
+                if [ "$orig_host" = "$cdn_host" ]; then same_origin=1; fi
+                n=$workers
+                if [ "$n" -gt "$total_chunks" ]; then n=$total_chunks; fi
+                wdir=$(mktemp -d "${TMPDIR:-/tmp}/llp-stage.XXXXXX") || wdir=""
+                if [ -n "$wdir" ]; then
+                    printf 'Staging %s (%s bytes, %s parallel streams, %s chunks)\n' "$(basename "$path")" "$size" "$n" "$total_chunks"
+                    w=0
+                    while [ "$w" -lt "$n" ]; do
+                        (
+                            trap - EXIT
+                            idx=0
+                            while [ "$idx" -lt "$total_chunks" ]; do
+                                if [ -f "$wdir/abort" ]; then exit 1; fi
+                                if mkdir "$wdir/c.$idx" 2>/dev/null; then
+                                    seek_blk=$(( idx * chunk_blks ))
+                                    start=$(( seek_blk * bs ))
+                                    end=$(( start + chunk_bytes - 1 ))
+                                    if [ "$end" -ge "$size" ]; then end=$(( size - 1 )); fi
+                                    expected=$(( end - start + 1 ))
+                                    ok=0
+                                    for attempt in 1 2 3 4; do
+                                        if [ -f "$wdir/abort" ]; then exit 1; fi
+                                        rm -f "$wdir/w$w.rc" "$wdir/w$w.dd"
+                                        if [ "$attempt" -le 2 ] && [ "$same_origin" = 0 ]; then
+                                            {
+                                                curl --fail --location --connect-timeout 20 --silent --show-error \
+                                                    --speed-time 30 --speed-limit 1024 \
+                                                    --range "${start}-${end}" "$cdn_url"
+                                                printf '%s' "$?" >"$wdir/w$w.rc"
+                                            } | LC_ALL=C dd of="$tmp" bs="$bs" seek="$seek_blk" iflag=fullblock conv=notrunc 2>"$wdir/w$w.dd"
+                                        else
+                                            {
+                                                curl "$@" --speed-time 30 --speed-limit 1024 \
+                                                    --range "${start}-${end}" "$url"
+                                                printf '%s' "$?" >"$wdir/w$w.rc"
+                                            } | LC_ALL=C dd of="$tmp" bs="$bs" seek="$seek_blk" iflag=fullblock conv=notrunc 2>"$wdir/w$w.dd"
+                                        fi
+                                        dd_rc=$?
+                                        curl_rc=$(cat "$wdir/w$w.rc" 2>/dev/null)
+                                        copied=$(awk '/ bytes/{print $1; exit}' "$wdir/w$w.dd" 2>/dev/null)
+                                        if [ "$dd_rc" = 0 ] && [ "$curl_rc" = 0 ] && [ "$copied" = "$expected" ]; then
+                                            ok=1
+                                            break
+                                        fi
+                                        sleep "$attempt"
+                                    done
+                                    if [ "$ok" != 1 ]; then
+                                        : >"$wdir/abort"
+                                        exit 1
+                                    fi
+                                fi
+                                idx=$(( idx + 1 ))
+                            done
+                        ) &
+                        pids="$pids $!"
+                        w=$(( w + 1 ))
+                    done
+                    fail=0
+                    for pid in $pids; do
+                        wait "$pid" || fail=1
+                    done
+                    pids=""
+                    if [ "$fail" = 0 ] && [ ! -f "$wdir/abort" ] && [ "$(stat -c %s "$tmp" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$tmp")" = GGUF ]; then
+                        staged=1
+                    else
+                        printf 'Parallel staging incomplete for %s; falling back to single-stream curl.\n' "$(basename "$path")" >&2
+                        : >"$tmp"
+                    fi
+                fi
+            fi
+        fi
+    fi
+    if [ "$staged" = 0 ]; then
+        curl "$@" --retry 3 "$url" -o "$tmp" || exit $?
+    fi
     if [ "$(stat -c %s "$tmp")" != "$size" ] || [ "$(head -c 4 "$tmp")" != GGUF ]; then
         printf 'Downloaded GGUF did not match the planned artifact: %s\n' "$path" >&2
         exit 1
@@ -211,6 +309,16 @@ llp_stage_gguf() (
     mv -f "$tmp" "$path"
 )
 """
+
+
+def stage_pinned_gguf(
+    repo_id: str, artifact: GgufArtifact, *, root: str, excluded_shard: str | None = None,
+) -> tuple[str, str]:
+    """Stage a complete immutable artifact for llama.cpp's local model loader."""
+    from huggingface_hub import hf_hub_url
+
+    directory = PurePosixPath(root) / pinned_gguf_directory(repo_id, artifact)
+    setup = _LLP_STAGE_GGUF_FUNC
     for filename, size in artifact.files:
         if filename == excluded_shard:
             continue
@@ -321,6 +429,7 @@ patterns = sorted({f"*{n.rsplit('/', 1)[-1]}*" for n in names})
 snapshot = Path(snapshot_download(
     repo_id=repo_id, revision=revision or info.sha,
     cache_dir=cache_dir, allow_patterns=patterns,
+    max_workers=32,
 ))
 files = sorted(p for n in names for p in [snapshot / n] if p.is_file())
 missing = sorted(set(names) - {str(p.relative_to(snapshot)) for p in files})
@@ -452,8 +561,18 @@ def _gguf_sidecar_setup(
 
     identity = hashlib.sha256(f"{artifact.repo_id}@{artifact.revision}/{artifact.filename}".encode()).hexdigest()
     path = f"{directory}/{identity}{extension}"
-    quoted = shlex.quote(path)
     url = hf_hub_url(artifact.repo_id, artifact.filename, revision=artifact.revision)
+    if artifact.size_bytes and artifact.size_bytes >= 67_108_864:
+        # Reuse llp_stage_gguf so large external Engram (--ple) tables (100-190 GB)
+        # and vision projectors (>= 64 MiB) download across 16 parallel streams on
+        # both Vast and Prime.
+        setup = (
+            _LLP_STAGE_GGUF_FUNC
+            + shlex.join(["llp_stage_gguf", path, str(artifact.size_bytes), url])
+            + " || exit $?;\n"
+        )
+        return setup, path
+    quoted = shlex.quote(path)
     size_check = (
         f'[ "$(stat -c %s {quoted})" = {artifact.size_bytes} ]'
         if artifact.size_bytes

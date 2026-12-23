@@ -79,8 +79,12 @@ _SERVING_SUFFIXES: dict[str, str] = {
     "attention.key_length_swa": "attention_key_length_swa",
     "attention.value_length_swa": "attention_value_length_swa",
     "expert_count": "expert_count",
+    "expert_used_count": "expert_used_count",
     "feed_forward_length": "feed_forward_length",
     "shortconv.l_cache": "shortconv_cache_length",
+    "loop.start": "loop_start",
+    "loop.end": "loop_end",
+    "loop.count": "loop_count",
 }
 
 
@@ -177,9 +181,13 @@ class GgufServingMetadata:
     attention_key_length_swa: int | None = None
     attention_value_length_swa: int | None = None
     expert_count: int = 0
+    expert_used_count: int = 0
     feed_forward_length: int | None = None
     feed_forward_length_by_layer: tuple[int, ...] = ()
     shortconv_cache_length: int | None = None
+    loop_start: int | None = None
+    loop_end: int | None = None
+    loop_count: int | None = None
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> GgufServingMetadata:
@@ -468,6 +476,12 @@ class _ServingMetadataReader(_IncrementalMetadataCursor):
                 ):
                     scalars[field] = value
             elif (
+                field == "attention_head_count" and isinstance(value, tuple)
+                and value and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in value)
+                and max(value) > 0
+            ):
+                scalars[field] = max(value)
+            elif (
                 field in {"attention_head_count_kv", "feed_forward_length"} and isinstance(value, tuple)
                 and value and all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in value)
             ):
@@ -475,9 +489,9 @@ class _ServingMetadataReader(_IncrementalMetadataCursor):
             elif (
                 field in {"recurrent_layers", "sliding_window_interval"}
                 and isinstance(value, tuple) and value
-                and all(isinstance(entry, bool) for entry in value)
+                and all(isinstance(entry, (bool, int)) and entry in (0, 1) for entry in value)
             ):
-                patterns[field] = value
+                patterns[field] = tuple(bool(entry) for entry in value)
 
         return GgufServingMetadata(
             architecture=self.architecture,

@@ -19,7 +19,7 @@ from ..protocol.events import ErrorEvent, LogEvent, OperationCompleteEvent
 from ..protocol.models import DeploymentConfig, EndpointInfo, LaunchpadSettings
 from .modal_auth import get_modal_profile
 from .modal_cli import _CLI_TIMEOUT_SECONDS as _MODAL_CLI_TIMEOUT_SECONDS
-from .modal_cli import resolve_modal_cli_path
+from .modal_cli import modal_cli_command, resolve_modal_cli_path
 from .shutdown import is_shutting_down as _is_shutting_down
 from .shutdown import shutdown_event
 from .diagnostics import log_exception
@@ -95,9 +95,9 @@ class ModalBackend:
     @classmethod
     def _resolve_command(cls, command: list[str]) -> list[str]:
         if command and command[0] == "modal":
-            modal_cli = cls.modal_cli_path()
-            if modal_cli:
-                return [modal_cli, *command[1:]]
+            cmd_prefix = modal_cli_command(cls.modal_cli_path())
+            if cmd_prefix:
+                return [*cmd_prefix, *command[1:]]
         return command
 
     @classmethod

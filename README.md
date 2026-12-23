@@ -1,16 +1,39 @@
 <h1 align="center">LLM-Launchpad</h1>
 
-Benchmarking is temporarily unavailable: AIPerf still requires `huggingface-hub <2.0`.
-The `benchmark` extra currently installs no additional packages.
-
-<p align="center">Spin up personal LLM endpoints on Modal, Prime Intellect, or Vast.ai</p>
+<p align="center">Spin up personal LLM endpoints on SSH GPU hosts, Vast.ai, Prime Intellect, or Modal — routed through one local OpenAI &amp; Anthropic gateway</p>
 <p align="center">
   <img src="docs/assets/llm_launchpad_header.png" alt="LLM Launchpad header" width="900" />
 </p>
 
-- Deploy any open-source models from the Hugging Face model hub.
-- OpenAI-compatible endpoints via llama.cpp (preferred) and vLLM backends.
-- Direct integration with [OpenCode](https://github.com/anomalyco/opencode).
+- Deploy **any** open-source model from Hugging Face (GGUF from any author via llama.cpp, or safetensors/FP8/AWQ/BF16 via vLLM, text or vision).
+- Run on **BYO-SSH GPU boxes** (home rigs, lab servers, cloud VMs), **Vast.ai**, **Prime Intellect**, or **Modal** — ranked automatically by first-hour cost and reliability.
+- Route every deployment through **one permanent local gateway** (`http://127.0.0.1:4100`) speaking both the **OpenAI API (`/v1`)** and the **Anthropic Messages API (`/v1/messages`)**, with auto-healing SSH tunnels, live token/spend telemetry, and hard `--max-spend` kill switches.
+- Connect **Claude Code, OpenCode, Codex, Aider, Cursor, Cline**, or any SDK **once** (`launchpad connect <client>` / `eval "$(launchpad env)"`).
+- Built-in terminal chat (`launchpad chat`) and pure-Python async streaming benchmarks (`launchpad bench`) with `$/1M tokens` reporting.
+
+## Developer quick workflow
+
+```bash
+# 1. Plan & deploy ANY Hugging Face model (auto-picks engine, parsers, and cheapest GPU)
+launchpad up Qwen/Qwen3-Coder-30B-A3B-Instruct --alias coder --max-spend 5.00
+
+# Or deploy instantly (<15s cached) onto your own SSH GPU machine
+launchpad up unsloth/Qwen3-32B-GGUF --provider ssh://gpu-box --alias coder
+
+# 2. Connect your coding agents ONCE to the permanent local gateway (127.0.0.1:4100)
+launchpad connect claude-code --apply
+launchpad connect opencode --apply
+launchpad connect codex --apply
+eval "$(launchpad env)"
+
+# 3. Inspect live tok/s & spend, chat, benchmark, or tear down cleanly
+launchpad ps
+launchpad chat coder --prompt "Write a quick benchmark in Python"
+launchpad bench --server-url http://127.0.0.1:4100 --model coder
+launchpad down coder --delete-disk
+```
+
+You can also declare recurring profiles and named SSH hosts in `launchpad.toml` (global `~/.config/llm-launchpad/launchpad.toml` or project-local `./launchpad.toml`).
 
 ## Prerequisites
 - **uv** for Python, environment, and CLI tool management (install with `curl -LsSf https://astral.sh/uv/install.sh | sh`)

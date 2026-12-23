@@ -23,7 +23,10 @@ except Exception:
     Console = None
 
 from ..core.backend import ModalBackend
-from ..core.benchmark import BENCHMARK_UNAVAILABLE_REASON
+from ..core.benchmark import (
+    benchmark_config_from_endpoint,
+    parse_concurrency_values,
+)
 from ..core.config import ConfigStore
 from ..core.connection_store import (
     merge_connections,
@@ -65,11 +68,14 @@ from ..protocol.events import (
     StateChangeEvent,
 )
 from ..protocol.models import DeploymentConfig, EndpointInfo, PrimeProviderOptions, VastProviderOptions
+from .connect import run_chat_command, run_connect_command, run_env_command
 from .jobs import jobs_app
 from .prime import prime_auth_app, prime_disks_app
+from .proxy import proxy_app, proxy_status
+from .up import run_discover_command, run_down_command, run_up_command
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
-app = typer.Typer(help="llm-launchpad CLI - configure and deploy LLM backends on Modal.", invoke_without_command=True)
+app = typer.Typer(help="llm-launchpad CLI - serve personal LLM endpoints via one local OpenAI & Anthropic gateway.", invoke_without_command=True)
 opencode_app = typer.Typer(help="OpenCode integration commands.")
 app.add_typer(opencode_app, name="opencode")
 app.add_typer(vast_auth_app, name="vast-auth")
@@ -77,6 +83,7 @@ app.add_typer(vast_app, name="vast")
 app.add_typer(prime_auth_app, name="prime-auth")
 app.add_typer(prime_disks_app, name="prime-disks")
 app.add_typer(jobs_app, name="jobs")
+app.add_typer(proxy_app, name="proxy")
 
 
 def _version_callback(value: bool) -> None:
@@ -1131,6 +1138,134 @@ def warmup(
         _raise_on_failed_completion(event)
 
 
+@app.command("up")
+def up_command(
+    target: str = typer.Argument(..., help="Hugging Face repo ID, built-in preset, or launchpad.toml model alias."),
+    alias: str | None = typer.Option(None, "--alias", "-a", help="Local gateway model alias (defaults to repo slug)."),
+    engine: str | None = typer.Option(None, "--engine", "-e", help="Serving engine: auto, llamacpp, or vllm."),
+    quant: str | None = typer.Option(None, "--quant", "-q", help="GGUF quantization (e.g. Q4_K_M, UD-Q4_K_XL)."),
+    revision: str | None = typer.Option(None, "--revision", help="Optional Hugging Face commit/branch revision."),
+    ctx: int | None = typer.Option(None, "--ctx", min=1024, help="Served context length in tokens (default: 65536)."),
+    concurrency: int | None = typer.Option(None, "--concurrency", min=1, help="Target concurrent request slots (default: 4)."),
+    vision: VisionMode | None = typer.Option(None, "--vision", help="Image input: auto, on, or off."),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference: any, ssh://host, vast, prime, modal (comma-separated)."),
+    gpu: str | None = typer.Option(None, "--gpu", help="Optional GPU type filter (e.g. H100, RTX_4090, A100)."),
+    gpu_count: int | None = typer.Option(None, "--gpu-count", min=1, help="Optional GPU count filter."),
+    max_hourly: float | None = typer.Option(None, "--max-hourly", min=0.01, help="Maximum hourly compute rate (USD)."),
+    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard total spend cap (USD); auto-stops deployment when reached."),
+    idle_shutdown: str | None = typer.Option(None, "--idle", help="Idle shutdown window (e.g. 45m, 1h, off)."),
+    runtime_image: str | None = typer.Option(None, "--runtime-image", help="Custom container image or :latest tag for day-0 models."),
+    strict_arch: bool = typer.Option(False, "--strict-arch", help="Refuse GGUF architectures outside the bundled manifest."),
+    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Explicit path to a launchpad.toml file."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Inspect model and rank live placements without deploying."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
+    no_proxy: bool = typer.Option(False, "--no-proxy", help="Do not start the local gateway daemon automatically."),
+    as_json: bool = typer.Option(False, "--json", help="Emit machine-readable JSON output."),
+    debug_logs: bool = typer.Option(False, "--debug-logs", help="Show raw provider logs instead of summarized progress."),
+) -> None:
+    """Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway."""
+    from pathlib import Path
+
+    run_up_command(
+        target,
+        alias=alias,
+        engine=engine,
+        quant=quant,
+        revision=revision,
+        context_tokens=ctx,
+        concurrency=concurrency,
+        vision=vision,
+        provider=provider,
+        gpu_type=gpu,
+        gpu_count=gpu_count,
+        max_hourly_usd=max_hourly,
+        max_spend_usd=max_spend,
+        idle_shutdown=idle_shutdown,
+        runtime_image=runtime_image,
+        strict_arch=strict_arch,
+        manifest_path=Path(manifest) if manifest else None,
+        dry_run=dry_run,
+        yes=yes,
+        no_proxy=no_proxy,
+        as_json=as_json,
+        debug_logs=debug_logs,
+    )
+
+
+@app.command("down")
+def down_command(
+    alias: str = typer.Argument(..., help="Gateway model alias or app name to stop."),
+    delete_disk: bool = typer.Option(False, "--delete-disk", help="Also delete attached Prime persistent cache disks."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
+) -> None:
+    """Stop a deployment by alias, report session spend, and optionally delete storage."""
+    run_down_command(alias, delete_disk=delete_disk, yes=yes)
+
+
+@app.command("discover")
+def discover_command(
+    limit: int = typer.Option(10, min=1, max=50, help="Number of ranked open-weight models to display."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Browse top open-weight models ranked by the Artificial Analysis Intelligence Index."""
+    run_discover_command(limit=limit, as_json=as_json)
+
+
+@app.command("connect")
+def connect_command(
+    client: str | None = typer.Argument(None, help="Client to configure: claude-code, opencode, codex, aider, cursor, cline, env."),
+    model: str | None = typer.Option(None, "--model", "-m", help="Default model alias to bind."),
+    apply: bool = typer.Option(False, "--apply", help="Write the permanent local gateway configuration into the client's config file."),
+) -> None:
+    """Connect Claude Code, OpenCode, Codex, Cursor, Cline, or Aider once to the local gateway."""
+    run_connect_command(client, model=model, apply=apply)
+
+
+@app.command("env")
+def env_command(
+    model: str | None = typer.Option(None, "--model", "-m", help="Optional default model alias to export."),
+    fish: bool = typer.Option(False, "--fish", help="Emit fish shell `set -gx` syntax instead of POSIX `export`."),
+) -> None:
+    """Print shell exports (`eval \"$(launchpad env)\"`) pointing SDKs at the local gateway."""
+    run_env_command(model=model, fish=fish)
+
+
+@app.command("chat")
+def chat_command(
+    model: str | None = typer.Argument(None, help="Gateway alias or model ID (defaults to sole active endpoint)."),
+    prompt: str | None = typer.Option(None, "--prompt", "-p", help="Send one prompt and exit instead of starting an interactive REPL."),
+    system: str | None = typer.Option(None, "--system", "-s", help="Optional system prompt."),
+    image: str | None = typer.Option(None, "--image", help="Attach a local image file to the first message."),
+    server_url: str | None = typer.Option(None, "--server-url", help="Override endpoint URL instead of using the local gateway."),
+    api_key: str | None = typer.Option(None, "--api-key", help="Bearer API key when using --server-url."),
+    stream: bool = typer.Option(True, "--stream/--no-stream", help="Stream tokens as they arrive."),
+    show_thinking: bool = typer.Option(False, "--show-thinking", help="Display model reasoning_content blocks."),
+    max_tokens: int | None = typer.Option(None, "--max-tokens", min=1, help="Cap response tokens."),
+) -> None:
+    """Chat with or smoke-test any served model directly from your terminal."""
+    from pathlib import Path
+
+    run_chat_command(
+        model,
+        prompt=prompt,
+        system=system,
+        image=Path(image) if image else None,
+        server_url=server_url,
+        api_key=api_key,
+        stream=stream,
+        show_thinking=show_thinking,
+        max_tokens=max_tokens,
+    )
+
+
+@app.command("ps")
+def ps_command(
+    as_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON status."),
+) -> None:
+    """Show active endpoints registered on the local gateway with live tok/s and spend."""
+    proxy_status(as_json=as_json)
+
+
 @app.command("list")
 def list_apps(
     provider: _ComputeProviderOption = ComputeProvider.MODAL,
@@ -1187,7 +1322,85 @@ def status(
             raise typer.Exit(code=1)
 
 
+def _run_cli_benchmark(
+    *,
+    provider: ComputeProvider,
+    backend: BackendType,
+    server_url: str | None,
+    model: str | None,
+    function_slug: str | None,
+    instance_name: str | None,
+    app_name: str | None,
+    concurrency: str,
+    request_count: int | None,
+    input_tokens: int,
+    output_tokens: int,
+    tokenizer: str,
+    request_timeout_seconds: int,
+    output_dir: str | None,
+    api_key: str | None = None,
+    hourly_cost_usd: float | None = None,
+) -> None:
+    try:
+        parsed_concurrency = parse_concurrency_values(concurrency)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+
+    if server_url and model:
+        orch = Orchestrator()
+        config = benchmark_config_from_endpoint(
+            None,
+            backend=backend,
+            app_name=app_name or instance_name or "endpoint",
+            instance_name=instance_name,
+            server_url=server_url,
+            model_name=model,
+            concurrency=parsed_concurrency,
+            request_count=request_count,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            tokenizer=tokenizer,
+            request_timeout_seconds=request_timeout_seconds,
+            output_dir=output_dir,
+            provider=provider,
+            api_key=api_key,
+        )
+        if hourly_cost_usd is not None:
+            config.hourly_cost_usd = hourly_cost_usd
+    else:
+        orch, username = _preflight(provider)
+        _print_banner()
+        target = _resolve_manage_target(backend, provider, app_name, instance_name)
+        url = _resolve_probe_url(target, provider, username, server_url, function_slug)
+        config = benchmark_config_from_endpoint(
+            target,
+            backend=backend,
+            username=username,
+            app_name=target.name,
+            instance_name=target.instance_name,
+            server_url=url,
+            model_name=model or target.served_model_name,
+            concurrency=parsed_concurrency,
+            request_count=request_count,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            tokenizer=tokenizer,
+            request_timeout_seconds=request_timeout_seconds,
+            output_dir=output_dir,
+            provider=provider,
+            api_key=api_key or target.endpoint_api_key,
+        )
+        if hourly_cost_usd is not None:
+            config.hourly_cost_usd = hourly_cost_usd
+
+    for event in orch.benchmark(config):
+        _print_event(event)
+        _raise_on_failed_completion(event)
+
+
 @app.command()
+@app.command("bench")
 def benchmark(
     provider: _ComputeProviderOption = ComputeProvider.MODAL,
     backend: _BackendOption = BackendType.LLAMACPP,
@@ -1196,18 +1409,37 @@ def benchmark(
     function_slug: str | None = typer.Option(None, help="Modal function slug suffix used in endpoint URL fallback"),
     instance_name: _TargetInstanceOption = None,
     app_name: _TargetAppOption = None,
-    concurrency: str = typer.Option("1,2,4,8,16", help="Comma or space separated concurrency sweep values"),
-    request_count: int | None = typer.Option(None, min=1, help="Requests per concurrency run (default: max(24, concurrency * 4))"),
-    input_tokens: int = typer.Option(550, min=1, help="Synthetic input token mean"),
-    output_tokens: int = typer.Option(256, min=1, help="Synthetic output token mean"),
-    tokenizer: str = typer.Option("gpt2", help="AIPerf tokenizer identifier"),
-    request_timeout_seconds: int = typer.Option(300, min=1, help="Per-request timeout passed to AIPerf"),
+    concurrency: str = typer.Option("1,2,4,8", help="Comma or space separated concurrency sweep values"),
+    request_count: int | None = typer.Option(None, min=1, help="Requests per concurrency run"),
+    input_tokens: int = typer.Option(550, min=1, help="Approximate input prompt token count"),
+    output_tokens: int = typer.Option(128, min=1, help="Maximum completion tokens per request"),
+    tokenizer: str = typer.Option("gpt2", help="Tokenizer label stored in benchmark metadata"),
+    request_timeout_seconds: int = typer.Option(300, min=1, help="Per-request timeout in seconds"),
     output_dir: str | None = typer.Option(None, help="Benchmark run output directory"),
-    aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", help="Extra argument passed through to `aiperf profile`; repeat for multiple args")] = None,
+    api_key: str | None = typer.Option(None, "--api-key", help="Bearer API key for direct --server-url benchmarks"),
+    hourly_cost_usd: float | None = typer.Option(None, "--hourly-cost", help="Hourly GPU cost (USD) for $/1M token reporting"),
+    aiperf_arg: Annotated[list[str] | None, typer.Option("--aiperf-arg", hidden=True)] = None,
 ) -> None:
-    """Benchmarking is temporarily unavailable: AIPerf requires huggingface-hub <2.0."""
-    typer.echo(BENCHMARK_UNAVAILABLE_REASON, err=True)
-    raise typer.Exit(code=1)
+    """Run the built-in concurrent streaming benchmark against an endpoint."""
+    del aiperf_arg
+    _run_cli_benchmark(
+        provider=ComputeProvider(provider),
+        backend=BackendType(backend),
+        server_url=server_url,
+        model=model,
+        function_slug=function_slug,
+        instance_name=instance_name,
+        app_name=app_name,
+        concurrency=concurrency,
+        request_count=request_count,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        tokenizer=tokenizer,
+        request_timeout_seconds=request_timeout_seconds,
+        output_dir=output_dir,
+        api_key=api_key,
+        hourly_cost_usd=hourly_cost_usd,
+    )
 
 
 @app.command()

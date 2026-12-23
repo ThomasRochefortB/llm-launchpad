@@ -806,24 +806,52 @@ class CliMainCommandTests(unittest.TestCase):
 
         self.assertEqual(result.exit_code, 8)
 
-    def test_benchmark_with_options_is_disabled_before_provider_access(self) -> None:
-        with patch("llm_launchpad.cli.main._preflight") as preflight:
+    def test_benchmark_with_direct_url_runs_builtin_benchmark(self) -> None:
+        captured: list[object] = []
+
+        def _fake_bench(config: object):
+            captured.append(config)
+            return iter(
+                [
+                    OperationCompleteEvent(
+                        operation=OperationType.BENCHMARK,
+                        success=True,
+                    )
+                ]
+            )
+
+        with (
+            patch("llm_launchpad.cli.main._preflight") as preflight,
+            patch("llm_launchpad.core.orchestrator.Orchestrator.benchmark", side_effect=_fake_bench),
+        ):
             result = self.runner.invoke(
                 cli_main.app,
-                ["benchmark", "--backend", "vllm", "--app-name", "vllm-qwen3", "--concurrency", "1,4"],
+                [
+                    "benchmark",
+                    "--server-url",
+                    "http://127.0.0.1:4100",
+                    "--model",
+                    "qwen3",
+                    "--concurrency",
+                    "1,4",
+                    "--hourly-cost",
+                    "1.50",
+                ],
             )
-        self.assertEqual(result.exit_code, 1)
-        self.assertIn("temporarily unavailable", result.output)
+        self.assertEqual(result.exit_code, 0)
         preflight.assert_not_called()
+        self.assertEqual(len(captured), 1)
+        self.assertEqual(captured[0].concurrency, [1, 4])  # type: ignore[attr-defined]
+        self.assertEqual(captured[0].hourly_cost_usd, 1.50)  # type: ignore[attr-defined]
 
-    def test_benchmark_invalid_options_cannot_bypass_security_disable(self) -> None:
+    def test_benchmark_invalid_concurrency_fails_fast_before_preflight(self) -> None:
         with patch("llm_launchpad.cli.main._preflight") as preflight:
             result = self.runner.invoke(
                 cli_main.app,
                 ["benchmark", "--backend", "vllm", "--app-name", "vllm-qwen3", "--concurrency", "bad"],
             )
-        self.assertEqual(result.exit_code, 1)
-        self.assertIn("temporarily unavailable", result.output)
+        self.assertEqual(result.exit_code, 2)
+        self.assertIn("Invalid concurrency value", result.output)
         preflight.assert_not_called()
 
     def test_stop_without_yes_can_abort(self) -> None:

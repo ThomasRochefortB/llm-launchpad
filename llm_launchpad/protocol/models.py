@@ -221,8 +221,8 @@ class RuntimeTuning:
     parallel_slots: int = 1
     batch_size: int = 2048
     ubatch_size: int = 512
-    cache_type_k: str = "f16"
-    cache_type_v: str = "f16"
+    cache_type_k: str = "q8_0"
+    cache_type_v: str = "q8_0"
     flash_attention: bool = True
     gpu_layers: str = "all"
     fit_target_mib: int = 2048
@@ -297,6 +297,10 @@ class MemoryEstimate:
     # Allocation by repeating block, in bytes. Empty for older estimates and
     # layouts whose block-level memory cannot be established offline.
     layer_cache_bytes: tuple[int, ...] = ()
+    # Estimated active resident weights per decoded token for MoE models.
+    # None for dense models or legacy estimates; decode throughput scales with
+    # active weights while VRAM fit still budgets all resident weights.
+    active_weights_gb: float | None = None
 
 
 @dataclass(frozen=True)
@@ -612,6 +616,7 @@ class DeploymentConfig:
     # Seconds without a request before a Vast rental or Prime pod deletes
     # itself; None defers to the user's setting, 0 turns it off.
     idle_shutdown_seconds: int | None = None
+    max_spend_usd: float | None = None
 
     # How many sequences the runtime decodes at once. Left to the image, this
     # differs per provider -- and on a hybrid model a default above the
@@ -1143,6 +1148,7 @@ class BenchmarkConfig:
     output_dir: str | None = None
     aiperf_args: list[str] = field(default_factory=list)
     api_key: str | None = None
+    hourly_cost_usd: float | None = None
 
 
 @dataclass(frozen=True)
@@ -1193,6 +1199,7 @@ class VastOfferQuery:
     min_reliability: float = 0.99
     datacenter_only: bool = False
     limit: int = 100
+    min_gpu_ram_mb: int | None = None
 
 
 @dataclass(frozen=True)

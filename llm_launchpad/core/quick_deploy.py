@@ -466,7 +466,7 @@ def retune_quick_deploy_plan(
     requirements = replace(current, objective=objective, max_hourly_cost_usd=plan.quote.price_per_hour_usd)
     tuning = tuning_for_objective(objective, speculative_decoding=profile.speculative_decoding)
     tuning = tuning_for_gpu_memory(tuning, plan.quote.gpu_memory_gb)
-    tuning = tuning_for_architecture(tuning, profile.gguf_architecture)
+    tuning = tuning_for_architecture(tuning, profile.gguf_architecture, layout=profile.serving_metadata)
     if profile.runtime_tuning is not None and not tuning.flash_attention:
         # The physical batch was sized against this model's attention scratch,
         # which depends on the context and the head count. Changing the

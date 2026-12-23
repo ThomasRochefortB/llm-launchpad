@@ -35,32 +35,82 @@ from .hf_models import GgufQuantMetadata
 PLANNER_SCHEMA_VERSION = 4
 CERTIFICATE_CACHE_PATH = SETTINGS_DIR / "serving_certificates.json"
 
-# Conservative relative decode capacity. The values only rank unmeasured
-# candidates; measured performance always supersedes them. Keys are matched
-# canonically (exact first, then the normalized form), so "A100-80GB" resolves
-# to its own entry rather than to the earlier "A100" substring.
+# Conservative relative decode capacity (roughly memory-bandwidth anchored to
+# T4 = 1.0). The values only rank unmeasured candidates; measured performance
+# always supersedes them. Keys are matched canonically (exact first, then the
+# normalized form), so "A100-80GB" resolves to its own entry rather than to
+# the earlier "A100" substring.
 _GPU_THROUGHPUT_INDEX = {
+    "A16": 0.8,
     "T4": 1.0,
+    "RTX 3060": 1.1,
+    "RTX 4060 Ti": 1.1,
     "L4": 1.25,
+    "RTX A4000": 1.3,
+    "RTX 4000 Ada": 1.3,
     "A10": 1.4,
+    "RTX 2080 Ti": 1.6,
+    "RTX 4500 Ada": 1.6,
+    "RTX A4500": 1.7,
+    "RTX 5060 Ti": 1.7,
+    "Q RTX 6000": 1.8,
+    "RTX 4070 Ti": 1.8,
+    "A40": 2.0,
+    "RTX A5000": 2.0,
+    "RTX 5000 Ada": 2.1,
+    "RTX A6000": 2.2,
+    "RTX 3090": 2.3,
+    "RTX 4080": 2.4,
+    "RTX PRO 4500": 2.4,
     "A100": 2.8,
     "A100-40GB": 2.8,
+    "RTX 5070 Ti": 2.8,
     "A100-80GB": 3.0,
+    "RTX 5080": 3.1,
+    "RTX 6000 Ada": 3.2,
     "L40S": 3.3,
+    "RTX 4090": 3.5,
+    "RTX PRO 5000": 3.9,
+    "RTX 5090": 4.7,
     "RTX-PRO-6000": 4.8,
     "H100": 5.5,
     "H100!": 5.5,
     "H200": 6.1,
     "B200": 9.0,
     "B200+": 9.0,
+    "B300": 9.8,
 }
 
 # Canonical names plus the spellings providers and logs use for the same card.
 _GPU_TYPE_ALIASES = {
     "A100": ("A100-40GB",),
-    "H100": ("H100!",),
-    "B200": ("B200+",),
-    "RTX-PRO-6000": ("RTX PRO 6000", "RTXPRO6000", "RTX-PRO6000"),
+    "A100-80GB": ("A100 SXM4", "A100-SXM4-80GB", "A100 PCIE", "A100-PCIE-80GB"),
+    "H100": ("H100!", "H100 SXM", "H100 SXM5", "H100 NVL", "H100 PCIE"),
+    "H200": ("H200 SXM", "H200 NVL"),
+    "B200": ("B200+", "B200 SXM"),
+    "Q RTX 6000": ("Quadro RTX 6000",),
+    "RTX 3090": ("RTX 3090 Ti",),
+    "RTX 4000 Ada": ("RTX 4000Ada", "RTX 4000 SFF Ada", "RTX 4000 Ada Generation"),
+    "RTX 5000 Ada": ("RTX 5000Ada", "RTX 5000 Ada Generation"),
+    "RTX 4070 Ti": ("RTX 4070 Ti SUPER",),
+    "RTX 4080": ("RTX 4080 SUPER",),
+    "RTX 4090": ("RTX 4090D", "GeForce RTX 4090"),
+    "RTX 5090": ("RTX 5090D", "GeForce RTX 5090"),
+    "RTX 6000 Ada": ("RTX 6000Ada", "RTX 6000 Ada Generation", "L40"),
+    "RTX PRO 4500": ("RTX PRO 4500 Blackwell",),
+    "RTX PRO 5000": ("RTX PRO 5000 Blackwell", "RTX PRO 5000 WS"),
+    "RTX-PRO-6000": (
+        "RTX PRO 6000",
+        "RTXPRO6000",
+        "RTX-PRO6000",
+        "RTX PRO 6000 WS",
+        "RTX PRO 6000 S",
+        "RTX PRO 6000 Max-Q",
+        "RTX PRO 6000 Blackwell",
+        "RTX PRO 6000 Blackwell Workstation Edition",
+        "RTX PRO 6000 Blackwell Server Edition",
+        "RTX PRO 6000 Blackwell Max-Q",
+    ),
 }
 
 _CACHE_BLOCKS = {
@@ -75,13 +125,20 @@ _CACHE_BLOCKS = {
 }
 _RECURRENT_QWEN_ARCHITECTURES = frozenset({"qwen35", "qwen35moe", "qwen3next", "qwen4exp"})
 _NEMOTRON_HYBRID_ARCHITECTURES = frozenset({"nemotron_h", "nemotron_h_moe"})
-_SSM_HYBRID_ARCHITECTURES = _RECURRENT_QWEN_ARCHITECTURES | _NEMOTRON_HYBRID_ARCHITECTURES
+_HOUSEHOLDER_SSM_ARCHITECTURES = frozenset({"nemochonk"})
+_SSM_HYBRID_ARCHITECTURES = (
+    _RECURRENT_QWEN_ARCHITECTURES | _NEMOTRON_HYBRID_ARCHITECTURES | _HOUSEHOLDER_SSM_ARCHITECTURES
+)
 _MLA_HYBRID_ARCHITECTURES = frozenset({"kimi-k3", "kimi-linear", "glm5next", "glm5-next"})
-# Known users of the standard dual sliding-window/full cache in b12464.
+# Known users of the standard dual sliding-window/full cache (metadata-driven
+# SWA also handles any architecture that supplies sliding_window + pattern).
 _SWA_ARCHITECTURES = frozenset({
-    "beam", "cohere2", "cohere2moe", "gemma2", "gemma3", "gemma4",
-    "gpt-oss", "inkling2", "muse-glimmer", "muse-spark",
+    "beam", "cohere2", "cohere2moe", "ergo", "gemma2", "gemma3", "gemma4",
+    "gpt-oss", "inkling2", "inkling2_loop", "mimo2", "muse-glimmer", "muse-spark",
 })
+# DeepSeek V4/V4.1 declare sliding_window for local attention but manage KV
+# through custom compression ratios rather than llama_kv_cache_iswa.
+_NON_STANDARD_SWA_ARCHITECTURES = frozenset({"deepseek4", "deepseek41"})
 
 _MANAGED_FLAGS_WITH_VALUES = {
     "-c",
@@ -155,8 +212,8 @@ def tuning_for_objective(
         parallel_slots=objective.parallel_slots,
         batch_size=2048,
         ubatch_size=512,
-        cache_type_k="f16",
-        cache_type_v="f16",
+        cache_type_k=QUANTIZED_KV_CACHE_TYPE,
+        cache_type_v=QUANTIZED_KV_CACHE_TYPE,
         flash_attention=True,
         gpu_layers="all",
         speculative_decoding=speculative_decoding,
@@ -281,10 +338,32 @@ def tuning_for_attention_scratch(
     return replace(tuning, ubatch_size=ubatch)
 
 
-def tuning_for_architecture(tuning: RuntimeTuning, architecture: str | None) -> RuntimeTuning:
-    """Apply correctness requirements of the selected model implementation."""
+def tuning_for_architecture(
+    tuning: RuntimeTuning,
+    architecture: str | None,
+    *,
+    layout: GgufServingMetadata | None = None,
+) -> RuntimeTuning:
+    """Apply correctness requirements and safe KV defaults for an architecture."""
     if architecture == "glm5next":
         return replace(tuning, flash_attention=False, cache_type_k="f16", cache_type_v="f16")
+    if not tuning.flash_attention and (tuning.cache_type_k != "f16" or tuning.cache_type_v != "f16"):
+        tuning = replace(tuning, cache_type_k="f16", cache_type_v="f16")
+    if (
+        default_cache_type(architecture, layout=layout) == "f16"
+        and tuning.cache_type_k == QUANTIZED_KV_CACHE_TYPE
+        and tuning.cache_type_v == QUANTIZED_KV_CACHE_TYPE
+    ):
+        tuning = replace(tuning, cache_type_k="f16", cache_type_v="f16")
+    if layout is not None:
+        cache_k = tuning.cache_type_k
+        cache_v = tuning.cache_type_v
+        if cache_k != "f16" and not _head_dims_support_cache_type(layout, cache_k):
+            cache_k = "f16"
+        if cache_v != "f16" and not _head_dims_support_cache_type(layout, cache_v):
+            cache_v = "f16"
+        if cache_k != tuning.cache_type_k or cache_v != tuning.cache_type_v:
+            tuning = replace(tuning, cache_type_k=cache_k, cache_type_v=cache_v)
     return tuning
 
 
@@ -293,31 +372,47 @@ def tuning_for_architecture(tuning: RuntimeTuning, architecture: str | None) -> 
 KV_CACHE_TYPES: tuple[str, ...] = ("f16", "q8_0", "q4_0")
 
 
-# Quantized KV is planned only for architectures a bake-off has actually
-# measured. This is an allowlist, not a denylist: an unknown architecture gets
-# f16, which is always correct, rather than inheriting a default that has never
-# been run on it. Architectures move in when scripts/bakeoff_kv_cache.py shows
-# recall matching f16 and no throughput regression on that architecture.
-#
-# Deliberately absent are the MLA-style families (deepseek2/32/4, glm-dsa),
-# which compress the KV cache in the attention design itself, so quantizing it
-# again is both less valuable and less understood.
-QUANTIZED_KV_ARCHITECTURES: frozenset[str] = frozenset()
+# Default to q8_0 KV cache on standard, SWA, and SSM-hybrid architectures when
+# FlashAttention is enabled and head dimensions align with q8_0's 32-element
+# block size. Keep MLA-compressed families (which already compress KV in the
+# attention design itself) and FlashAttention-disabled architectures on f16.
+F16_KV_ARCHITECTURES: frozenset[str] = frozenset({
+    "deepseek2", "deepseek32", "deepseek4", "deepseek41", "dots3note",
+    "glm-dsa", "glm5-next", "glm5next", "kimi-k3", "kimi-k31", "kimi-linear",
+    "mistral-large4",
+})
 QUANTIZED_KV_CACHE_TYPE = "q8_0"
 
 
-def default_cache_type(architecture: str | None) -> str:
-    """Return the KV precision Fast Deploy should plan with for an architecture.
+def _head_dims_support_cache_type(layout: GgufServingMetadata | None, cache_type: str) -> bool:
+    """Return True when known head dimensions divide the cache block size."""
+    block, _ = _CACHE_BLOCKS.get(cache_type.strip().casefold(), (1, 2))
+    if block <= 1 or layout is None:
+        return True
+    dims = (
+        layout.attention_key_length,
+        layout.attention_value_length,
+        layout.attention_key_length_swa,
+        layout.attention_value_length_swa,
+    )
+    return all(dim % block == 0 for dim in dims if dim and dim > 0)
 
-    Separate from ``with_cache_type``, which is the mechanism: callers running a
-    deliberate comparison set any precision they like, while planning only ever
-    picks one that has been measured on the architecture in hand.
-    """
+
+def default_cache_type(
+    architecture: str | None,
+    *,
+    layout: GgufServingMetadata | None = None,
+) -> str:
+    """Return the KV precision Fast Deploy plans with for an architecture."""
 
     key = (architecture or "").strip().casefold()
-    if key and key in QUANTIZED_KV_ARCHITECTURES:
-        return QUANTIZED_KV_CACHE_TYPE
-    return "f16"
+    if key and key in F16_KV_ARCHITECTURES:
+        return "f16"
+    if layout is not None and (layout.attention_key_length_mla or layout.attention_value_length_mla):
+        return "f16"
+    if not _head_dims_support_cache_type(layout, QUANTIZED_KV_CACHE_TYPE):
+        return "f16"
+    return QUANTIZED_KV_CACHE_TYPE
 
 
 def with_cache_type(tuning: RuntimeTuning, cache_type: str) -> RuntimeTuning:
@@ -539,12 +634,24 @@ def estimate_memory(
         if tuning.speculative_decoding is not None
         else 0
     )
-    hybrid = metadata.architecture in _MLA_HYBRID_ARCHITECTURES | _SSM_HYBRID_ARCHITECTURES
+    hybrid = (
+        metadata.architecture in _MLA_HYBRID_ARCHITECTURES
+        or _uses_ssm_hybrid(metadata.architecture, layout)
+    )
     source = "gguf-hybrid-metadata" if hybrid else "gguf-metadata"
     nextn = layout.nextn_predict_layers if layout else 0
     layers = metadata.block_count or (layout.block_count if layout else None)
     layer_count = layers - nextn if layers else None
     complete = allocation.complete and scratch_known
+    active_weights_gb: float | None = None
+    if (
+        layout is not None
+        and layout.expert_count > 0
+        and 0 < layout.expert_used_count < layout.expert_count
+    ):
+        # MoE decode reads shared attention/norms/embeddings plus active experts.
+        active_ratio = min(1.0, 0.12 + 0.88 * (layout.expert_used_count / layout.expert_count))
+        active_weights_gb = bytes_to_gib(weights) * active_ratio
     memory = MemoryEstimate(
         weights_gb=bytes_to_gib(weights),
         kv_cache_gb=bytes_to_gib(allocation.total_bytes),
@@ -559,6 +666,7 @@ def estimate_memory(
         recurrent_gb=bytes_to_gib(allocation.recurrent_bytes),
         recurrent_state_copies=_recurrent_state_copies(tuning),
         layer_cache_bytes=allocation.layer_bytes,
+        active_weights_gb=active_weights_gb,
     )
     return memory_on_topology(memory, gpu_count, gpu_memory_gb)
 
@@ -594,6 +702,7 @@ def serving_variants(
     arch_tuning = tuning_for_architecture(
         tuning_for_objective(objective, speculative_decoding=speculative_decoding),
         metadata.architecture,
+        layout=metadata.serving_metadata,
     )
     base_tuning = tuning_for_attention_scratch(
         arch_tuning,
@@ -772,6 +881,7 @@ def _assess_with_evidence(
             gpu_count=count,
             tuning=tuning,
             price_per_hour_usd=price_per_hour_usd,
+            active_weights_gb=memory.active_weights_gb,
         )
     )
     # Evidence precedence: an exact successful runtime observation outranks
@@ -915,19 +1025,26 @@ def predict_performance(
     gpu_count: int,
     tuning: RuntimeTuning,
     price_per_hour_usd: float | None,
+    active_weights_gb: float | None = None,
 ) -> tuple[PerformancePoint, ...]:
     """Return heuristic relative performance for an uncertified placement.
 
     This is a ranking heuristic, not a calibrated throughput model: it knows
-    the GPU family and the weight size, and nothing about the architecture,
-    quantization kernels, prompt length, or interconnect. Callers must present
-    it as an estimate and never compare its ratios against measured points.
+    the GPU family and the weight size (or active MoE weights when known), and
+    nothing about quantization kernels, prompt length, or interconnect. Callers
+    must present it as an estimate and never compare its ratios against
+    measured points.
     """
 
     from ..protocol.enums import CachePolicy
 
     index = _gpu_index(gpu_type)
-    weight_factor = (10.0 / max(1.0, weights_gb)) ** 0.82
+    effective_weights_gb = (
+        active_weights_gb
+        if active_weights_gb is not None and 0.0 < active_weights_gb < weights_gb
+        else weights_gb
+    )
+    weight_factor = (10.0 / max(1.0, effective_weights_gb)) ** 0.82
     # llama.cpp splits layers across devices (--split-mode layer, the default
     # everywhere in this codebase -- nothing here emits --tensor-split). One
     # request walks those layers in sequence, so a second GPU buys memory, not
@@ -1168,7 +1285,7 @@ def _attention_scratch_bytes(
     planes = _attention_plane_bytes(metadata, tuning, heads)
     scratch = context_tokens * tokens * planes
     layout = metadata.serving_metadata
-    if layout is not None and metadata.architecture in _SWA_ARCHITECTURES:
+    if _uses_sliding_window(metadata.architecture, layout) and layout is not None:
         window = _sliding_window(metadata.architecture, layout)
         if window:
             # Full and sliding-window masks can coexist in the same graph.
@@ -1214,8 +1331,12 @@ def _attention_plane_bytes(
     mask_bytes = 2 if tuning.flash_attention else 4
     planes = 1
     layout = metadata.serving_metadata
-    if layout is not None and layout.indexer_key_length and (
-        layout.indexer_kpool or metadata.architecture in {"qwen4exp", "glm-dsa", "mistral-large4"}
+    if (
+        layout is not None
+        and layout.indexer_key_length
+        # qwen4exp with FlashAttention uses compact fused sel_group row lists
+        # (ggml_internal_top_k_rows), not dense [n_ctx, n_ubatch] mask planes.
+        and not (metadata.architecture == "qwen4exp" and tuning.flash_attention)
     ):
         planes += _SPARSE_ATTENTION_MASK_PLANES
     total = planes * mask_bytes
@@ -1261,12 +1382,13 @@ def _cache_allocation(
     if not layers or len(heads_by_layer) != layers or not key_length or not value_length:
         return fallback
 
-    if metadata.architecture in _SSM_HYBRID_ARCHITECTURES and layout is not None:
+    uses_ssm = _uses_ssm_hybrid(metadata.architecture, layout)
+    if uses_ssm and layout is not None:
         recurrent = _ssm_hybrid_cache(layout, heads_by_layer, key_length, value_length, context_tokens, tuning)
         if recurrent is not None:
             return recurrent
     window = None
-    if metadata.architecture in _SWA_ARCHITECTURES and layout is not None:
+    if _uses_sliding_window(metadata.architecture, layout) and layout is not None:
         window = _sliding_window(metadata.architecture, layout)
         if window:
             sliding = _sliding_cache(
@@ -1300,9 +1422,35 @@ def _cache_allocation(
             + _cache_row_bytes(index_width, key_type)
         ))
     full_bytes = sum(kv)
-    if window is not None or metadata.architecture in _SSM_HYBRID_ARCHITECTURES or metadata.architecture == "gemma4":
+    if window is not None or uses_ssm or metadata.architecture == "gemma4":
         return _CacheAllocation(max(full_bytes, fallback_bytes), complete=False)
     return _CacheAllocation(full_bytes, layer_bytes=tuple(kv))
+
+
+def _uses_sliding_window(architecture: str | None, layout: GgufServingMetadata | None) -> bool:
+    if layout is None or architecture in _NON_STANDARD_SWA_ARCHITECTURES:
+        return False
+    if architecture in _SWA_ARCHITECTURES:
+        return True
+    window = _sliding_window(architecture, layout)
+    return bool(window and (layout.sliding_window_pattern or layout.sliding_window_interval is not None))
+
+
+def _uses_ssm_hybrid(architecture: str | None, layout: GgufServingMetadata | None) -> bool:
+    if layout is None:
+        return False
+    if architecture in _SSM_HYBRID_ARCHITECTURES:
+        return True
+    has_ssm_dims = bool(
+        layout.ssm_conv_kernel and layout.ssm_inner_size and layout.ssm_state_size and layout.ssm_group_count
+    )
+    if not has_ssm_dims:
+        return False
+    return (
+        0 in layout.attention_head_count_kv_by_layer
+        or bool(layout.recurrent_layers)
+        or layout.full_attention_interval is not None
+    )
 
 
 def _sliding_window(architecture: str | None, layout: GgufServingMetadata) -> int | None:
@@ -1343,13 +1491,29 @@ def _sliding_cache(
         return None
     if architecture == "gemma4" and not (layout.attention_key_length_swa and layout.attention_value_length_swa):
         return None
+    loop_start = loop_end = 0
+    loop_count = 1
+    if architecture == "inkling2_loop":
+        if (
+            layout.loop_start is None
+            or layout.loop_end is None
+            or layout.loop_count is None
+            or layout.loop_count < 1
+            or not (0 < layout.loop_start < layout.loop_end <= layers)
+            or layout.nextn_predict_layers > 0
+            or layout.shared_kv_layers > 0
+        ):
+            return None
+        loop_start = layout.loop_start
+        loop_end = layout.loop_end
+        loop_count = layout.loop_count
     swa_tokens = _sliding_cache_tokens(context_tokens, window, tuning)
     k_swa = layout.attention_key_length_swa or key_length
     v_swa = layout.attention_value_length_swa or value_length
     max_value_width = max(count * (v_swa if sliding else value_length)
                           for count, sliding in zip(heads_by_layer, pattern, strict=True))
     per_layer_state = 0
-    if architecture == "inkling2":
+    if architecture in {"inkling2", "inkling2_loop"}:
         conv = layout.shortconv_cache_length
         if not conv or not layout.embedding_length:
             return None
@@ -1358,6 +1522,7 @@ def _sliding_cache(
 
     trunk = layers - layout.nextn_predict_layers
     cache = []
+    total_recurrent = 0
     for index, (count, sliding) in enumerate(zip(heads_by_layer, pattern, strict=True)):
         if index >= owned_layers or (index >= trunk and tuning.speculative_decoding is None):
             cache.append(0)
@@ -1365,13 +1530,16 @@ def _sliding_cache(
         if index >= trunk:
             cache.append(_attention_cache_bytes(count, key_length, value_length, context_tokens, "f16", "f16"))
             continue
+        passes = loop_count if loop_start <= index < loop_end else 1
         k_width = count * (k_swa if sliding else key_length)
         v_width = count * (v_swa if sliding else value_length) if tuning.flash_attention else max_value_width
         tokens = swa_tokens if sliding else context_tokens
-        cache.append(per_layer_state + tokens * (
+        slot_bytes = per_layer_state + tokens * (
             _cache_row_bytes(k_width, tuning.cache_type_k) + _cache_row_bytes(v_width, tuning.cache_type_v)
-        ))
-    return _CacheAllocation(sum(cache), per_layer_state * trunk, tuple(cache))
+        )
+        cache.append(slot_bytes * passes)
+        total_recurrent += per_layer_state * passes
+    return _CacheAllocation(sum(cache), total_recurrent, tuple(cache))
 
 
 def _ssm_hybrid_cache(
@@ -1397,6 +1565,9 @@ def _ssm_hybrid_cache(
             return None
         recurrent = tuple(not heads and not ffn for heads, ffn in zip(heads_by_layer, feed_forward, strict=True))
         attended = tuple(bool(heads) and not ffn for heads, ffn in zip(heads_by_layer, feed_forward, strict=True))
+    elif 0 in heads_by_layer[:trunk]:
+        recurrent = tuple(index < trunk and heads_by_layer[index] == 0 for index in range(layers))
+        attended = tuple(index < trunk and heads_by_layer[index] > 0 for index in range(layers))
     else:
         recurrent = layout.recurrent_layers
         interval = layout.full_attention_interval or 4
@@ -1408,14 +1579,23 @@ def _ssm_hybrid_cache(
     if tuning.speculative_decoding is not None and 0 in heads_by_layer[trunk:]:
         return None
     # n_embd_r() + n_embd_s(), both f32, including optional rollback copies.
-    state_bytes = ((conv - 1) * (inner + 2 * groups * state) + inner * state) * 4
+    if layout.architecture in _HOUSEHOLDER_SSM_ARCHITECTURES:
+        # NemoChonk uses 3 Householder steps (ssm_householder_count = 3).
+        q = groups * state
+        state_bytes = ((conv - 1) * (q + 3 * (q + inner)) + state * state * groups) * 4
+    else:
+        state_bytes = ((conv - 1) * (inner + 2 * groups * state) + inner * state) * 4
     copies = max(1, tuning.parallel_slots) if layout.architecture == "qwen3next" else _recurrent_state_copies(tuning)
     per_layer_state = state_bytes * copies
     index_width = 0
-    if layout.architecture == "qwen4exp" and layout.indexer_key_length:
-        # Raw and pooled keys are side by side when compression is enabled.
-        # Its compression pattern varies by layer; the two-row bound covers both.
-        index_width = 2 * layout.indexer_key_length
+    if layout.indexer_key_length:
+        # qwen4exp stores raw and pooled indexer keys side by side; single-row
+        # indexers like nemochonk store one key vector per token.
+        index_width = (
+            2 * layout.indexer_key_length
+            if layout.architecture == "qwen4exp" or layout.indexer_kpool
+            else layout.indexer_key_length
+        )
     index_bytes = context_tokens * _cache_row_bytes(index_width, tuning.cache_type_k)
     kv = tuple(
         per_layer_state if recurrent[index] else index_bytes + _attention_cache_bytes(
@@ -1538,13 +1718,43 @@ def canonical_gpu_name(gpu_type: str) -> str:
     return (gpu_type or "").strip() or normalized
 
 
+def _compact_gpu(gpu_type: str) -> str:
+    return re.sub(r"[^A-Z0-9]+", "", gpu_type.upper())
+
+
 def _gpu_index(gpu_type: str) -> float:
     normalized = _normalized_gpu(gpu_type)
+    if not normalized:
+        return 1.0
+    # 1. Exact normalized match (keeps A100-80GB distinct from A100).
     for key, value in _GPU_THROUGHPUT_INDEX.items():
         candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
         if any(_normalized_gpu(candidate) == normalized for candidate in candidates):
             return value
-    return 1.0
+    # 2. Exact compact match (handles spaceless spellings like RTX4090, RTX4000Ada, RTXPRO6000)
+    #    and capacity-stripped compact match (handles Prime spellings like RTX4090_24GB, H100_80GB).
+    compact = _compact_gpu(normalized)
+    stripped_norm = re.sub(r"-\d+GB$", "", normalized)
+    stripped_compact = _compact_gpu(stripped_norm)
+    for target in (compact, stripped_compact):
+        if not target:
+            continue
+        for key, value in _GPU_THROUGHPUT_INDEX.items():
+            candidates = (key, *_GPU_TYPE_ALIASES.get(key, ()))
+            if any(_compact_gpu(candidate) == target for candidate in candidates):
+                return value
+    # 3. Longest token-boundary prefix match so provider edition suffixes
+    #    (e.g. "RTX PRO 6000 Blackwell Max-Q", "H100 SXM5 80GB") resolve to
+    #    the right GPU family rather than T4-class fallback speed.
+    best_len = 0
+    best_value = 1.0
+    for key, value in _GPU_THROUGHPUT_INDEX.items():
+        for candidate in (key, *_GPU_TYPE_ALIASES.get(key, ())):
+            cand_norm = _normalized_gpu(candidate)
+            if cand_norm and len(cand_norm) > best_len and normalized.startswith(f"{cand_norm}-"):
+                best_len = len(cand_norm)
+                best_value = value
+    return best_value
 
 
 def _jsonable(value: Any) -> Any:
@@ -1586,6 +1796,7 @@ def _attestation_from_dict(raw: Any) -> RuntimeAttestation | None:
                 recurrent_gb=float(memory_raw.get("recurrent_gb", 0.0)),
                 recurrent_state_copies=int(memory_raw.get("recurrent_state_copies", 1)),
                 attention_scratch_gb=float(memory_raw.get("attention_scratch_gb", 0.0)),
+                active_weights_gb=optional_float(memory_raw.get("active_weights_gb")),
                 total_layer_count=(
                     int(memory_raw["total_layer_count"])
                     if memory_raw.get("total_layer_count") is not None

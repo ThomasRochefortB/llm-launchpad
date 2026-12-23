@@ -30,7 +30,10 @@ from textual.screen import Screen
 from textual.widgets import Input, TextArea
 
 from ..core.backend import ModalBackend
-from ..core.benchmark import BENCHMARK_UNAVAILABLE_REASON
+from ..core.benchmark import (
+    benchmark_config_from_endpoint,
+    parse_concurrency_values,
+)
 from ..core.config import ConfigStore, SETTINGS_DIR
 from ..core.deploy_journal import (
     InFlightDeployment,
@@ -1527,14 +1530,49 @@ class TuiApp(App):
         self,
         row: EndpointInfo,
         *,
-        concurrency: str = "1,2,4,8,16",
+        concurrency: str = "1,2,4,8",
         request_count: int | None = None,
         input_tokens: int = 550,
-        output_tokens: int = 256,
+        output_tokens: int = 128,
         tokenizer: str = "gpt2",
         output_dir: str | None = None,
     ) -> None:
-        self.notify(BENCHMARK_UNAVAILABLE_REASON, severity="warning", timeout=8)
+        target = self._endpoint_operation_target(row)
+        if target is None:
+            return
+        backend, target_app_name, _target_ref = target
+        try:
+            parsed_concurrency = parse_concurrency_values(concurrency)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error", timeout=6)
+            return
+        config = benchmark_config_from_endpoint(
+            row,
+            backend=backend,
+            username=self._username,
+            app_name=target_app_name,
+            concurrency=parsed_concurrency,
+            request_count=request_count,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            tokenizer=tokenizer,
+            output_dir=output_dir,
+            provider=row.provider,
+        )
+        if not config.server_url:
+            self.notify("No endpoint URL is stored for this deployment.", severity="warning", timeout=6)
+            return
+        self._begin_monitored_operation(
+            "Benchmark",
+            target_app_name,
+            "benchmark-worker",
+            partial(self._run_benchmark, config),
+            backend=backend,
+        )
+
+    def _run_benchmark(self, config: Any, monitor: MonitorScreen) -> None:
+        for event in self._orchestrator.benchmark(config):
+            _dispatch_event(monitor, event)
 
 
     def begin_logs(
