@@ -81,7 +81,7 @@ class CliChatTests(unittest.TestCase):
             def log_message(self, format: str, *args: object) -> None:
                 return
 
-            def do_POST(self) -> None:  # noqa: N802
+            def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
                 seen_bodies.append(json.loads(self.rfile.read(length)))
                 self.send_response(200)

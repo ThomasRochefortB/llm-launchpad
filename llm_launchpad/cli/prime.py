@@ -11,8 +11,12 @@ from __future__ import annotations
 
 import os
 import sys
+from typing import TYPE_CHECKING
 
 import typer
+
+if TYPE_CHECKING:
+    from ..core.prime_backend import PrimeBackend
 
 prime_auth_app = typer.Typer(help="Manage Prime Intellect credentials.")
 prime_disks_app = typer.Typer(help="Inspect and remove persistent Prime cache disks.")
@@ -79,7 +83,7 @@ def prime_logout() -> None:
         typer.echo("A key remains configured via PRIME_API_KEY.")
 
 
-def _backend():  # type: ignore[no-untyped-def]
+def _backend() -> PrimeBackend:
     from ..core.prime_backend import PrimeBackend
 
     return PrimeBackend()

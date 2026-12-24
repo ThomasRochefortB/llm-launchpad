@@ -6,6 +6,7 @@ for vLLM, text or vision) without requiring static catalog allowlists.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 import math
 from typing import Any
@@ -47,7 +48,15 @@ from ..core.vast_comparison import (
 )
 from ..core.vast_runtime import VAST_MIN_CUDA_VERSION
 from ..protocol.enums import BackendType, ServingObjective, SpeculativeDecodingMethod, VisionMode
-from ..protocol.models import GgufArtifact, MemoryEstimate, RuntimeTuning, SpeculativeDecodingConfig
+from ..protocol.models import (
+    ComputeOffer,
+    GgufArtifact,
+    MemoryEstimate,
+    NormalizedOffer,
+    RuntimeTuning,
+    SpeculativeDecodingConfig,
+    VastOffer,
+)
 from .parsers import ParserRecommendation, detect_vllm_parsers
 from .spec import DeploySpec, LaunchpadManifest
 
@@ -382,8 +391,8 @@ def rank_placements(
     *,
     manifest: LaunchpadManifest | None = None,
     modal_prices: dict[str, float] | None = None,
-    vast_offers: list[Any] | None = None,
-    prime_offers: list[Any] | None = None,
+    vast_offers: Sequence[VastOffer | NormalizedOffer] | None = None,
+    prime_offers: Sequence[ComputeOffer | NormalizedOffer] | None = None,
     ssh_host_gpus: dict[str, tuple[str, int, float]] | None = None,
 ) -> list[PlacementCandidate]:
     """Build and rank fitting GPU placements across BYO-SSH, Vast, Prime, and Modal."""
@@ -454,57 +463,44 @@ def rank_placements(
                 )
             )
 
-    # 2. Vast offers (supports both typed VastOffer objects and raw dict-like rows)
+    # 2. Vast offers (typed VastOffer / NormalizedOffer boundary)
     if allow_all or "vast" in wanted_providers:
-        for offer in vast_offers or []:
-            gpu_name = str(getattr(offer, "gpu_name", None) or getattr(offer, "gpu_type", "") or "")
+        for raw_offer in vast_offers or ():
+            offer = (
+                raw_offer
+                if isinstance(raw_offer, NormalizedOffer)
+                else NormalizedOffer.from_vast_offer(raw_offer)
+            )
+            gpu_name = offer.gpu_type
             if _is_excluded_vast_gpu(gpu_name):
                 continue
-            region = str(
-                getattr(offer, "location", None)
-                or getattr(offer, "geolocation", None)
-                or getattr(offer, "country", None)
-                or ""
-            ) or None
+            region = offer.region
             if not allow_cn and _is_mainland_china_location(region):
                 continue
-            compute_cap = getattr(offer, "compute_capability", None)
-            if compute_cap is not None and float(compute_cap) < VAST_FAST_DEPLOY_MIN_COMPUTE_CAPABILITY:
+            if offer.compute_capability is not None and offer.compute_capability < VAST_FAST_DEPLOY_MIN_COMPUTE_CAPABILITY:
                 continue
-            cuda_max = getattr(offer, "cuda_max_good", None)
-            if cuda_max is not None and float(cuda_max) < VAST_MIN_CUDA_VERSION:
+            if offer.cuda_max_good is not None and offer.cuda_max_good < VAST_MIN_CUDA_VERSION:
                 continue
-            down_mbps = getattr(offer, "inet_down_mbps", None)
-            if down_mbps is not None and float(down_mbps) < min_mbps:
+            if offer.inet_down_mbps is not None and offer.inet_down_mbps < min_mbps:
                 continue
-            gpu_count = int(getattr(offer, "gpu_count", 1) or 1)
-            mem_gib = getattr(offer, "gpu_memory_gib", None)
-            if mem_gib is not None:
-                raw_gib = float(mem_gib)
-            else:
-                mem_mib = getattr(offer, "gpu_ram_mib", None)
-                raw_gib = (float(mem_mib) / 1024.0) if mem_mib else float(getattr(offer, "gpu_memory_gb", 0.0) or 0.0)
+            gpu_count = offer.gpu_count
+            raw_gib = offer.per_gpu_vram_gib
             per_gpu_gib = max(0.0, raw_gib - VAST_DRIVER_OVERHEAD_GIB) if raw_gib > 4.0 else raw_gib
-            costs = getattr(offer, "costs", None)
-            hourly = getattr(costs, "total_per_hour_usd", None) if costs is not None else None
-            if hourly is None:
-                hourly = getattr(offer, "total_per_hour", None)
-            if hourly is None:
-                hourly = getattr(offer, "dph_total", None)
-            if hourly is None:
+            if offer.hourly_cost_usd is None:
                 continue
-            hourly_f = float(hourly)
+            hourly_f = offer.hourly_cost_usd
             if spec.max_hourly_usd is not None and hourly_f > spec.max_hourly_usd:
                 continue
             if not _matches_gpu(gpu_name, gpu_count):
                 continue
             if not _topology_fits(per_gpu_gib, gpu_count):
                 continue
-            dl_rate = getattr(costs, "download_per_gb_usd", None) if costs is not None else None
-            if dl_rate is None:
-                dl_rate = getattr(offer, "inet_down_cost_per_gb", None)
-            one_time = (float(dl_rate) * inspection.disk_gib * 1.073741824) if isinstance(dl_rate, (int, float)) else 0.0
-            rel = float(getattr(offer, "reliability", 0.99) or 0.99)
+            one_time = (
+                offer.download_per_gb_usd * inspection.disk_gib * 1.073741824
+                if offer.download_per_gb_usd is not None
+                else 0.0
+            )
+            rel = offer.reliability or 0.99
             tps, ppm, _ = _estimate_speed_and_ppm(gpu_name, gpu_count, hourly_f)
             candidates.append(
                 PlacementCandidate(
@@ -515,7 +511,7 @@ def rank_placements(
                     hourly_cost_usd=round(hourly_f, 4),
                     one_time_cost_usd=round(one_time, 4),
                     reliability_score=rel,
-                    offer_id=str(getattr(offer, "id", "")),
+                    offer_id=offer.offer_id,
                     region=region,
                     notes="on-demand rental + local gateway tunnel",
                     estimated_output_tokens_per_second=tps,
@@ -523,17 +519,21 @@ def rank_placements(
                 )
             )
 
-    # 3. Prime offers
+    # 3. Prime offers (typed ComputeOffer / NormalizedOffer boundary)
     if allow_all or "prime" in wanted_providers:
-        for offer in prime_offers or []:
-            gpu_name = str(getattr(offer, "gpu_type", "") or "")
-            gpu_count = int(getattr(offer, "gpu_count", 1) or 1)
-            raw_gib = float(getattr(offer, "gpu_memory_gb", 0.0) or 0.0)
+        for raw_prime in prime_offers or ():
+            prime = (
+                raw_prime
+                if isinstance(raw_prime, NormalizedOffer)
+                else NormalizedOffer.from_compute_offer(raw_prime)
+            )
+            gpu_name = prime.gpu_type
+            gpu_count = prime.gpu_count
+            raw_gib = prime.per_gpu_vram_gib
             per_gpu_gib = prime_gpu_capacity_gib(gpu_name, raw_gib) if raw_gib > 0 else raw_gib
-            hourly = getattr(offer, "price_per_hour", None)
-            if hourly is None:
+            if prime.hourly_cost_usd is None:
                 continue
-            hourly_f = float(hourly)
+            hourly_f = prime.hourly_cost_usd
             if spec.max_hourly_usd is not None and hourly_f > spec.max_hourly_usd:
                 continue
             if not _matches_gpu(gpu_name, gpu_count):
@@ -549,9 +549,9 @@ def rank_placements(
                     per_gpu_vram_gib=round(per_gpu_gib, 1),
                     hourly_cost_usd=round(hourly_f, 4),
                     one_time_cost_usd=0.0,
-                    reliability_score=0.98,
-                    offer_id=str(getattr(offer, "id", "")),
-                    region=str(getattr(offer, "region", "") or getattr(offer, "country", "") or "") or None,
+                    reliability_score=prime.reliability,
+                    offer_id=prime.offer_id,
+                    region=prime.region,
                     notes="on-demand pod + HTTPS tunnel",
                     estimated_output_tokens_per_second=tps,
                     estimated_cost_per_million_output_tokens_usd=ppm,

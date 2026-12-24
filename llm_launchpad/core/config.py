@@ -8,8 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from ..protocol.models import LaunchpadSettings
+from .json_store import write_json_atomic
+from .paths import settings_dir
 
-SETTINGS_DIR = Path.home() / ".llm_launchpad"
+SETTINGS_DIR = settings_dir()
 SETTINGS_PATH = SETTINGS_DIR / "settings.json"
 
 
@@ -66,8 +68,7 @@ class ConfigStore:
     def save_result(self, settings: LaunchpadSettings) -> ConfigSaveResult:
         """Persist settings and return diagnostics on failure."""
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self.path.write_text(json.dumps(settings.to_dict(), indent=2))
+            write_json_atomic(self.path, settings.to_dict(), indent=2, newline=True)
         except Exception as exc:
             return ConfigSaveResult(
                 success=False,

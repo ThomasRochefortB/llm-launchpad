@@ -6,10 +6,11 @@
 - 
 
 ## Validation
+- [ ] `uv run ruff check .`
+- [ ] `uv run ty check`
 - [ ] `uv run pytest`
-- [ ] Focused tests:
+- [ ] Focused tests / runtime evidence (`scripts/verify_gateway_e2e.py` or `scripts/capture_tui_screen.py` if applicable):
   - `uv run pytest <test file(s)>`
-- [ ] Manual checks (if applicable)
 
 Commands run:
 ```bash

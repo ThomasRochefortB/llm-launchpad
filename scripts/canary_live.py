@@ -136,10 +136,11 @@ def _run(command: list[str], timeout: int) -> tuple[int, list[str]]:
             check=False,
         )
     except subprocess.TimeoutExpired as exc:
-        output = (exc.stdout or "") + (exc.stderr or "")
-        if isinstance(output, bytes):
-            output = output.decode(errors="replace")
-        return 124, _redact(output.splitlines()[-40:])
+        raw_out = exc.stdout or ""
+        raw_err = exc.stderr or ""
+        out_str = raw_out.decode(errors="replace") if isinstance(raw_out, bytes) else raw_out
+        err_str = raw_err.decode(errors="replace") if isinstance(raw_err, bytes) else raw_err
+        return 124, _redact((out_str + err_str).splitlines()[-40:])
     lines = (completed.stdout + completed.stderr).splitlines()
     return completed.returncode, _redact(lines[-40:])
 

@@ -150,6 +150,18 @@ class DemoTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertIsInstance(app.screen, MonitorScreen)
 
+    async def test_demo_tui_opens_fast_deploy_offline_with_models_and_placements(self) -> None:
+        from llm_launchpad.tui.screens.fast_deploy import FastDeployScreen
+
+        app = DemoTuiApp(open_screen="fast-deploy")
+        async with app.run_test(size=(140, 40)) as pilot:
+            await pilot.pause()
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            self.assertIsInstance(app.screen, FastDeployScreen)
+            svg = app.export_screenshot()
+            self.assertIn("<svg", svg)
+
 
 class DemoCliWiringTests(unittest.TestCase):
     def test_tui_demo_flag_constructs_demo_app_without_modal_cleanup(self) -> None:

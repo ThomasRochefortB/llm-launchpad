@@ -8,12 +8,13 @@ import tomllib
 from typing import Any
 
 from ..core.naming import slugify_instance_name
+from ..core.paths import global_manifest_path
 from ..protocol.enums import VisionMode
 
 DEFAULT_CONTEXT_TOKENS = 65_536
 DEFAULT_CONCURRENCY = 4
 DEFAULT_IDLE_SHUTDOWN_SECONDS = 3600
-GLOBAL_MANIFEST_PATH = Path.home() / ".config" / "llm-launchpad" / "launchpad.toml"
+GLOBAL_MANIFEST_PATH = global_manifest_path()
 LOCAL_MANIFEST_NAME = "launchpad.toml"
 
 

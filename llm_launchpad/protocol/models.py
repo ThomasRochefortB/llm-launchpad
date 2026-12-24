@@ -1289,6 +1289,58 @@ class VastOffer:
 
 
 @dataclass(frozen=True)
+class NormalizedOffer:
+    """Provider-normalized GPU offer consumed by unified placement sizers.
+
+    Replaces duck-typed ``getattr()`` probing across heterogeneous provider
+    offer types with one statically typed boundary contract.
+    """
+
+    provider: str  # "vast" | "prime"
+    offer_id: str
+    gpu_type: str
+    gpu_count: int
+    per_gpu_vram_gib: float
+    hourly_cost_usd: float | None
+    download_per_gb_usd: float | None = None
+    reliability: float = 0.99
+    region: str | None = None
+    compute_capability: float | None = None
+    cuda_max_good: float | None = None
+    inet_down_mbps: float | None = None
+
+    @classmethod
+    def from_vast_offer(cls, offer: VastOffer) -> NormalizedOffer:
+        return cls(
+            provider="vast",
+            offer_id=offer.id,
+            gpu_type=offer.gpu_type,
+            gpu_count=max(1, offer.gpu_count),
+            per_gpu_vram_gib=offer.gpu_memory_gib,
+            hourly_cost_usd=offer.costs.total_per_hour_usd,
+            download_per_gb_usd=offer.costs.download_per_gb_usd,
+            reliability=offer.reliability,
+            region=offer.location or None,
+            compute_capability=offer.compute_capability,
+            cuda_max_good=offer.cuda_max_good,
+            inet_down_mbps=offer.inet_down_mbps,
+        )
+
+    @classmethod
+    def from_compute_offer(cls, offer: ComputeOffer) -> NormalizedOffer:
+        return cls(
+            provider="prime",
+            offer_id=offer.id,
+            gpu_type=offer.gpu_type,
+            gpu_count=max(1, offer.gpu_count),
+            per_gpu_vram_gib=float(offer.gpu_memory_gb or 0.0),
+            hourly_cost_usd=offer.price_per_hour,
+            reliability=0.98,
+            region=offer.region or offer.country or None,
+        )
+
+
+@dataclass(frozen=True)
 class VastModelOffer:
     """Model-sized rental comparison, deliberately separate from deployable plans."""
 

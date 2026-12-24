@@ -9,14 +9,18 @@ transactions without a service.
 
 from __future__ import annotations
 
-import base64
+from dataclasses import dataclass, field, fields, is_dataclass
+from datetime import datetime
+from enum import Enum
+import importlib
+import json
+import math
 import os
-import pickle
 import sqlite3
 import threading
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from ..protocol.enums import BackendType, ComputeProvider
@@ -53,12 +57,113 @@ TERMINAL_STATUSES = frozenset({JobStatus.SUCCEEDED, JobStatus.FAILED, JobStatus.
 ACTIVE_STATUSES = frozenset({JobStatus.PENDING, JobStatus.RUNNING})
 
 
+_CODEC_SCHEMA_VERSION = 1
+_ALLOWED_CODEC_PREFIX = "llm_launchpad."
+
+
+def _to_json_value(obj: Any) -> Any:
+    if isinstance(obj, Enum):
+        cls = type(obj)
+        return {"__lp_type__": "enum", "cls": f"{cls.__module__}.{cls.__qualname__}", "v": obj.value}
+    if obj is None or isinstance(obj, (bool, int, str)):
+        return obj
+    if isinstance(obj, float):
+        if math.isfinite(obj):
+            return obj
+        return {"__lp_type__": "float", "v": repr(obj)}
+    if isinstance(obj, datetime):
+        return {"__lp_type__": "datetime", "v": obj.isoformat()}
+    if isinstance(obj, Path):
+        return {"__lp_type__": "path", "v": str(obj)}
+    if is_dataclass(obj) and not isinstance(obj, type):
+        cls = type(obj)
+        return {
+            "__lp_type__": "dataclass",
+            "cls": f"{cls.__module__}.{cls.__qualname__}",
+            "fields": {f.name: _to_json_value(getattr(obj, f.name)) for f in fields(obj)},
+        }
+    if isinstance(obj, tuple):
+        return {"__lp_type__": "tuple", "items": [_to_json_value(item) for item in obj]}
+    if isinstance(obj, frozenset):
+        return {"__lp_type__": "frozenset", "items": [_to_json_value(item) for item in obj]}
+    if isinstance(obj, set):
+        return {"__lp_type__": "set", "items": [_to_json_value(item) for item in obj]}
+    if isinstance(obj, list):
+        return [_to_json_value(item) for item in obj]
+    if isinstance(obj, dict):
+        if all(isinstance(k, str) and k != "__lp_type__" for k in obj):
+            return {k: _to_json_value(v) for k, v in obj.items()}
+        return {"__lp_type__": "dict", "items": [[_to_json_value(k), _to_json_value(v)] for k, v in obj.items()]}
+    raise TypeError(f"Unsupported type for durable job serialization: {type(obj).__name__}")
+
+
+def _resolve_allowed_class(dotted: str) -> Any:
+    if not dotted.startswith(_ALLOWED_CODEC_PREFIX) or "." not in dotted:
+        raise ValueError(f"Disallowed class in durable job payload: {dotted!r}")
+    module_name, attr_name = dotted.rsplit(".", 1)
+    module = importlib.import_module(module_name)
+    cls = getattr(module, attr_name)
+    if not isinstance(cls, type):
+        raise ValueError(f"Resolved object is not a type: {dotted!r}")
+    return cls
+
+
+def _from_json_value(raw: Any) -> Any:
+    if raw is None or isinstance(raw, (bool, int, float, str)):
+        return raw
+    if isinstance(raw, list):
+        return [_from_json_value(item) for item in raw]
+    if isinstance(raw, dict):
+        tag = raw.get("__lp_type__")
+        if tag is None:
+            return {k: _from_json_value(v) for k, v in raw.items()}
+        if tag == "float":
+            return float(str(raw["v"]))
+        if tag == "enum":
+            cls = _resolve_allowed_class(str(raw["cls"]))
+            if not issubclass(cls, Enum):
+                raise ValueError(f"{cls!r} is not an Enum")
+            return cls(raw["v"])
+        if tag == "datetime":
+            return datetime.fromisoformat(str(raw["v"]))
+        if tag == "path":
+            return Path(str(raw["v"]))
+        if tag == "tuple":
+            return tuple(_from_json_value(item) for item in raw["items"])
+        if tag == "frozenset":
+            return frozenset(_from_json_value(item) for item in raw["items"])
+        if tag == "set":
+            return {_from_json_value(item) for item in raw["items"]}
+        if tag == "dict":
+            return {_from_json_value(k): _from_json_value(v) for k, v in raw["items"]}
+        if tag == "dataclass":
+            cls = _resolve_allowed_class(str(raw["cls"]))
+            if not is_dataclass(cls):
+                raise ValueError(f"{cls!r} is not a dataclass")
+            valid_fields = {f.name for f in fields(cls) if f.init}
+            raw_fields = raw.get("fields")
+            if not isinstance(raw_fields, dict):
+                raise ValueError("Dataclass fields must be a JSON object")
+            kwargs = {
+                name: _from_json_value(val)
+                for name, val in raw_fields.items()
+                if name in valid_fields
+            }
+            return cls(**kwargs)
+        raise ValueError(f"Unknown durable job payload tag: {tag!r}")
+    raise ValueError(f"Unsupported JSON value: {type(raw).__name__}")
+
+
 def _encode(obj: object) -> str:
-    return base64.b64encode(pickle.dumps(obj, protocol=pickle.HIGHEST_PROTOCOL)).decode("ascii")
+    envelope = {"__lp_schema__": _CODEC_SCHEMA_VERSION, "value": _to_json_value(obj)}
+    return json.dumps(envelope, separators=(",", ":"))
 
 
 def _decode(payload: str) -> object:
-    return pickle.loads(base64.b64decode(payload.encode("ascii")))
+    envelope = json.loads(payload)
+    if not isinstance(envelope, dict) or envelope.get("__lp_schema__") != _CODEC_SCHEMA_VERSION:
+        raise ValueError("Unrecognized durable job payload schema.")
+    return _from_json_value(envelope.get("value"))
 
 
 @dataclass

@@ -23,7 +23,7 @@ from unittest.mock import patch
 import uuid
 
 import requests
-from textual.widgets import Button, Input, Select, Switch
+from textual.widgets import Button, Input, Select, Static, Switch
 
 from llm_launchpad.core.connection_store import remove_connection
 from llm_launchpad.core.opencode import provider_id_for_app
@@ -34,6 +34,7 @@ from llm_launchpad.protocol.models import (
     VastOffer,
     VastOfferQuery,
 )
+from llm_launchpad.tui.compat import static_content
 from llm_launchpad.tui.screens.deploy import (
     PrimeOffersLoaded,
     VastOffersLoaded,
@@ -415,16 +416,20 @@ async def validate(args: argparse.Namespace) -> int:
         if (approved_vast.costs.total_per_hour_usd or 0) > args.max_hourly_cost:
             raise ValueError("Vast offer exceeds the approved hourly cost.")
 
-    def live_prime(screen: VllmDeployScreen) -> None:
-        screen.post_message(PrimeOffersLoaded([approved_prime]))
-
-    def live_vast(screen: VllmDeployScreen) -> None:
-        screen.post_message(VastOffersLoaded([approved_vast]))
-
     patches = []
     if approved_prime is not None:
+        chosen_prime = approved_prime
+
+        def live_prime(screen: VllmDeployScreen) -> None:
+            screen.post_message(PrimeOffersLoaded([chosen_prime]))
+
         patches.append(patch.object(VllmDeployScreen, "_run_fetch_prime_offers", live_prime))
     if approved_vast is not None:
+        chosen_vast = approved_vast
+
+        def live_vast(screen: VllmDeployScreen) -> None:
+            screen.post_message(VastOffersLoaded([chosen_vast]))
+
         patches.append(patch.object(VllmDeployScreen, "_run_fetch_vast_offers", live_vast))
 
     started = time.monotonic()
@@ -451,7 +456,7 @@ async def validate(args: argparse.Namespace) -> int:
                     await fill_form(pilot, screen, args, name, approved_id)
                     _shot(app, shots, f"{provider.value}-01-form")
                     report["estimated_vram"] = str(
-                        screen.query_one("#vllm-vram-status").content  # type: ignore[attr-defined]
+                        static_content(screen.query_one("#vllm-vram-status", Static))
                     )
                     save()
 

@@ -22,6 +22,7 @@ from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import requests
+from textual.notifications import SeverityLevel
 from textual.widgets import Button, Input, OptionList, Select, Switch
 
 from llm_launchpad.core.backend import ModalBackend
@@ -116,7 +117,14 @@ class LiveFastDeployScreen(FastDeployScreen):
         super().__init__()
         self.live_snapshot = snapshot
 
-    def _run_load_availability(self, request_id: int, *, purpose: str = "infra") -> None:
+    def _run_load_availability(
+        self,
+        request_id: int,
+        *,
+        purpose: str = "infra",
+        force_refresh: bool = False,
+    ) -> None:
+        _ = force_refresh
         self.post_message(
             FastDeployAvailabilityLoaded(
                 self.live_snapshot,
@@ -184,16 +192,21 @@ class LiveTuiApp(TuiApp):
         if self.prime_self_terminate is not None:
             # Which watchdog runs is a user setting, read at deploy time; pin
             # it for this run without touching the user's settings file.
-            store = self._orchestrator.config_store
-            load_settings = store.load
+            from llm_launchpad.core.config import ConfigStore
+
+            base_store = self._orchestrator.config_store
             wanted = self.prime_self_terminate
 
-            def load_with_override() -> Any:
-                settings = load_settings()
-                settings.prime_self_terminate = wanted
-                return settings
+            class _PinnedConfigStore(ConfigStore):
+                def __init__(self) -> None:
+                    super().__init__(base_store.path)
 
-            store.load = load_with_override  # type: ignore[method-assign]
+                def load(self) -> Any:
+                    settings = base_store.load()
+                    settings.prime_self_terminate = wanted
+                    return settings
+
+            self._orchestrator.config_store = _PinnedConfigStore()
         self.deployed_config = config
         monitor = CaptureMonitorScreen(
             title="Deploy",
@@ -230,13 +243,15 @@ class LiveTuiApp(TuiApp):
 
     def notify(
         self,
-        message: object,
+        message: str,
         *,
-        severity: str = "information",
-        **kwargs: object,
+        title: str = "",
+        severity: SeverityLevel = "information",
+        timeout: float | None = None,
+        markup: bool = True,
     ) -> None:
         self.live_notifications.append((str(message), severity))
-        super().notify(str(message), severity=severity, **kwargs)
+        super().notify(str(message), title=title, severity=severity, timeout=timeout, markup=markup)
 
 
 def _commit_sha() -> str:
@@ -334,6 +349,8 @@ def _choose_disk_pair(prime: PrimeBackend) -> tuple[PrimeDiskOffer, ComputeOffer
             continue
         for gpu in gpu_offers:
             if gpu.provider_name.casefold() != disk.provider_name.casefold():
+                continue
+            if not gpu.data_center or not disk.data_center:
                 continue
             if gpu.data_center.casefold() != disk.data_center.casefold():
                 continue

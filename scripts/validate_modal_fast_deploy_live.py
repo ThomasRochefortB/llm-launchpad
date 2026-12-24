@@ -15,6 +15,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import requests
+from textual.notifications import SeverityLevel
 from textual.widgets import Button, Input, OptionList, Select, Switch
 
 from llm_launchpad.core.backend import ModalBackend
@@ -167,13 +168,15 @@ class ModalFastDeployApp(TuiApp):
 
     def notify(
         self,
-        message: object,
+        message: str,
         *,
-        severity: str = "information",
-        **kwargs: object,
+        title: str = "",
+        severity: SeverityLevel = "information",
+        timeout: float | None = None,
+        markup: bool = True,
     ) -> None:
         self.live_notifications.append((str(message), severity))
-        super().notify(str(message), severity=severity, **kwargs)
+        super().notify(str(message), title=title, severity=severity, timeout=timeout, markup=markup)
 
 
 def _apply_cache_type(
@@ -211,7 +214,7 @@ def _apply_cache_type(
         requirements=config.serving_requirements,
         tuning=retuned,
         gpu_type=config.gpu_type or "",
-        gpu_count=config.gpu_count,
+        gpu_count=config.gpu_count or 1,
         gpu_memory_gb=gpu_memory_gb,
         price_per_hour_usd=config.serving_requirements.max_hourly_cost_usd,
     )
@@ -566,7 +569,7 @@ def _recall_probe(base: str, model: str, context_tokens: int) -> dict[str, Any]:
                     "reply": text.strip()[:160],
                 }
             )
-        except Exception as exc:  # noqa: BLE001 - recorded as a failed recall
+        except Exception as exc:
             results.append({"depth": depth, "found": False, "error": str(exc)[:200]})
     return {
         "context_tokens": context_tokens,
@@ -777,10 +780,11 @@ async def run(
             await _wait_operation(app, timeout_seconds=300, label="stop")
             stopped = True
         remaining = await _wait_no_live_apps(config.app_name or "")
-        report["cleanup"] = {"matching_live_apps": remaining}
+        cleanup_info: dict[str, Any] = {"matching_live_apps": remaining}
+        report["cleanup"] = cleanup_info
         report["success"] = True
         return 0
-    except BaseException as exc:  # noqa: BLE001 - cleanup must cover interrupts
+    except BaseException as exc:
         error = f"{type(exc).__name__}: {exc}"
         report["error"] = error
         traceback.print_exc()
@@ -788,6 +792,7 @@ async def run(
             print("Interrupted; stopping the deployment before exit.", flush=True)
         return 1
     finally:
+        cleanup_bucket: dict[str, Any] = report.setdefault("cleanup", {})
         if config is not None and config.app_name and not stopped:
             try:
                 events = app._orchestrator.stop_app(
@@ -798,17 +803,20 @@ async def run(
                 list(events)
                 stopped = True
             except Exception as cleanup_exc:
-                report["cleanup"]["fallback_stop_error"] = str(cleanup_exc)
+                cleanup_bucket["fallback_stop_error"] = str(cleanup_exc)
         if config is not None and config.app_name:
             try:
-                report["cleanup"]["matching_live_apps"] = await _wait_no_live_apps(
+                cleanup_bucket["matching_live_apps"] = await _wait_no_live_apps(
                     config.app_name,
                 )
             except Exception as cleanup_exc:
-                report["cleanup"]["verification_error"] = str(cleanup_exc)
+                cleanup_bucket["verification_error"] = str(cleanup_exc)
         report["finished_at_epoch"] = time.time()
-        report_path.parent.mkdir(parents=True, exist_ok=True)
-        report_path.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
+        await asyncio.to_thread(report_path.parent.mkdir, parents=True, exist_ok=True)
+        await asyncio.to_thread(
+            report_path.write_text,
+            json.dumps(report, indent=2, sort_keys=True) + "\n",
+        )
         print(f"Report: {report_path}", flush=True)
         if error:
             print(f"Failed: {error}", flush=True)

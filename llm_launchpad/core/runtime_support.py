@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from functools import lru_cache
 from importlib import resources
 import json
@@ -27,7 +27,7 @@ _IGNORED_ARCHITECTURE_ENUMS = {"LLM_ARCH_CLIP", "LLM_ARCH_UNKNOWN"}
 _MODEL_SYMBOL_RE = re.compile(r"\b(?:llm|llama)_(?:model|build)_([a-z0-9_]+)\b")
 
 
-class RuntimeCompatibility(str, Enum):
+class RuntimeCompatibility(StrEnum):
     """Compatibility of one model architecture with a serving runtime."""
 
     SUPPORTED = "supported"

@@ -12,6 +12,7 @@ docstrings here are the single source of truth for each rule.
 
 from __future__ import annotations
 
+import ast
 import re
 import subprocess
 import unittest
@@ -97,6 +98,76 @@ class CommittedCredentialGuardTests(unittest.TestCase):
             [],
             "Committed files must not contain credential-shaped secrets:\n"
             + "\n".join(offenders),
+        )
+
+
+class CliReferenceGuardTests(unittest.TestCase):
+    def test_docs_cli_md_matches_live_typer_cli(self) -> None:
+        from scripts.generate_cli_reference import OUTPUT_PATH, render_cli_reference
+
+        rendered = render_cli_reference()
+        current = OUTPUT_PATH.read_text(encoding="utf-8") if OUTPUT_PATH.exists() else ""
+        self.assertEqual(
+            current,
+            rendered,
+            "docs/cli.md is out of date with the live Typer CLI. "
+            "Run: uv run python scripts/generate_cli_reference.py",
+        )
+
+
+class CliBoundaryGuardTests(unittest.TestCase):
+    _FORBIDDEN_DIRECT_MODULES = frozenset({"sqlite3", "aiohttp", "subprocess"})
+
+    def test_cli_modules_do_not_import_low_level_io_or_db_directly(self) -> None:
+        """Keep CLI entrypoints thin: SQLite, aiohttp, and subprocess belong in core/gateway."""
+        offenders: list[str] = []
+        cli_dir = PACKAGE_DIR / "cli"
+        for source in sorted(cli_dir.rglob("*.py")):
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+            rel = source.relative_to(REPO_ROOT).as_posix()
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        root = alias.name.split(".", 1)[0]
+                        if root in self._FORBIDDEN_DIRECT_MODULES:
+                            offenders.append(f"{rel}:{node.lineno}: import {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    root = node.module.split(".", 1)[0]
+                    if root in self._FORBIDDEN_DIRECT_MODULES:
+                        offenders.append(f"{rel}:{node.lineno}: from {node.module} import ...")
+        self.assertEqual(
+            offenders,
+            [],
+            "CLI modules must delegate DB/HTTP-server/subprocess work to core/ or gateway/:\n"
+            + "\n".join(offenders),
+        )
+
+
+class HomePathGuardTests(unittest.TestCase):
+    _ALLOWED_HOME_CALLERS = frozenset({"llm_launchpad/core/paths.py"})
+
+    def test_no_direct_path_home_calls_outside_core_paths(self) -> None:
+        """All home/XDG resolution goes through core/paths.py so tests isolate every config."""
+        offenders: list[str] = []
+        for source in sorted(PACKAGE_DIR.rglob("*.py")):
+            rel = source.relative_to(REPO_ROOT).as_posix()
+            if rel in self._ALLOWED_HOME_CALLERS:
+                continue
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "home"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "Path"
+                ):
+                    offenders.append(f"{rel}:{node.lineno}: Path.home()")
+        self.assertEqual(
+            offenders,
+            [],
+            "Use llm_launchpad.core.paths (user_home/xdg_config_home/settings_dir) "
+            "instead of calling Path.home() directly:\n" + "\n".join(offenders),
         )
 
 

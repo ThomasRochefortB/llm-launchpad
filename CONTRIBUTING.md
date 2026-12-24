@@ -28,14 +28,10 @@ uv run llm-launchpad tui
 
 ## Coding guidelines
 
-- Target Python 3.12+.
 - Keep CLI entrypoints thin and move long-running logic into `llm_launchpad/core/`.
 - Keep cross-layer contracts in `llm_launchpad/protocol/`.
-- Reuse `llm_launchpad/core/paths.py` and `BackendType.script` instead of hardcoding backend paths.
 - Add behavior-focused tests for both success and failure paths when changing CLI or core logic.
-- When adding or changing a CLI command, regenerate the reference with
-  `uv run python scripts/generate_cli_reference.py` and commit the updated
-  `docs/cli.md`.
+- Architectural, path-isolation, security, TUI markup, and CLI-reference sync rules are enforced mechanically in `tests/test_repository_guards.py`, `tests/test_settings_isolation.py`, and `tests/test_tui_static_guards.py`.
 
 ## Pull requests
 

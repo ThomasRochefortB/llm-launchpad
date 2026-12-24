@@ -43,9 +43,11 @@ def install() -> None:
     ``setattr`` rather than assignment: these attributes do not exist on the
     classes as Textual declares them, which is the point.
     """
-    if not hasattr(OptionList, "set_options"):
-        setattr(OptionList, "set_options", replace_options)  # noqa: B010
-    if not hasattr(OptionList, "highlighted_option"):
-        setattr(OptionList, "highlighted_option", property(highlighted_option))  # noqa: B010
-    if not hasattr(Static, "content"):
-        setattr(Static, "content", property(static_content))  # noqa: B010
+    patches: tuple[tuple[type[Any], str, Any], ...] = (
+        (OptionList, "set_options", replace_options),
+        (OptionList, "highlighted_option", property(highlighted_option)),
+        (Static, "content", property(static_content)),
+    )
+    for cls, attr, impl in patches:
+        if not hasattr(cls, attr):
+            setattr(cls, attr, impl)

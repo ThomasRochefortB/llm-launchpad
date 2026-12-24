@@ -7,8 +7,9 @@ body:
       value: |
         Thanks for taking the time to file a bug. Please run
         `llm-launchpad doctor` and include its output below along with a
-        redacted tail of `~/.llm_launchpad/logs/llm_launchpad.log`. Never paste
-        API keys or bearer tokens.
+        redacted tail of `~/.llm_launchpad/logs/llm_launchpad.log` (and
+        `~/.llm_launchpad/logs/gateway.log` for local gateway/proxy issues).
+        Never paste API keys or bearer tokens.
   - type: textarea
     id: what-happened
     attributes:
@@ -23,12 +24,15 @@ body:
       label: Area
       options:
         - TUI
-        - CLI command
+        - CLI command (`up` / `ps` / `connect` / `deploy`)
+        - Local gateway / Anthropic or OpenAI proxy
+        - Client connectors (Claude Code / OpenCode / Codex / Aider)
         - Modal provider
         - Prime Intellect provider
+        - Vast.ai provider
+        - BYO-SSH provider
         - llama.cpp backend
         - vLLM backend
-        - OpenCode integration
         - Packaging / install
         - Other
     validations:
@@ -38,7 +42,7 @@ body:
     attributes:
       label: llm-launchpad version
       description: Output of `llm-launchpad --version`.
-      placeholder: 1.1.1
+      placeholder: 1.3.0
     validations:
       required: true
   - type: textarea

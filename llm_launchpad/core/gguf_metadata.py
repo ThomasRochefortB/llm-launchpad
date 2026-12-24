@@ -5,7 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 import math
 import re
 import struct
@@ -126,7 +126,7 @@ def _match_serving_suffix(key: str) -> str | None:
     return None
 
 
-class GgufMtpStatus(str, Enum):
+class GgufMtpStatus(StrEnum):
     """Confidence of the MTP capability found in a GGUF header."""
 
     SUPPORTED = "supported"

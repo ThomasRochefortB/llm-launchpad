@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import shlex
 import shutil
-import tempfile
 import threading
 from typing import Any
 from collections.abc import Iterable
@@ -20,20 +19,28 @@ from .vision import image_input_verified, vision_to_dict, vision_from_dict
 from .config import SETTINGS_DIR
 from .deployment_states import is_terminal_deployment_state
 from .coerce import positive_int
-from .diagnostics import log_debug, log_exception
+from .diagnostics import log_exception
+from .json_store import (
+    load_jsonc_object_with_backup,
+    parse_jsonc,
+    recover_jsonc_object_backup,
+    write_json_with_backup,
+    write_text_atomic,
+)
 from .naming import (
     default_llamacpp_served_model_name,
     default_served_model_name,
     infer_provider_from_app_name,
 )
+from .paths import xdg_config_home
 from .reasoning_profiles import (
     reasoning_capabilities_from_dict,
     reasoning_capabilities_to_dict,
     reasoning_variants,
 )
 
-OPENCODE_CONFIG_PATH = Path.home() / ".config" / "opencode" / "opencode.json"
-OPENCODE_JSONC_CONFIG_PATH = Path.home() / ".config" / "opencode" / "opencode.jsonc"
+OPENCODE_CONFIG_PATH = xdg_config_home() / "opencode" / "opencode.json"
+OPENCODE_JSONC_CONFIG_PATH = xdg_config_home() / "opencode" / "opencode.jsonc"
 OPENCODE_REGISTRY_PATH = SETTINGS_DIR / "opencode_registry.json"
 OPENCODE_SCHEMA_URL = "https://opencode.ai/config.json"
 
@@ -752,93 +759,24 @@ def _registry_entry_for_connection(connection: OpenCodeConnection) -> dict[str, 
 
 
 def _load_opencode_config(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
-    raw = path.read_text(encoding="utf-8")
-    if not raw.strip():
-        return {}
     try:
-        payload = _parse_jsonc(raw)
-    except Exception:
-        payload = _recover_from_backup(path)
-        if payload is None:
-            raise
-        return payload
-    if not isinstance(payload, dict):
-        recovered = _recover_from_backup(path)
-        if recovered is not None:
-            return recovered
-        raise RuntimeError("OpenCode config must contain a JSON object at the top level.")
-    return payload
+        return load_jsonc_object_with_backup(path, label="OpenCode config")
+    except ValueError as exc:
+        if "JSON object at the top level" in str(exc):
+            raise RuntimeError("OpenCode config must contain a JSON object at the top level.") from exc
+        raise
 
 
 def _recover_from_backup(path: Path) -> dict[str, Any] | None:
-    """Fall back to the backup when the live config no longer parses.
-
-    This file has been found truncated in the wild -- a valid prefix followed
-    by the tail of a longer previous version, which is what a non-truncating
-    write leaves behind. Launchpad writes it atomically, so the damage came
-    from elsewhere, and refusing to sync until a human notices serves nobody
-    when a known-good copy is sitting next to it.
-    """
-
-    backup_path = path.with_suffix(path.suffix + ".bak")
-    if not backup_path.exists():
-        return None
-    try:
-        payload = _parse_jsonc(backup_path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    if not isinstance(payload, dict):
-        return None
-    log_debug(f"OpenCode config at {path} did not parse; recovered from {backup_path}")
-    return payload
+    return recover_jsonc_object_backup(path, label="OpenCode config")
 
 
 def _atomic_write(path: Path, contents: str) -> None:
-    """Replace a file in one step so a reader never sees a partial config.
-
-    ``Path.write_text`` truncates and then writes, so an interrupted call, or
-    two syncs running at once, can leave the tail of the longer previous
-    version behind the shorter new one. That produces trailing bytes after the
-    closing brace and OpenCode refuses to start. Writing to a sibling and
-    renaming makes the swap atomic, matching how the catalog and certificate
-    caches are written.
-    """
-
-    # Separate processes do not share _SYNC_LOCK. Each write needs its own
-    # sibling file, created privately before any credentials are written.
-    temporary_path: Path | None = None
-    try:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent,
-            prefix=f".{path.name}.", suffix=".tmp", delete=False,
-        ) as handle:
-            temporary_path = Path(handle.name)
-            handle.write(contents)
-        temporary_path.replace(path)
-    finally:
-        if temporary_path is not None:
-            temporary_path.unlink(missing_ok=True)
+    write_text_atomic(path, contents)
 
 
 def _write_opencode_config(path: Path, payload: dict[str, Any]) -> None:
-    serialized = json.dumps(payload, indent=2) + "\n"
-    if path.exists():
-        current = path.read_text(encoding="utf-8")
-        if current == serialized:
-            return
-        # Recovery may have read the backup because the live file is corrupt.
-        # Do not destroy the last valid copy when persisting that recovery.
-        try:
-            current_payload = _parse_jsonc(current)
-        except ValueError:
-            current_payload = None
-        if isinstance(current_payload, dict):
-            backup_path = path.with_suffix(path.suffix + ".bak")
-            _atomic_write(backup_path, current)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _atomic_write(path, serialized)
+    write_json_with_backup(path, payload, indent=2)
 
 
 def _load_registry(
@@ -917,113 +855,7 @@ def _bootstrap_registry_from_config(config: dict[str, Any]) -> dict[str, dict[st
     return adopted
 
 
-def _parse_jsonc(text: str) -> Any:
-    without_comments = _strip_json_comments(text)
-    without_trailing_commas = _strip_trailing_commas(without_comments)
-    return json.loads(without_trailing_commas)
-
-
-def _strip_json_comments(text: str) -> str:
-    result: list[str] = []
-    in_string = False
-    escape = False
-    in_line_comment = False
-    in_block_comment = False
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < len(text) else ""
-
-        if in_line_comment:
-            if ch in "\r\n":
-                in_line_comment = False
-                result.append(ch)
-            i += 1
-            continue
-
-        if in_block_comment:
-            if ch == "*" and nxt == "/":
-                in_block_comment = False
-                i += 2
-                continue
-            if ch in "\r\n":
-                result.append(ch)
-            i += 1
-            continue
-
-        if in_string:
-            result.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            i += 1
-            continue
-
-        if ch == '"':
-            in_string = True
-            result.append(ch)
-            i += 1
-            continue
-
-        if ch == "/" and nxt == "/":
-            result.append(" ")
-            in_line_comment = True
-            i += 2
-            continue
-
-        if ch == "/" and nxt == "*":
-            result.append(" ")
-            in_block_comment = True
-            i += 2
-            continue
-
-        result.append(ch)
-        i += 1
-
-    if in_block_comment:
-        raise ValueError("Unterminated JSONC block comment.")
-    return "".join(result)
-
-
-def _strip_trailing_commas(text: str) -> str:
-    result: list[str] = []
-    in_string = False
-    escape = False
-    i = 0
-    while i < len(text):
-        ch = text[i]
-        if in_string:
-            result.append(ch)
-            if escape:
-                escape = False
-            elif ch == "\\":
-                escape = True
-            elif ch == '"':
-                in_string = False
-            i += 1
-            continue
-
-        if ch == '"':
-            in_string = True
-            result.append(ch)
-            i += 1
-            continue
-
-        if ch == ",":
-            j = i + 1
-            while j < len(text) and text[j] in " \t\r\n":
-                j += 1
-            if j < len(text) and text[j] in "}]":
-                i += 1
-                continue
-
-        result.append(ch)
-        i += 1
-
-    return "".join(result)
+_parse_jsonc = parse_jsonc
 
 
 def _is_removable_modal_state(state: str) -> bool:

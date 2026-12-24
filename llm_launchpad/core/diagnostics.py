@@ -12,11 +12,13 @@ import logging
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
+from .paths import settings_dir
+
 _LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
 _MAX_BYTES = 2 * 1024 * 1024
 _BACKUP_COUNT = 3
 
-LOG_DIR = Path.home() / ".llm_launchpad" / "logs"
+LOG_DIR = settings_dir() / "logs"
 LOG_FILE = LOG_DIR / "llm_launchpad.log"
 
 _LOGGER_NAME = "llm_launchpad"

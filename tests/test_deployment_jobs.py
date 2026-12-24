@@ -256,9 +256,11 @@ class JobsApp(TuiApp):
 
 
 async def wait_until(predicate) -> None:
-    async with asyncio.timeout(5):
-        while not predicate():
-            await asyncio.sleep(0.01)
+    for _ in range(500):
+        if predicate():
+            return
+        await asyncio.sleep(0.01)
+    raise TimeoutError("Condition did not become true within 5s")
 
 
 def _inline_spawn(app: JobsApp) -> object:

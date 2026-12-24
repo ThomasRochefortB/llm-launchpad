@@ -47,10 +47,12 @@ from ..gateway.store import GatewayRoute, GatewayStore
 from ..protocol.enums import BackendType, ComputeProvider, VisionMode
 from ..protocol.events import BaseEvent, ErrorEvent, LogEvent, OperationCompleteEvent, StateChangeEvent
 from ..protocol.models import (
+    ComputeOffer,
     DeploymentConfig,
     EndpointInfo,
     ModalProviderOptions,
     PrimeProviderOptions,
+    VastOffer,
     VastOfferQuery,
     VastProviderOptions,
 )
@@ -74,7 +76,7 @@ def _probe_live_provider_supply(
     spec: DeploySpec,
     inspection: ModelInspection,
     manifest: LaunchpadManifest,
-) -> tuple[dict[str, tuple[str, int, float]], list[Any], list[Any], dict[str, float] | None]:
+) -> tuple[dict[str, tuple[str, int, float]], list[VastOffer], list[ComputeOffer], dict[str, float] | None]:
     wanted = {p.strip().lower() for p in spec.providers}
     allow_all = "any" in wanted
 
@@ -91,7 +93,7 @@ def _probe_live_provider_supply(
         except Exception:
             pass
 
-    vast_offers: list[Any] = []
+    vast_offers: list[VastOffer] = []
     if allow_all or "vast" in wanted:
         try:
             creds = resolve_vast_credentials()
@@ -103,7 +105,7 @@ def _probe_live_provider_supply(
         except Exception:
             vast_offers = []
 
-    prime_offers: list[Any] = []
+    prime_offers: list[ComputeOffer] = []
     if allow_all or "prime" in wanted:
         try:
             prime_cfg = load_prime_config()

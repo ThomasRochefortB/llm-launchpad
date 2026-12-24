@@ -585,7 +585,7 @@ async def run_streaming_benchmark_level(
         warmup_count = min(concurrency, 2)
         timed_count = max(concurrency * 2, 6)
 
-    artifact_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(artifact_dir.mkdir, parents=True, exist_ok=True)
     connector = aiohttp.TCPConnector(limit=max(4, concurrency * 2))
     semaphore = asyncio.Semaphore(max(1, concurrency))
     errors: list[str] = []
@@ -654,8 +654,9 @@ async def run_streaming_benchmark_level(
     cost_1m = _effective_cost_per_million(config.hourly_cost_usd, agg_tps)
     metrics["effective_cost_per_million_tokens"] = round(cost_1m, 4) if cost_1m is not None else None
 
-    (artifact_dir / "builtin_benchmark.json").write_text(
-        json.dumps({"concurrency": concurrency, "metrics": metrics, "errors": errors}, indent=2)
+    await asyncio.to_thread(
+        (artifact_dir / "builtin_benchmark.json").write_text,
+        json.dumps({"concurrency": concurrency, "metrics": metrics, "errors": errors}, indent=2),
     )
 
     detail = f"{len(errors)} of {timed_count} requests failed" if errors else ""

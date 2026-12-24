@@ -10,7 +10,7 @@ Analysis network/CLI calls are made, and nothing is written to
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 import threading
 import time
 from typing import Any
@@ -49,8 +49,11 @@ from ..protocol.models import (
     VisionCapabilities,
 )
 from .app import ProviderReadinessUpdated, TuiApp
+from .screens.fast_deploy import FastDeployAvailabilityLoaded, FastDeployScreen
 from .screens.manage import ManageScreen
 from .screens.monitor import MonitorScreen
+from .screens.settings import SettingsScreen
+from .screens.storage import StorageScreen
 from .workers import StorageLoaded, _dispatch_event
 
 
@@ -254,7 +257,7 @@ class _DemoJobStore:
 
     def __init__(self, *, now: float | None = None) -> None:
         moment = time.time() if now is None else now
-        base_dt = datetime.fromtimestamp(moment)
+        base_dt = datetime.fromtimestamp(moment, tz=UTC)
         prime_config = DeploymentConfig(
             backend=BackendType.VLLM,
             provider=ComputeProvider.PRIME,
@@ -416,6 +419,114 @@ class _DemoJobStore:
         return False
 
 
+def build_demo_fast_deploy_catalog_and_snapshot() -> tuple[Any, tuple[Any, ...], Any]:
+    """Build deterministic offline models and multi-provider availability for Fast Deploy."""
+    from ..core.compute_availability import aggregate_compute_availability
+    from ..core.hf_models import GgufQuantMetadata
+    from ..core.modal_gpu import ModalGpuSpec
+    from ..core.quick_deploy import QuickDeployCatalogInfo, list_quick_deploy_models
+    from ..core.quick_deploy_refresh import _profiles_for_quant
+    from ..protocol.models import OfferCostBreakdown, VastOffer
+
+    modal_catalog = [
+        ModalGpuSpec("L40S", price_per_hour_usd=1.95),
+        ModalGpuSpec("A100-80GB", price_per_hour_usd=2.50),
+        ModalGpuSpec("H100", price_per_hour_usd=3.95),
+    ]
+    specs = (
+        ("Qwen/Qwen3-32B-GGUF", "Qwen3 32B", "qwen3-32b", 19.5, 65_536, 64),
+        ("unsloth/GLM-4.7-Flash-GGUF", "GLM-4.7 Flash", "glm-4-7-flash", 14.0, 131_072, 48),
+        ("bartowski/Qwen2.5-Coder-7B-Instruct-GGUF", "Qwen2.5 Coder 7B", "qwen2-5-coder-7b", 4.8, 32_768, 28),
+    )
+    all_profiles: list[Any] = []
+    for repo_id, display_name, slug, weights_gb, ctx, layers in specs:
+        meta = GgufQuantMetadata(
+            quantizations=["Q4_K_M"],
+            vram_gb_by_quant={"Q4_K_M": weights_gb},
+            architecture="llama",
+            context_length=ctx,
+            block_count=layers,
+            embedding_length=4096,
+            attention_head_count=32,
+            attention_head_count_kv=8,
+            attention_key_length=128,
+            attention_value_length=128,
+        )
+        all_profiles.extend(
+            _profiles_for_quant(
+                repo_id=repo_id,
+                display_name=display_name,
+                slug_hint=slug,
+                context_tokens=ctx,
+                quant="Q4_K_M",
+                metadata=meta,
+                modal_gpu_catalog=modal_catalog,
+                llamacpp_runtime_id="llama.cpp-b13499-cuda12",
+            )
+        )
+    models = tuple(list_quick_deploy_models(all_profiles))
+    vast_offer = VastOffer(
+        id="demo-vast-1",
+        machine_id="demo-m-1",
+        gpu_type="RTX 5090",
+        gpu_count=1,
+        gpu_memory_gb=32.768,
+        reliability=0.996,
+        disk_gb=120,
+        costs=OfferCostBreakdown(
+            compute_per_hour_usd=0.68,
+            disk_per_hour_usd=0.02,
+            total_per_hour_usd=0.70,
+            download_per_gb_usd=0.005,
+        ),
+        location="US",
+        cuda_max_good=12.8,
+        compute_capability=8.9,
+        inet_down_mbps=2000.0,
+    )
+    snapshot = replace(
+        aggregate_compute_availability(modal_catalog=modal_catalog),
+        vast_offers=(vast_offer,),
+        vast_configured=True,
+    )
+    catalog_info = QuickDeployCatalogInfo(
+        source_label="Demo offline catalog",
+        generated_at="",
+        attribution="Synthetic models & multi-provider pricing",
+        is_live=True,
+    )
+    return catalog_info, models, snapshot
+
+
+class _DemoFastDeployScreen(FastDeployScreen):
+    """Offline FastDeployScreen populated deterministically without network calls."""
+
+    def __init__(self, catalog_info: Any, models: tuple[Any, ...], snapshot: Any) -> None:
+        super().__init__()
+        self._demo_catalog_info = catalog_info
+        self._demo_models = models
+        self._demo_snapshot = snapshot
+
+    def _catalog_snapshot(self) -> tuple[Any, tuple[Any, ...]]:
+        return self._demo_catalog_info, self._demo_models
+
+    def _run_load_availability(
+        self,
+        request_id: int,
+        *,
+        purpose: str = "infra",
+        force_refresh: bool = False,
+    ) -> None:
+        _ = force_refresh
+        self.post_message(
+            FastDeployAvailabilityLoaded(
+                self._demo_snapshot,
+                request_id=request_id,
+                purpose=purpose,
+            )
+        )
+
+
 class DemoTuiApp(TuiApp):
     """TUI configured with fake in-memory deployments for offline UI iteration."""
 
@@ -428,9 +539,11 @@ class DemoTuiApp(TuiApp):
         *,
         mouse_enabled: bool | None = None,
         open_manage: bool = False,
+        open_screen: str | None = None,
         **kwargs: Any,
     ) -> None:
         self._open_manage = open_manage
+        self._open_screen = (open_screen or ("manage" if open_manage else "")).strip().lower()
         self._demo_lock = threading.RLock()
         self._demo_endpoints: list[EndpointInfo] = build_demo_endpoints()
         self._demo_storage = build_demo_storage_snapshot()
@@ -487,8 +600,21 @@ class DemoTuiApp(TuiApp):
 
     def _enter_main_menu(self) -> None:
         super()._enter_main_menu()
-        if self._open_manage:
+        target = self._open_screen
+        if target == "manage":
             self.push_screen(ManageScreen())
+        elif target == "fast-deploy":
+            catalog_info, models, snapshot = build_demo_fast_deploy_catalog_and_snapshot()
+            self.push_screen(_DemoFastDeployScreen(catalog_info, models, snapshot))
+        elif target == "monitor":
+            monitor = MonitorScreen(title="Demo Deploy", deploy_backend=BackendType.LLAMACPP)
+            self.push_screen(monitor)
+            _dispatch_event(monitor, LogEvent(line="load_tensors: offloaded 48/48 layers to GPU", is_milestone=True))
+            _dispatch_event(monitor, OperationCompleteEvent(operation=OperationType.DEPLOY, success=True, detail="Ready"))
+        elif target == "storage":
+            self.push_screen(StorageScreen())
+        elif target == "settings":
+            self.push_screen(SettingsScreen())
 
     def refresh_provider_readiness(self) -> None:
         snapshot = self.provider_readiness_snapshot()

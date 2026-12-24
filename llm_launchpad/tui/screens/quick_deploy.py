@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from ..responsive import ViewportProfile
 from ..widgets.vision_options import VisionOptions
 
 from dataclasses import replace
@@ -708,7 +709,7 @@ class QuickDeployScreen(CopyEnabledScreen):
             hint.update(text)
             hint.set_class(not text, "hidden")
 
-    def viewport_profile_changed(self, profile, previous) -> None:  # type: ignore[no-untyped-def]
+    def viewport_profile_changed(self, profile: ViewportProfile, previous: ViewportProfile | None) -> None:
         """Re-fit the hint when the terminal is resized."""
 
         super().viewport_profile_changed(profile, previous)

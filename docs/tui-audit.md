@@ -69,7 +69,7 @@ These are remaining product/workflow improvements, ordered by impact. Sizes are 
 | Full suite: `uv run --no-sync pytest -n 4 --cov=llm_launchpad.tui` | **936 passed** in 61.53 seconds; two Modal SDK warnings about locally invoked functions lacking mounted volumes. |
 | TUI statement coverage | **82%**: 5,274 of 6,406 statements exercised. This measures code execution, not completeness of live-provider verification. |
 | `uv run --no-sync ruff check .` | Passed. |
-| `uv run --no-sync ty check` | Passed for the repository's configured scope, which excludes TUI modules. |
+| `uv run --no-sync ty check` | Passed across the configured scope (`llm_launchpad/`, including all TUI modules, plus `scripts/`). |
 | `uv build --no-sources --offline` | Source distribution and wheel built successfully. Build dependencies had been fetched during the earlier successful build. |
 | `git diff --check` | Passed. |
 
