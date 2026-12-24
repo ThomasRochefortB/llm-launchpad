@@ -314,9 +314,10 @@ def test_cli_and_sdk_spot_dry_run() -> None:
 
 def test_spot_requires_prime_and_cannot_silently_reuse_a_route(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["up", "example", "--spot", "--dry-run"])
-    # Rich wraps the error panel at narrow terminal widths, so compare
-    # whitespace-normalized output with panel borders removed.
-    normalized = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.output).split())
+    # Rich wraps the error panel at narrow terminal widths and styles
+    # option names with ANSI codes, so compare stripped, normalized output.
+    stripped = re.sub(r"\x1b\[[0-9;?]*[a-zA-Z]", "", result.output)
+    normalized = " ".join(re.sub(r"[│╭╮╰╯─]", " ", stripped).split())
     assert result.exit_code == 2 and "require --provider prime" in normalized
     store = GatewayStore(tmp_path / "gateway.db")
     store.upsert_route(GatewayRoute(alias="example", upstream_url="http://localhost:8000", model_id="foo"))
