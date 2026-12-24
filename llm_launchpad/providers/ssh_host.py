@@ -16,8 +16,6 @@ import shlex
 import time
 from typing import Any
 
-import requests
-
 from ..core.config import SETTINGS_DIR
 from ..core.hf_download import hf_download_env
 from ..core.json_store import write_json_atomic
@@ -40,11 +38,11 @@ from ..engines.sizer import ModelInspection
 from ..engines.spec import DeploySpec, SshHostConfig
 from ..protocol.enums import BackendType, ComputeProvider, SpeculativeDecodingMethod
 from ..protocol.models import DeploymentConfig, EndpointInfo
-from .ssh_driver import SshContainerDriver, SshTarget, is_loopback_port_open, pick_free_loopback_port
+from .ssh_driver import SshContainerDriver, SshTarget, authenticated_endpoint_ready, is_loopback_port_open, pick_free_loopback_port
 
 SSH_STATE_PATH = SETTINGS_DIR / "ssh_deployments.json"
 SSH_CONTROL_ROOT = SETTINGS_DIR / "ssh_tunnels"
-DEFAULT_VLLM_IMAGE = "vllm/vllm-openai:v0.19.1"
+DEFAULT_VLLM_IMAGE = "vllm/vllm-openai:v0.35.0"
 
 
 @dataclass(frozen=True)
@@ -179,17 +177,11 @@ def _wait_endpoint_ready(
     timeout_seconds: int = 600,
     on_poll: Callable[[float], None] | None = None,
 ) -> bool:
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     started = time.monotonic()
     deadline = started + max(10, timeout_seconds)
     while time.monotonic() < deadline:
-        for path in ("/health", "/v1/models"):
-            try:
-                resp = requests.get(f"{base_url.rstrip('/')}{path}", headers=headers, timeout=3)
-                if 200 <= resp.status_code < 300:
-                    return True
-            except requests.RequestException:
-                pass
+        if authenticated_endpoint_ready(base_url, api_key):
+            return True
         if on_poll is not None:
             on_poll(time.monotonic() - started)
         time.sleep(2.0)
@@ -246,8 +238,6 @@ def deploy_ssh_host(
 
     api_key = secrets.token_urlsafe(32)
     container_name = f"llm-launchpad-{alias}"
-    remote_root = f"{host_cfg.cache_dir.rstrip('/')}/runtime/{alias}"
-    env_file = f"{remote_root}/runtime.env"
 
     hf_token = ""
     try:
@@ -299,7 +289,7 @@ def deploy_ssh_host(
             or os.environ.get("LLAMA_CPP_IMAGE_REF", "").strip()
             or load_llamacpp_support_manifest(inspection.architecture).image_ref
         )
-        env_values["LLAMA_ARG_API_KEY"] = api_key
+        env_values["LLAMA_API_KEY"] = api_key
         min_gpu_gib = min(
             dev.memory_free_gib if (dev.memory_free_mib or 0) > 0 else dev.memory_total_mib / 1024.0
             for dev in active_devices
@@ -386,12 +376,11 @@ def deploy_ssh_host(
         + " ".join(shlex.quote(host_dir) for host_dir, _ in volumes),
         timeout=20,
     )
-    driver.write_secret_env_file(env_file, env_values)
     emit(f"Starting {inspection.engine.value} container ({image}) on {host_cfg.target} (port {remote_port})...")
     driver.start_container(
         container_name=container_name,
         image=image,
-        env_file=env_file,
+        environment=env_values,
         volumes=volumes,
         remote_bind_port=remote_port,
         container_port=8000,
@@ -400,16 +389,21 @@ def deploy_ssh_host(
         gpu_ids=selected_gpu_ids,
     )
 
-    local_port = pick_free_loopback_port()
-    emit(f"Opening loopback SSH tunnel 127.0.0.1:{local_port} -> {host_cfg.target}:{remote_port}...")
-    driver.open_tunnel(local_port=local_port, remote_port=remote_port)
-
-    base_url = f"http://127.0.0.1:{local_port}"
-    emit(f"Waiting for {alias} to become ready at {base_url}...")
-    ready = _wait_endpoint_ready(base_url, api_key, timeout_seconds=readiness_timeout_seconds)
-    if not ready:
-        logs = driver.container_logs(container_name, tail=40)
-        raise RuntimeError(f"BYO-SSH endpoint did not become ready in time. Recent logs:\n{logs}")
+    try:
+        local_port = pick_free_loopback_port()
+        emit(f"Opening loopback SSH tunnel 127.0.0.1:{local_port} -> {host_cfg.target}:{remote_port}...")
+        driver.open_tunnel(local_port=local_port, remote_port=remote_port)
+        base_url = f"http://127.0.0.1:{local_port}"
+        emit(f"Waiting for {alias} to become ready at {base_url}...")
+        if not _wait_endpoint_ready(base_url, api_key, timeout_seconds=readiness_timeout_seconds):
+            logs = driver.container_logs(container_name, tail=40)
+            raise RuntimeError(f"BYO-SSH endpoint did not become ready in time. Recent logs:\n{logs}")
+    except BaseException:
+        try:
+            driver.stop_container(container_name)
+        finally:
+            driver.close_tunnel()
+        raise
 
     if spec.verify_tools:
         probe = verify_tool_calling(base_url, alias, api_key)

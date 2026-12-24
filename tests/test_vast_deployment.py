@@ -272,8 +272,7 @@ class VastLifecycleTests(unittest.TestCase):
         self.config.backend = BackendType.VLLM
         self.config.model_name = "Qwen/Qwen3-0.6B"
         self.config.vision_mode = VisionMode.ON
-        # The vLLM image's own CUDA floor is 13.0, above llama.cpp's.
-        self.api.get_offer.return_value = vast_offer(cuda_max_good=13.0)
+        self.api.get_offer.return_value = vast_offer(cuda_max_good=13.2)
         event = self.deploy()
         self.assertTrue(event.success, event.detail)
         self.api.create_instance.assert_called_once()

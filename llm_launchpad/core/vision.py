@@ -166,7 +166,7 @@ def prepare_vision(config: DeploymentConfig) -> VisionCapabilities:
         vision.projector = ProjectorArtifact(projector_repo, projector_revision, filename, files[filename])
     if config.vision_mode == VisionMode.OFF:
         vision.message = "Image input disabled (text-only deployment)."
-    vision.runtime_id = config.llamacpp_runtime_id if config.backend == BackendType.LLAMACPP else "vllm-0.19.1"
+    vision.runtime_id = config.llamacpp_runtime_id if config.backend == BackendType.LLAMACPP else "vllm-0.35.0"
     identity = {
         "repo": repo, "revision": vision.model_revision or revision, "quant": config.quant,
         "runtime": vision.runtime_id, "mode": config.vision_mode.value,

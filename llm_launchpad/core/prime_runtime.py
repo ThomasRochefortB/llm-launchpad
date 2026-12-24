@@ -17,7 +17,6 @@ from .provider_options import prime_provider_options
 from .runtime_support import llamacpp_cuda_architecture
 from .serving_runtime import (
     GGUF_FILE_PLACEHOLDER,
-    PRIME_API_KEY_PLACEHOLDER,
     engram_setup,
     gguf_exec_command,
     llamacpp_fit_marker,
@@ -129,7 +128,7 @@ def build_docker_env_file(config: DeploymentConfig, runtime_env: dict[str, str])
     if runtime_env.get("HF_TOKEN"):
         values["HF_TOKEN"] = runtime_env["HF_TOKEN"]
     if config.backend == BackendType.LLAMACPP:
-        values["LLAMA_ARG_API_KEY"] = endpoint_api_key
+        values["LLAMA_API_KEY"] = endpoint_api_key
         fingerprint = str(runtime_env.get("LLM_LAUNCHPAD_SERVING_FINGERPRINT") or "").strip()
         if fingerprint:
             values["LLM_LAUNCHPAD_SERVING_FINGERPRINT"] = fingerprint
@@ -245,11 +244,8 @@ def _llamacpp_docker_command(
             "|| exit $?; fi; "
             f"{attestation_marker}"
         )
-    llama_args.extend(["--api-key", PRIME_API_KEY_PLACEHOLDER])
     execute = gguf_exec_command(llama_args, weights_args_path=weights_args_path)
-    inner = setup + fit_guard + llamacpp_fit_marker(config) + execute.replace(
-        shlex.quote(PRIME_API_KEY_PLACEHOLDER), '"$LLAMA_ARG_API_KEY"',
-    )
+    inner = setup + fit_guard + llamacpp_fit_marker(config) + execute
     if not options.disk_id:
         command.extend(["-v", "llm-launchpad-llama-cache:/root/.cache/llama.cpp"])
     command.extend(["--env", f"LLAMA_CACHE={stage_root}/staged/hf-hub"])
@@ -288,7 +284,7 @@ def build_bootstrap_docker_command(
         return _llamacpp_docker_command(command, config, launch)
 
     vllm_args = list(vllm_serve_args(config, host="0.0.0.0", port=8000))
-    inner = f'exec {shlex.join(vllm_args)} --api-key "$VLLM_API_KEY"'
+    inner = f"exec {shlex.join(vllm_args)}"
     command.extend(["--entrypoint", "/bin/bash", launch.container_image, "-lc", inner])
     return command
 
@@ -317,11 +313,13 @@ def build_bootstrap_script(
         [
             "#!/usr/bin/env bash",
             "set -euo pipefail",
-            f"rm -f {PRIME_RUNTIME_ROOT}/bootstrap.exit",
             (
-                "trap 'status=$?; printf \"%s\\n\" \"$status\" > "
+                f"trap 'status=$?; rm -f {PRIME_RUNTIME_ROOT}/runtime.env; "
+                f'if [ "$status" -ne 0 ]; then rm -f {PRIME_RUNTIME_ROOT}/probe.curl; fi; '
+                'printf "%s\\n" "$status" > '
                 f"{PRIME_RUNTIME_ROOT}/bootstrap.exit' EXIT"
             ),
+            f"rm -f {PRIME_RUNTIME_ROOT}/bootstrap.exit",
             (
                 "for attempt in $(seq 1 36); do "
                 "if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; "
@@ -416,7 +414,7 @@ def redact_runtime_log(value: str) -> str:
     value = re.sub(r"(--api-key(?:=|\s+))\S+", r"\1[redacted]", value)
     value = re.sub(
         (
-            r"((?:HF_TOKEN|VLLM_API_KEY|LLAMA_ARG_API_KEY|"
+            r"((?:HF_TOKEN|VLLM_API_KEY|LLAMA_(?:ARG_)?API_KEY|"
             r"frp_token|binding_secret)=)\S+"
         ),
         r"\1[redacted]",

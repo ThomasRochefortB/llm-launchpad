@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from pathlib import Path
 import sqlite3
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 import aiohttp
 from aiohttp import web
@@ -278,6 +280,38 @@ class GatewayStoreMigrationAndAliasesTests(unittest.TestCase):
             self.assertEqual(tel.cached_tokens, 750)
             self.assertEqual(tel.cache_hit_rate, 0.75)
 
+    def test_project_routes_credentials_and_wake_profiles_require_trust(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TEST_TOKEN": "fixture"}):
+            root = Path(tmp)
+            local = root / "launchpad.toml"
+            local.write_text(
+                '[upstreams.local]\nbase_url = "https://example.invalid"\napi_key_env = "TEST_TOKEN"\n'
+                '[aliases]\nshortcut = "local"\n[models.automatic]\nrepo = "test/example"\n'
+            )
+            selected = root / "selected.toml"
+            selected.write_text('[models.selected]\nrepo = "test/selected"\n')
+            global_path = root / "global.toml"
+            global_path.write_text('[models.global]\nrepo = "test/global"\n')
+            store = GatewayStore(root / "gateway.db")
+            with patch("pathlib.Path.cwd", return_value=root):
+                default = load_launchpad_manifest(global_path=global_path)
+                trusted = load_launchpad_manifest(global_path=global_path, explicit_path=selected)
+            self.assertEqual(set(default.models), {"global"})
+            self.assertEqual(set(trusted.models), {"global", "selected"})
+            self.assertEqual(store.sync_from_manifest(default), 0)
+            self.assertEqual(store.sync_from_manifest(trusted), 0)
+            self.assertIsNone(store.get_route("local"))
+            manifest = load_launchpad_manifest(global_path=global_path, explicit_path=local)
+            self.assertEqual(store.sync_from_manifest(manifest), 2)
+            self.assertEqual(store.resolve_route_chain("shortcut")[0].upstream_api_key, "fixture")
+            with sqlite3.connect(store.path) as conn:
+                conn.execute("PRAGMA user_version=0")
+            migrated = GatewayStore(store.path)
+            self.assertFalse(migrated.resolve_route_chain("shortcut"))
+            self.assertEqual(migrated.list_routes(active_only=False)[0].upstream_api_key, "")
+            migrated.sync_from_manifest(manifest)
+            self.assertTrue(GatewayStore(store.path).resolve_route_chain("shortcut"))
+
     def test_alias_chain_resolution_cycle_protection_and_manifest_upstreams(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             toml_path = Path(tmp) / "launchpad.toml"
@@ -293,7 +327,7 @@ fast = { target = "ollama-fast", fallback = ["backup"] }
 """,
                 encoding="utf-8",
             )
-            manifest = load_launchpad_manifest(cwd=Path(tmp), global_path=Path(tmp) / "none.toml")
+            manifest = load_launchpad_manifest(explicit_path=toml_path, global_path=Path(tmp) / "none.toml")
             store = GatewayStore(Path(tmp) / "gw.db")
             store.upsert_route(GatewayRoute(alias="backup", upstream_url="http://127.0.0.1:9999", model_id="backup-m"))
             synced = store.sync_from_manifest(manifest)

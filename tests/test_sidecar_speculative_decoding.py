@@ -537,9 +537,6 @@ class CrossProviderSidecarRuntimeTests(unittest.TestCase):
             def run(self, *_args, **_kwargs):
                 return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-            def write_secret_env_file(self, *_args, **_kwargs):
-                return None
-
             def start_container(self, **kwargs):
                 captured.update(kwargs)
 

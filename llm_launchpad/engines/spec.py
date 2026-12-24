@@ -283,17 +283,22 @@ def load_launchpad_manifest(
     cwd: Path | None = None,
     global_path: Path | None = None,
     explicit_path: Path | None = None,
+    trust_local: bool = False,
 ) -> LaunchpadManifest:
-    """Load global and project-local ``launchpad.toml`` files if present."""
+    """Load global settings and only explicitly selected, trusted project files.
+
+    Project files can name environment secrets and upstream hosts. The process
+    working directory alone never grants permission to load a project.
+    """
     manifest = LaunchpadManifest()
     candidates: list[Path] = []
     gpath = global_path if global_path is not None else GLOBAL_MANIFEST_PATH
     if gpath.exists():
         candidates.append(gpath)
-    local_dir = cwd or Path.cwd()
-    lpath = local_dir / LOCAL_MANIFEST_NAME
-    if lpath.exists() and lpath != gpath:
-        candidates.append(lpath)
+    if trust_local and explicit_path is None:
+        lpath = (cwd or Path.cwd()) / LOCAL_MANIFEST_NAME
+        if lpath.exists() and lpath != gpath:
+            candidates.append(lpath)
     if explicit_path is not None:
         if not explicit_path.exists():
             raise FileNotFoundError(f"Manifest not found: {explicit_path}")

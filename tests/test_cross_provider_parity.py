@@ -374,7 +374,7 @@ class CrossProviderParityTests(unittest.TestCase):
         # 2. Unpinned GGUF staging program uses max_workers=32.
         self.assertIn("max_workers=32", _GGUF_STAGE_PROGRAM)
 
-        # 3. BYO-SSH vLLM sets HF_XET_HIGH_PERFORMANCE=1 in container env file.
+        # 3. BYO-SSH vLLM enables Xet in the container environment.
         host_cfg = SshHostConfig(name="lab", target="dev@10.0.0.5", cache_dir="/data/cache")
         vllm_spec = DeploySpec(repo_id="Qwen/Qwen3-32B-FP8", engine="vllm", verify_tools=False)
         vllm_insp = ModelInspection(
@@ -388,19 +388,16 @@ class CrossProviderParityTests(unittest.TestCase):
             parsers=ParserRecommendation(tool_call_parser="qwen3_xml"),
             context_tokens=32_768,
         )
-        env_bodies: list[str] = []
-
-        def _fake_subproc(cmd: list[str], *, input: str | None = None, **_kwargs: object) -> MagicMock:
+        def _fake_subproc(cmd: list[str], **_kwargs: object) -> MagicMock:
             joined = " ".join(cmd)
             if "nvidia-smi" in joined:
                 return MagicMock(returncode=0, stdout="0, NVIDIA RTX PRO 6000, 97887, 500, 97387, 0000:01:00.0\n", stderr="")
-            if input:
-                env_bodies.append(input)
             return MagicMock(returncode=0, stdout="cid123\n", stderr="")
 
         with (
             tempfile.TemporaryDirectory() as tmp,
             patch("llm_launchpad.providers.ssh_driver.subprocess.run", side_effect=_fake_subproc),
+            patch("llm_launchpad.providers.ssh_driver.SshContainerDriver.start_container") as start,
             patch("llm_launchpad.providers.ssh_host._wait_endpoint_ready", return_value=True),
         ):
             deploy_ssh_host(
@@ -410,7 +407,7 @@ class CrossProviderParityTests(unittest.TestCase):
                 state_path=Path(tmp) / "ssh.json",
                 control_root=Path(tmp) / "tunnels",
             )
-        self.assertTrue(any("HF_XET_HIGH_PERFORMANCE=1" in body for body in env_bodies))
+        self.assertEqual(start.call_args.kwargs["environment"]["HF_XET_HIGH_PERFORMANCE"], "1")
 
         # 4. Vast excludes snail WAN hosts (< 250 Mbps) by default and breaks ties toward faster links.
         artifact, _layout, meta, ple_info = _qwen4_fixture()

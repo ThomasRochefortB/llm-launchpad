@@ -84,7 +84,7 @@ max_hourly_usd = 1.80
 """,
                 encoding="utf-8",
             )
-            manifest = load_launchpad_manifest(cwd=Path(tmp), global_path=Path(tmp) / "missing.toml")
+            manifest = load_launchpad_manifest(cwd=Path(tmp), trust_local=True, global_path=Path(tmp) / "missing.toml")
             self.assertIn("gpu-box", manifest.ssh_hosts)
             self.assertEqual(manifest.ssh_hosts["gpu-box"].port, 2222)
             spec = resolve_spec_target("coder", manifest, max_spend_usd=2.50)

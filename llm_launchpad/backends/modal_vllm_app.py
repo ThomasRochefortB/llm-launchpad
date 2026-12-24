@@ -122,7 +122,7 @@ def _download_image_env() -> dict[str, str]:
 # ``python``, which fails the image build), and ``predownload_model`` runs under
 # that interpreter, so huggingface-hub is installed for it alone.
 vllm_image = (
-    modal.Image.from_registry("vllm/vllm-openai:v0.19.1", add_python="3.12")
+    modal.Image.from_registry("vllm/vllm-openai:v0.35.0", add_python="3.12")
     .entrypoint([])
     .uv_pip_install("huggingface-hub", "hf-xet>=1.0.0")
     .env(_download_image_env())

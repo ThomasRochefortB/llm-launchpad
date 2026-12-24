@@ -17,7 +17,7 @@ _SECRET_PATTERNS = (
         r"['\"]?)\s*[=:]\s*)"
         r"(\[[^\]]*\]|'[^']*'|\"[^\"]*\"|\S+)"
     ),
-    re.compile(r"(?i)((?:VLLM_API_KEY|LLAMACPP_API_KEY|LLAMA_ARG_API_KEY|HF_TOKEN|" r"FRP_TOKEN|BINDING_SECRET)=)\S+"),
+    re.compile(r"(?i)((?:VLLM_API_KEY|LLAMACPP_API_KEY|LLAMA_(?:ARG_)?API_KEY|HF_TOKEN|" r"FRP_TOKEN|BINDING_SECRET)=)\S+"),
 )
 
 

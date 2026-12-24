@@ -21,7 +21,7 @@ from llm_launchpad.providers.ssh_host import (
 
 
 class SshDriverAndHostTests(unittest.TestCase):
-    def test_write_secret_env_file_sends_secrets_over_stdin_not_argv(self) -> None:
+    def test_start_container_sends_secrets_over_stdin_without_a_file(self) -> None:
         driver = SshContainerDriver(SshTarget(target="dev@gpu-box", port=2222))
         seen: list[tuple[list[str], str | None]] = []
 
@@ -30,12 +30,17 @@ class SshDriverAndHostTests(unittest.TestCase):
             return MagicMock(returncode=0, stdout="", stderr="")
 
         with patch("llm_launchpad.providers.ssh_driver.subprocess.run", side_effect=_fake_run):
-            driver.write_secret_env_file("/tmp/runtime.env", {"VLLM_API_KEY": "top-secret-123"})
+            driver.start_container(
+                container_name="test", image="test", environment={"VLLM_API_KEY": "top-secret-123"},
+                volumes=[], remote_bind_port=8000,
+            )
 
         self.assertEqual(len(seen), 1)
         cmd, stdin_data = seen[0]
         self.assertNotIn("top-secret-123", " ".join(cmd))
-        self.assertIn("VLLM_API_KEY=top-secret-123", stdin_data or "")
+        self.assertIn("--env VLLM_API_KEY", cmd[-1])
+        self.assertNotIn("runtime.env", cmd[-1])
+        self.assertEqual(stdin_data, "top-secret-123\n")
 
     def test_deploy_reconnect_and_stop_byo_ssh_host(self) -> None:
         host_cfg = SshHostConfig(

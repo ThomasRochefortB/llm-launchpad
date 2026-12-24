@@ -34,6 +34,8 @@ ref="ghcr.io/${owner,,}/$image:$tag"
     -t "$ref" -f "$data/$file" "$data"
 
 "$engine" run --rm --network none --entrypoint /bin/sh "$ref" -ec '
+    test "$(id -u)" != 0
+    test -w "$HOME"
     python3 -c "import hf_xet; from huggingface_hub import HfApi, snapshot_download"
     command -v curl
     for key in /etc/ssh/ssh_host_*_key; do test ! -e "$key"; done
@@ -41,9 +43,18 @@ ref="ghcr.io/${owner,,}/$image:$tag"
     if [ "$1" = vllm ]; then
         command -v vllm
         python3 -c "import importlib.metadata; print(importlib.metadata.version(\"vllm\"))" | grep -Fx "${2#v}"
+        VLLM_TARGET_DEVICE=cpu vllm serve --help >/dev/null
     else
         version=${2%%-*}
         /app/llama-server --version 2>&1 | grep -F "build ${version#b},"
+        mkdir /tmp/models
+        export LLAMA_API_KEY=offline-smoke-test
+        /app/llama-server --models-dir /tmp/models --host 127.0.0.1 --port 8137 &
+        url=http://127.0.0.1:8137/v1
+        curl -fsS --retry 5 --retry-connrefused -H "Authorization: Bearer $LLAMA_API_KEY" "$url/models" >/dev/null
+        test "$(curl -sS -o /dev/null -w "%{http_code}" -H "Content-Type: application/json" \
+            -d "{}" "$url/chat/completions")" = 401
+        kill "$!"
         if [ "$1" = prime-llamacpp ]; then
             test -f /app/libggml-cuda.so
             /app/llama-fit-params --version

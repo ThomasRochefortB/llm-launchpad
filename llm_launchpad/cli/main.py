@@ -1168,7 +1168,7 @@ def up_command(
     idle_shutdown: str | None = typer.Option(None, "--idle", help="Idle shutdown window (e.g. 45m, 1h, off)."),
     runtime_image: str | None = typer.Option(None, "--runtime-image", help="Custom container image or :latest tag for day-0 models."),
     strict_arch: bool = typer.Option(False, "--strict-arch", help="Refuse GGUF architectures outside the bundled manifest."),
-    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Explicit path to a launchpad.toml file."),
+    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Load a trusted project manifest. May use environment credentials."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Inspect model and rank live placements without deploying."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
     no_proxy: bool = typer.Option(False, "--no-proxy", help="Do not start the local gateway daemon automatically."),
@@ -1218,7 +1218,7 @@ def run_command(
     max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard spend cap (USD)."),
     keep: bool = typer.Option(False, "--keep", help="Leave a newly provisioned model running after the command exits."),
     delete_disk: bool = typer.Option(False, "--delete-disk", help="Delete Prime cache disks on teardown."),
-    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Explicit path to launchpad.toml."),
+    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Load a trusted project manifest. May use environment credentials."),
 ) -> None:
     """Run a command against a model (reusing active or ephemeral deploy with guaranteed teardown)."""
     from pathlib import Path

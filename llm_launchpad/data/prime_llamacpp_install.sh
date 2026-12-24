@@ -5,6 +5,7 @@ build=b13501
 sha256=5fa4d219622cda8ce3752c3c68f9dd0cd797bfb3bb5218aa510af4e1e6e22e1e
 rm -f /etc/apt/sources.list.d/cuda.list
 apt-get update -qq
+DEBIAN_FRONTEND=noninteractive apt-get upgrade -y -qq --no-install-recommends
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
     curl ca-certificates libgomp1 "$@"
 rm -rf /var/lib/apt/lists/*

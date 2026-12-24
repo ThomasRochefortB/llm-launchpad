@@ -61,6 +61,22 @@ jobs:
           BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
         run: bash scripts/build_runtime_image.sh "${{ matrix.runtime }}"
 
+      - name: Scan local image and block fixable critical vulnerabilities
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          ./trivy image --image-src docker --no-progress --timeout 15m --scanners vuln \
+            --severity HIGH,CRITICAL --format json --output scan.json "$IMAGE"
+          jq -r '[.Results[].Vulnerabilities[]?] | group_by([.PkgName,.Severity,.FixedVersion])[] |
+            "\(.[0].PkgName): \(length) \(.[0].Severity), fix: \(.[0].FixedVersion // "unavailable")"' scan.json
+          jq -e 'any(.Results[]; .Class == "os-pkgs") and
+            all(.Results[].Vulnerabilities[]?; .Severity != "CRITICAL" or (.FixedVersion // "") == "")' scan.json
+
       - name: Publish tested images
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.push)
         env:

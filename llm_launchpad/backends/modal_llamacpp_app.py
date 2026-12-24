@@ -77,10 +77,22 @@ def _server_args_define_alias(args: list[str] | None) -> bool:
     return any(token in {"--alias", "-a"} for token in args)
 
 
-def _server_args_define_api_key(args: list[str] | None) -> bool:
-    if not args:
-        return False
-    return any(token == "--api-key" or token.startswith("--api-key=") for token in args)
+def _split_api_key(args: list[str]) -> tuple[list[str], str | None]:
+    """Honor legacy key overrides without forwarding them in process arguments."""
+    remaining = []
+    key = None
+    tokens = iter(args)
+    for token in tokens:
+        if token == "--api-key":
+            key = next(tokens, "")
+        elif token.startswith("--api-key="):
+            key = token.partition("=")[2]
+        else:
+            remaining.append(token)
+            continue
+        if not key.strip() or key.startswith("--"):
+            raise ValueError("--api-key requires a non-empty key")
+    return remaining, key
 
 
 def _config_for_log(config: dict[str, Any]) -> dict[str, Any]:
@@ -89,7 +101,7 @@ def _config_for_log(config: dict[str, Any]) -> dict[str, Any]:
     The key is removed outright (rather than replaced) so the printed JSON
     cannot carry it in any form.
     """
-    return {key: value for key, value in config.items() if key != "api_key"}
+    return {key: value for key, value in config.items() if key not in {"api_key", "server_args"}}
 
 
 PREDOWNLOAD_TIMEOUT_MINUTES = _read_int_env("PREDOWNLOAD_TIMEOUT_MINUTES", 6 * 60)
@@ -1661,15 +1673,14 @@ def serve():
     api_key = str(cfg.get("api_key") or os.environ.get("LLAMA_ARG_API_KEY", "")).strip() or None
     server_bin = _resolve_llama_server_binary()
     server_env, server_cwd = _llama_server_runtime_env(server_bin)
-    if api_key:
-        # llama.cpp reads LLAMA_ARG_API_KEY natively; setting it here keeps
-        # the key available without relying on the --api-key flag alone.
-        server_env["LLAMA_ARG_API_KEY"] = api_key
+    server_args, override = _split_api_key(extra_server_args or DEFAULT_SERVER_ARGS)
+    server_env.pop("LLAMA_ARG_API_KEY", None)
+    if effective_key := override or api_key:
+        server_env["LLAMA_API_KEY"] = effective_key
     print(f"🦙 using llama-server binary: {server_bin}")
     if server_cwd:
         print(f"🦙 using llama-server cwd: {server_cwd}")
 
-    server_args = extra_server_args or DEFAULT_SERVER_ARGS
     engram_path: str | None = None
     if isinstance(engram, dict):
         engram_path = download_engram.remote(engram)
@@ -1817,15 +1828,10 @@ def serve():
             command += ["--spec-draft-n-max", str(draft_n_max)]
     if engram_path:
         command += ["--ple", engram_path]
-    if api_key and not _server_args_define_api_key(server_args):
-        # A caller-supplied --api-key in server_args wins; duplicating the
-        # flag would make the effective key ambiguous.
-        command += ["--api-key", api_key]
     command += server_args
 
     print("🦙 starting llama-server:")
-    display_command = [token if token != api_key else "[redacted]" for token in command]
-    print(" ", " ".join(display_command))
+    print(" ", " ".join(command))
     if serving_fingerprint:
         requested_context = None
         for index, argument in enumerate(command[:-1]):
