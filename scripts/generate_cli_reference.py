@@ -12,12 +12,16 @@ single deterministic Markdown page. CI runs ``--check`` (via
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
+from collections.abc import Generator
+import os
 from pathlib import Path
 import re
 import sys
 from typing import Any
 
 import typer.main
+import typer.rich_utils
 from typer.testing import CliRunner
 
 from llm_launchpad.cli.main import app as cli_app
@@ -48,21 +52,46 @@ def command_paths(command: Any, prefix: tuple[str, ...] = ()) -> list[tuple[str,
     return paths
 
 
+@contextmanager
+def _deterministic_rich_console() -> Generator[None, None, None]:
+    """Pin Typer's Rich console width & color settings across TTY and CI runners."""
+    width = int(COLUMNS)
+    prev_max_width = typer.rich_utils.MAX_WIDTH
+    prev_force_terminal = typer.rich_utils.FORCE_TERMINAL
+    prev_color_system = typer.rich_utils.COLOR_SYSTEM
+    prev_columns = os.environ.get("COLUMNS")
+    typer.rich_utils.MAX_WIDTH = width
+    typer.rich_utils.FORCE_TERMINAL = False
+    typer.rich_utils.COLOR_SYSTEM = None
+    os.environ["COLUMNS"] = COLUMNS
+    try:
+        yield
+    finally:
+        typer.rich_utils.MAX_WIDTH = prev_max_width
+        typer.rich_utils.FORCE_TERMINAL = prev_force_terminal
+        typer.rich_utils.COLOR_SYSTEM = prev_color_system
+        if prev_columns is None:
+            os.environ.pop("COLUMNS", None)
+        else:
+            os.environ["COLUMNS"] = prev_columns
+
+
 def render_help(path: tuple[str, ...], *, runner: CliRunner | None = None) -> str:
     """Render one command's ``--help`` in-process through the real Typer app."""
     cli_runner = runner or CliRunner()
-    result = cli_runner.invoke(
-        cli_app,
-        [*path, "--help"],
-        prog_name="llm-launchpad",
-        env={
-            "COLUMNS": COLUMNS,
-            "NO_COLOR": "1",
-            "TERM": "dumb",
-            "CLICOLOR": "0",
-        },
-        color=False,
-    )
+    with _deterministic_rich_console():
+        result = cli_runner.invoke(
+            cli_app,
+            [*path, "--help"],
+            prog_name="llm-launchpad",
+            env={
+                "COLUMNS": COLUMNS,
+                "NO_COLOR": "1",
+                "TERM": "dumb",
+                "CLICOLOR": "0",
+            },
+            color=False,
+        )
     output = _ANSI_RE.sub("", result.output or "").rstrip()
     if result.exit_code != 0 or not output:
         raise RuntimeError(
