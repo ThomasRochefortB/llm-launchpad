@@ -1012,8 +1012,11 @@ class VllmRuntimeImageTests(unittest.TestCase):
 
     def test_vllm_is_not_reinstalled_over_the_official_image(self) -> None:
         source = Path("llm_launchpad/backends/modal_vllm_app.py").read_text(encoding="utf-8")
+        # The pinned image comes from the single runtime catalog, not a
+        # version string duplicated in this module.
+        self.assertIn("_runtime_definition(BackendType.VLLM).image_reference", source)
         # Modal needs its own interpreter; the image only ships `python3`.
-        self.assertIn('"vllm/vllm-openai:v0.35.0", add_python="3.12"', source)
+        self.assertIn('add_python="3.12"', source)
         # Reinstalling vLLM from PyPI would replace the image's CUDA build.
         self.assertNotIn("vllm==", source)
 

@@ -11,10 +11,12 @@ import re
 from typing import Any
 from collections.abc import Iterable
 
+from ..protocol.enums import BackendType
 from .coerce import positive_int
+from .runtime_resolver import runtime_definition
 
 
-DEFAULT_LLAMACPP_IMAGE_REF = "ghcr.io/ggml-org/llama.cpp:server-cuda-b13499"
+DEFAULT_LLAMACPP_IMAGE_REF = runtime_definition(BackendType.LLAMACPP).image_reference
 LLAMACPP_SUPPORT_MANIFEST_FILENAME = "llamacpp_runtime_support.json"
 
 # Draft length requested whenever MTP is resolved without an explicit ask. The
@@ -160,11 +162,24 @@ def load_llamacpp_support_manifest(architecture: str | None = None) -> LlamaCppS
     if schema_version not in {1, 2}:
         raise RuntimeError(f"Unsupported llama.cpp support manifest schema: {schema_version!r}")
 
+    catalog = runtime_definition(BackendType.LLAMACPP)
     runtime_id = _required_string(payload, "runtime_id")
     runtime_build = _required_string(payload, "runtime_build")
     image_ref = _required_string(payload, "image_ref")
     build_recipe = _optional_string(payload.get("build_recipe"))
     image_digest = "" if build_recipe else _required_string(payload, "image_digest")
+    if not build_recipe:
+        for label, expected, actual in (
+            ("runtime_id", catalog.runtime_id, runtime_id),
+            ("runtime_build", catalog.runtime_build, runtime_build),
+            ("image_ref", catalog.image_reference, image_ref),
+            ("image_digest", catalog.image_digest, image_digest),
+        ):
+            if actual != expected:
+                raise RuntimeError(
+                    f"llama.cpp support manifest {label} {actual!r} does not match "
+                    f"the runtime catalog {expected!r}; update both together."
+                )
     source_revision = _required_string(payload, "source_revision")
     source_url = _required_string(payload, "source_url")
     generated_at = _required_string(payload, "generated_at")

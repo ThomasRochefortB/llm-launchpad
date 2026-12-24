@@ -35,6 +35,7 @@ from ..core.paths import settings_dir
 from ..core.runtime_support import load_llamacpp_support_manifest
 from ..core.serving_runtime import vllm_serve_args
 from ..core.tool_call_probe import verify_tool_calling
+from ..core.runtime_resolver import runtime_definition
 from ..core.vast_runtime import GPU_INVENTORY_COMMAND, parse_gpu_inventory
 from ..engines.sizer import ModelInspection
 from ..engines.spec import DeploySpec
@@ -42,7 +43,7 @@ from ..protocol.enums import BackendType, ComputeProvider, SpeculativeDecodingMe
 from ..protocol.models import DeploymentConfig, EndpointInfo
 from .ssh_driver import authenticated_endpoint_ready, pick_free_loopback_port
 
-DEFAULT_LOCAL_VLLM_IMAGE = "vllm/vllm-openai:v0.35.0"
+DEFAULT_LOCAL_VLLM_IMAGE = runtime_definition(BackendType.VLLM).image_reference
 APPLE_SILICON_USABLE_MEMORY_FRACTION = 0.70
 
 

@@ -27,6 +27,8 @@ from llm_launchpad.core.hf_download import env_value_is_true as _env_value_is_tr
 from llm_launchpad.core.hf_download import download_path_with_fallback, download_worker_code, hf_download_env
 from llm_launchpad.core.naming import default_llamacpp_served_model_name as _default_llamacpp_served_model_name
 from llm_launchpad.core.naming import modal_web_label as _modal_web_label
+from llm_launchpad.core.runtime_resolver import runtime_definition as _runtime_definition
+from llm_launchpad.protocol.enums import BackendType
 from llm_launchpad.core.serving_runtime import llamacpp_fit_relevant_args as _fit_relevant_args
 from llm_launchpad.gguf_files import (
     auxiliary_gguf_ignore_patterns,
@@ -120,8 +122,8 @@ VOLUME_WARM_LOG_INTERVAL_SECONDS = _read_int_env("LLAMACPP_VOLUME_WARM_LOG_INTER
 HF_HUB_DISABLE_XET_DEFAULT = _read_bool_env("HF_HUB_DISABLE_XET", False)
 HF_XET_HIGH_PERFORMANCE_DEFAULT = _read_bool_env("HF_XET_HIGH_PERFORMANCE", True)
 LLAMA_CPP_IMAGE_REF = (
-    os.environ.get("LLAMA_CPP_IMAGE_REF", "ghcr.io/ggml-org/llama.cpp:server-cuda-b13499").strip()
-    or "ghcr.io/ggml-org/llama.cpp:server-cuda-b13499"
+    os.environ.get("LLAMA_CPP_IMAGE_REF", "").strip()
+    or _runtime_definition(BackendType.LLAMACPP).image_reference
 )
 LLAMA_CPP_IMAGE_NO_CACHE = _read_optional_bool_env("LLAMA_CPP_IMAGE_NO_CACHE")
 # Prefer cached image layers by default. Set LLAMA_CPP_IMAGE_NO_CACHE=true (or LLAMA_CPP_IMAGE_FORCE_BUILD=true)
@@ -934,6 +936,7 @@ _RUNTIME_SOURCES = (
     "llm_launchpad.core.coerce",
     "llm_launchpad.core.hf_download",
     "llm_launchpad.core.naming",
+    "llm_launchpad.core.runtime_resolver",
     "llm_launchpad.core.serving_runtime",
     "llm_launchpad.gguf_files",
     "llm_launchpad.protocol",

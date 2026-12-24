@@ -18,6 +18,7 @@ from .coerce import optional_float
 from .deployment_preflight import price_cap_finding
 from .llamacpp_planner import device_capacity_bytes, gib_to_bytes
 from .modal_gpu import modal_gpu_capacity_gib
+from .runtime_resolver import runtime_definition
 from .runtime_support import load_llamacpp_support_manifest, llamacpp_build_recipe
 
 PRIME_DEFAULT_BOOTSTRAP_IMAGE = "ubuntu_22_cuda_12"
@@ -95,10 +96,7 @@ def default_prime_container_image(backend: BackendType) -> str:
     """Return the configured upstream runtime used by portable Prime launches."""
 
     backend_env = f"LLM_LAUNCHPAD_PRIME_{backend.value.upper()}_CONTAINER_IMAGE"
-    return (
-        os.getenv(backend_env, "").strip()
-        or str(prime_runtime(backend).get("bootstrap_container_image") or "").strip()
-    )
+    return os.getenv(backend_env, "").strip() or runtime_definition(backend).image_reference
 
 
 def preferred_prime_offer_image(backend: BackendType) -> str:

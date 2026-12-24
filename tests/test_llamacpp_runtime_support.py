@@ -47,7 +47,9 @@ class LlamaCppRuntimeSupportTests(unittest.TestCase):
             default_prime_container_image(BackendType.LLAMACPP),
             manifest.image_ref,
         )
-        self.assertIn(manifest.image_ref, backend_source)
+        # The Modal default comes from the runtime catalog, not a literal
+        # duplicated in the backend module.
+        self.assertIn("_runtime_definition(BackendType.LLAMACPP).image_reference", backend_source)
 
     def test_evaluator_blocks_architecture_absent_from_exact_runtime(self) -> None:
         decision = evaluate_llamacpp_architecture("glm5next", image_ref=DEFAULT_LLAMACPP_IMAGE_REF)

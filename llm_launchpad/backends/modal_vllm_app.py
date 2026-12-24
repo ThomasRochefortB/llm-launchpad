@@ -9,6 +9,8 @@ from llm_launchpad.backends.modal_env import read_bool_env as _read_bool_env
 from llm_launchpad.backends.modal_env import read_int_env as _read_int_env
 from llm_launchpad.backends.modal_env import read_optional_bool_env as _read_optional_bool_env
 from llm_launchpad.core.hf_download import describe_transport, download_path_with_fallback, download_worker_code, hf_download_env
+from llm_launchpad.core.runtime_resolver import runtime_definition as _runtime_definition
+from llm_launchpad.protocol.enums import BackendType
 from llm_launchpad.core.naming import default_served_model_name
 
 
@@ -122,7 +124,9 @@ def _download_image_env() -> dict[str, str]:
 # ``python``, which fails the image build), and ``predownload_model`` runs under
 # that interpreter, so huggingface-hub is installed for it alone.
 vllm_image = (
-    modal.Image.from_registry("vllm/vllm-openai:v0.35.0", add_python="3.12")
+    modal.Image.from_registry(
+        _runtime_definition(BackendType.VLLM).image_reference, add_python="3.12"
+    )
     .entrypoint([])
     .uv_pip_install("huggingface-hub", "hf-xet>=1.0.0")
     .env(_download_image_env())
@@ -130,6 +134,7 @@ vllm_image = (
         "llm_launchpad.backends.modal_env",
         "llm_launchpad.core.hf_download",
         "llm_launchpad.core.naming",
+        "llm_launchpad.core.runtime_resolver",
         "llm_launchpad.gguf_files",
         "llm_launchpad.protocol",
     )

@@ -200,17 +200,17 @@ to produce one at launch, which is the apt traffic against
 reason sshd binds minutes after the container reports `running`. It is also why
 sending an `onstart` hook broke SSH: it displaced the script doing that work.
 
-The [runtime image workflow](runtime-images.md) builds an SSH variant from
-the pinned upstream image with `openssh-server` preinstalled. It removes
-build-time host keys so each rental can generate its own. Vast deployments
-still default to the upstream image. Verify that the rental generates fresh
-host keys and starts `sshd` before adopting the SSH variant.
+Vast deployments default to the upstream digest-pinned image from
+[`runtimes.json`](../llm_launchpad/data/runtimes.json); no custom image is
+built or published. The SSH server is installed by the launch bootstrap, and
+each rental generates its own host keys.
 
-**The saving is unmeasured.** It removes downloading and unpacking
-`openssh-server`, but if Vast's provisioning runs `apt-get update`
-unconditionally then the index refresh stays, and the indices were most of the
-observed traffic. Time a rental against the 99.8s cold start recorded for
-offer 45601619 before treating this as a fix.
+**A prebuilt SSH variant is unmeasured.** Preinstalling `openssh-server`
+would remove downloading and unpacking it, but if Vast's provisioning runs
+`apt-get update` unconditionally then the index refresh stays, and the
+indices were most of the observed traffic. Time a rental against the 99.8s
+cold start recorded for offer 45601619 before treating a custom image as a
+fix.
 
 Deployment requires health and streaming-chat checks before it reports success.
 Fast Deploy additionally runs the existing serving-plan certification before
