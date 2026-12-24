@@ -1,0 +1,41 @@
+name: Upstream runtime images
+
+# Launchpad publishes no runtime images. This weekly, free check scans the
+# exact digest-pinned upstream images selected by
+# llm_launchpad/data/runtimes.json and fails only on fixable critical
+# vulnerabilities (unfixed findings stay visible in the log).
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Scan pinned upstream images
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+          echo "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6  trivy.tar.gz" | sha256sum -c -
+          tar -xzf trivy.tar.gz trivy
+          while IFS=$'\t' read -r engine image; do
+            echo "== $engine: $image =="
+            ./trivy image --image-src docker --no-progress --timeout 15m --scanners vuln \
+              --severity HIGH,CRITICAL --format json --output "scan-$engine.json" "$image"
+            jq -r '[.Results[].Vulnerabilities[]?] | group_by([.PkgName,.Severity,.FixedVersion])[] |
+              "\(.[0].PkgName): \(length) \(.[0].Severity), fix: \(.[0].FixedVersion // "unavailable")"' "scan-$engine.json"
+            jq -e 'any(.Results[]; .Class == "os-pkgs") and
+              all(.Results[].Vulnerabilities[]?; .Severity != "CRITICAL" or (.FixedVersion // "") == "")' "scan-$engine.json"
+          done < <(jq -r '.runtimes | to_entries[] |
+            "\(.key)\t\(.value.image_repository)@\(.value.image_digest)"' "$GITHUB_WORKSPACE/llm_launchpad/data/runtimes.json")

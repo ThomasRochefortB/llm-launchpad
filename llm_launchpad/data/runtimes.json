@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "runtimes": {
+    "llamacpp": {
+      "runtime_id": "llama.cpp-b13499-cuda12",
+      "runtime_build": "b13499",
+      "image_repository": "ghcr.io/ggml-org/llama.cpp",
+      "image_tag": "server-cuda-b13499",
+      "image_digest": "sha256:be3d4d956db624268f4d5cbe265b699a2b24c0c23e3fb24e578dcae5b06c89d5",
+      "compatible_image_tags": ["server-cuda12-b13499"],
+      "min_cuda_version": 12.8,
+      "min_compute_capability": 7.5
+    },
+    "vllm": {
+      "runtime_id": "vllm-0.35.0",
+      "runtime_build": "0.35.0",
+      "image_repository": "vllm/vllm-openai",
+      "image_tag": "v0.35.0",
+      "image_digest": "sha256:626d4b152473e627bf5e90e91e4e37a654e9e3701c27926e89acec55a6cc3c56",
+      "min_cuda_version": 13.2,
+      "min_compute_capability": 7.5
+    }
+  }
+}

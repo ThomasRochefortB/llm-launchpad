@@ -86,9 +86,9 @@ quantization lists shown in the model pickers.
 
 ## vLLM
 
-Modal and Prime serve `vllm/vllm-openai:v0.35.0`; Vast serves a digest-pinned
-CUDA 13.2 image (`runtimes.vllm` in `llm_launchpad/data/vast_runtime.json`,
-pre-baked with SSH via `llm_launchpad/data/launchpad_vllm_ssh.dockerfile`).
+Modal, Prime and Vast all serve the digest-pinned CUDA 13.2 upstream image
+`vllm/vllm-openai:v0.35.0`, selected from
+`llm_launchpad/data/runtimes.json`.
 Image requests use vLLM's native multimodal path, controlled by two
 vLLM-specific options:
 

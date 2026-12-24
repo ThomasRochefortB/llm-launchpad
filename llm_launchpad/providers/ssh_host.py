@@ -26,6 +26,7 @@ from ..core.llamacpp_planner import (
     tuning_for_gpu_memory,
     tuning_for_objective,
 )
+from ..core.runtime_resolver import runtime_definition
 from ..core.runtime_support import load_llamacpp_support_manifest
 from ..core.serving_runtime import (
     speculative_draft_server_args,
@@ -42,7 +43,7 @@ from .ssh_driver import SshContainerDriver, SshTarget, authenticated_endpoint_re
 
 SSH_STATE_PATH = SETTINGS_DIR / "ssh_deployments.json"
 SSH_CONTROL_ROOT = SETTINGS_DIR / "ssh_tunnels"
-DEFAULT_VLLM_IMAGE = "vllm/vllm-openai:v0.35.0"
+DEFAULT_VLLM_IMAGE = runtime_definition(BackendType.VLLM).image_reference
 
 
 @dataclass(frozen=True)

@@ -1,61 +1,47 @@
 # Runtime images
 
-The [GitHub Actions workflow](../.github/workflows/runtime-images.yml) builds
-Linux x86-64 images on standard runners. It checks each image with networking
-disabled and no GPU or model. Pull requests run these checks without publishing.
-Relevant changes on `main`, weekly builds and manual runs on `main` with
-**Publish tested images** enabled push successful builds to GHCR. Trivy scans
-the local image before publication. Scan errors and critical vulnerabilities
-with available fixes block that image. High and unfixed findings remain visible
-in the job log.
+Launchpad does **not** build or publish runtime images. Deployments use the
+official upstream images pinned by digest in
+[`llm_launchpad/data/runtimes.json`](../llm_launchpad/data/runtimes.json):
 
-| Build argument | Example GHCR image under `ghcr.io/thomasrochefortb/` | Intended use |
+| Engine | Image | CUDA floor |
 | --- | --- | --- |
-| `prime-llamacpp` | `llm-launchpad-llamacpp:b13501-cu128` | Prime GPU Sandboxes, CUDA 12.8 |
-| `llamacpp` | `llm-launchpad-llamacpp:b13499` | SSH rentals |
-| `vllm` | `llm-launchpad-vllm:v0.35.0` | SSH rentals, CUDA 13.2 |
+| llama.cpp | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13499` | 12.8 |
+| vLLM | `vllm/vllm-openai:v0.35.0` | 13.2 |
 
-The `latest` tags refer to the SSH variants. Version tags can be rebuilt;
-record the digest to identify an exact build. GHCR packages start private.
-To allow anonymous pulls, open each package's **Package settings → Change
-visibility** and select **Public**. This affects every tag in the package.
+`llm_launchpad/core/runtime_resolver.py` is the single source of truth for
+these references. Providers resolve images through it; do not copy version
+strings into provider modules. The llama.cpp architecture support manifest
+(`llm_launchpad/data/llamacpp_runtime_support.json`) must agree with the
+catalog, and `runtime_support.py` rejects a mismatch.
 
-The three images default to UID 10001 with home `/home/inference`. Give that
-user write access to mounted model caches. SSH providers that generate host
-keys and start `sshd` must run their initialization as root. Provider defaults
-that pull upstream images directly do not inherit these image customizations.
+## Security
 
-## Build locally
+The weekly `Upstream runtime images` workflow
+(`.github/workflows/upstream-runtime-images.yml`) scans the exact pinned
+digests with Trivy. It fails only on fixable critical vulnerabilities;
+unfixed and high-severity findings stay visible in the job log. There is no
+registry hosting cost and no publishing step.
 
-From the repository root, with Bash, `jq` and Docker or Podman installed:
+## Provider-specific startup
 
-```bash
-bash scripts/build_runtime_image.sh prime-llamacpp
-# Or:
-CONTAINER_ENGINE=podman bash scripts/build_runtime_image.sh prime-llamacpp
-```
+- **Modal, local and BYO SSH** pull the upstream image directly, installing
+  only the small extras each runtime needs (for example `hf-xet` and a
+  Python interpreter for Modal's predownload step).
+- **Prime Sandboxes** cannot pull GHCR references directly, so Prime launches
+  start a CUDA base image and bootstrap the verified upstream release
+  (`llm_launchpad/data/prime_llamacpp_install.sh`); vLLM uses its Docker Hub
+  image. Use `--runtime-image` to supply a compatible custom image instead.
+- **Vast.ai** SSH rentals bootstrap `sshd` and the Hugging Face client at
+  launch on top of the upstream image.
 
-The build downloads the checksum-verified llama.cpp CUDA release and installs
-the Hugging Face client and `hf-xet` with high-performance mode enabled.
-Model weights and deployment credentials stay outside the image. To update
-the Prime build, change the build number and SHA-256 together in
-[`prime_llamacpp_install.sh`](../llm_launchpad/data/prime_llamacpp_install.sh).
-The SSH variants use the versions in `llamacpp_runtime_support.json` and
-`vast_runtime.json`; update the corresponding Dockerfile digest with each pin.
+## Updating a runtime
 
-## Optional Docker Hub mirror for Prime
+1. Verify the new upstream release (CLI compatibility, CUDA and compute
+   capability floors from the image's OCI config).
+2. Run `scripts/refresh_llamacpp_runtime_support.py` for llama.cpp, or edit
+   `runtimes.json` for vLLM; the refresh script syncs both llama.cpp files.
+3. Run the Trivy scan locally or via the workflow before merging.
 
-Prime Sandboxes accept Docker Hub and Prime Images. The workflow never
-creates or stores an image on Prime. To enable direct Docker Hub pulls:
-
-1. Create a public `llm-launchpad-llamacpp` repository on Docker Hub.
-2. In GitHub **Settings → Secrets and variables → Actions**, add the repository
-   variable `DOCKERHUB_USERNAME` and repository secret `DOCKERHUB_TOKEN` with
-   read and write access. Leave both unset to skip mirroring.
-3. Run the workflow on `main` with publishing enabled. The Prime job pushes
-   the tested image, pulls it anonymously and compares the image ID. Use the
-   `--runtime-image <username>/llm-launchpad-llamacpp:<build>-cu128` value
-   printed in the job summary once that check passes.
-
-Mirroring does not change the default deployment image. Only select an image
-you trust with the runtime's Hugging Face and inference credentials.
+Custom images are only worth building if measured deployment benchmarks show
+they save enough billed GPU time to justify maintaining them.

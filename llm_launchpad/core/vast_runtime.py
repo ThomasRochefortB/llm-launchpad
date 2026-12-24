@@ -2,8 +2,6 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from functools import lru_cache
-from importlib import resources
 import json
 import os
 import shlex
@@ -12,10 +10,9 @@ import time
 from huggingface_hub import get_token
 import requests
 
-from typing import Any
-
 from ..protocol.enums import BackendType
 from ..protocol.models import DeploymentConfig
+from .runtime_resolver import runtime_definition
 from .llamacpp_planner import gib_to_bytes
 from .runtime_support import load_llamacpp_support_manifest
 from .serving_runtime import (
@@ -215,36 +212,15 @@ class VastRuntime:
     min_compute_capability: float
 
 
-@lru_cache(maxsize=1)
-def _vast_runtime_catalog() -> dict[str, Any]:
-    """Load the bundled non-llama.cpp runtime metadata."""
-    resource = resources.files("llm_launchpad.data").joinpath("vast_runtime.json")
-    payload = json.loads(resource.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict) or not isinstance(payload.get("runtimes"), dict):
-        raise RuntimeError("Vast runtime manifest must be a JSON object with runtimes")
-    return payload["runtimes"]
-
-
 def load_vast_runtime(backend: BackendType) -> VastRuntime:
-    """Return the pinned image and driver floor for a non-llama.cpp runtime."""
-    entry = _vast_runtime_catalog().get(backend.value)
-    if not isinstance(entry, dict):
-        raise ValueError(f"Vast has no published runtime for {backend.display_name}.")
-    digest = str(entry.get("image_digest") or "")
-    reference = str(entry.get("image_ref") or "")
-    floor = entry.get("min_cuda_version")
-    architecture = entry.get("min_compute_capability")
-    if (
-        not digest.startswith("sha256:")
-        or not reference
-        or not isinstance(floor, (int, float))
-        or not isinstance(architecture, (int, float))
-    ):
-        raise ValueError(f"The Vast {backend.value} runtime entry is incomplete.")
+    """Return the pinned upstream image and driver floor for a Vast runtime."""
+    if backend is BackendType.LLAMACPP:
+        raise ValueError("Vast llama.cpp uses the architecture support manifest.")
+    definition = runtime_definition(backend)
     return VastRuntime(
-        image=f"{reference.split('@')[0]}@{digest}",
-        min_cuda_version=float(floor),
-        min_compute_capability=float(architecture),
+        image=definition.digest_reference,
+        min_cuda_version=definition.min_cuda_version,
+        min_compute_capability=definition.min_compute_capability,
     )
 
 

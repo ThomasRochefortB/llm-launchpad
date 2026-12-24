@@ -114,6 +114,39 @@ def write_manifest(payload: dict[str, object], output: Path) -> None:
     output.write_text(f"{json.dumps(payload, indent=2)}\n", encoding="utf-8")
 
 
+def sync_runtime_catalog(payload: dict[str, object], catalog: Path) -> None:
+    """Keep the single-source runtime catalog in step with the manifest.
+
+    ``llm_launchpad/core/runtime_support.py`` rejects a support manifest that
+    disagrees with ``llm_launchpad/data/runtimes.json``, so refreshing one
+    without the other would break every llama.cpp deploy.
+    """
+
+    image_ref = str(payload["image_ref"])
+    repository, _, tag = image_ref.rpartition(":")
+    compatible = payload.get("compatible_image_refs")
+    compatible_tags = (
+        [item.rpartition(":")[2] for item in compatible if isinstance(item, str)]
+        if isinstance(compatible, list)
+        else []
+    )
+    entry = {
+        "runtime_id": payload["runtime_id"],
+        "runtime_build": payload["runtime_build"],
+        "image_repository": repository,
+        "image_tag": tag,
+        "image_digest": payload["image_digest"],
+        "compatible_image_tags": compatible_tags,
+        "min_cuda_version": 12.8,
+        "min_compute_capability": 7.5,
+    }
+    data = json.loads(catalog.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("runtimes"), dict):
+        raise RuntimeError("Runtime catalog must be a JSON object with runtimes")
+    data["runtimes"]["llamacpp"] = entry
+    catalog.write_text(f"{json.dumps(data, indent=2)}\n", encoding="utf-8")
+
+
 def _utc_now_iso() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace(
         "+00:00", "Z"
@@ -140,6 +173,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         runtime_build=args.runtime_build,
     )
     write_manifest(payload, args.output)
+    sync_runtime_catalog(
+        payload,
+        args.output.parent / "runtimes.json",
+    )
     return 0
 
 
