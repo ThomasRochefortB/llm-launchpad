@@ -8,9 +8,15 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 ## Commands
 
 - [`llm-launchpad`](#llm-launchpad)
+- [`llm-launchpad bench`](#llm-launchpad-bench)
 - [`llm-launchpad benchmark`](#llm-launchpad-benchmark)
+- [`llm-launchpad chat`](#llm-launchpad-chat)
+- [`llm-launchpad connect`](#llm-launchpad-connect)
 - [`llm-launchpad deploy`](#llm-launchpad-deploy)
+- [`llm-launchpad discover`](#llm-launchpad-discover)
 - [`llm-launchpad doctor`](#llm-launchpad-doctor)
+- [`llm-launchpad down`](#llm-launchpad-down)
+- [`llm-launchpad env`](#llm-launchpad-env)
 - [`llm-launchpad gpu-types`](#llm-launchpad-gpu-types)
 - [`llm-launchpad jobs cancel`](#llm-launchpad-jobs-cancel)
 - [`llm-launchpad jobs follow`](#llm-launchpad-jobs-follow)
@@ -21,12 +27,21 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 - [`llm-launchpad logs`](#llm-launchpad-logs)
 - [`llm-launchpad offers`](#llm-launchpad-offers)
 - [`llm-launchpad opencode sync`](#llm-launchpad-opencode-sync)
+- [`llm-launchpad prime-auth login`](#llm-launchpad-prime-auth-login)
+- [`llm-launchpad prime-auth logout`](#llm-launchpad-prime-auth-logout)
+- [`llm-launchpad prime-auth status`](#llm-launchpad-prime-auth-status)
 - [`llm-launchpad prime-disks delete`](#llm-launchpad-prime-disks-delete)
 - [`llm-launchpad prime-disks list`](#llm-launchpad-prime-disks-list)
+- [`llm-launchpad proxy service`](#llm-launchpad-proxy-service)
+- [`llm-launchpad proxy start`](#llm-launchpad-proxy-start)
+- [`llm-launchpad proxy status`](#llm-launchpad-proxy-status)
+- [`llm-launchpad proxy stop`](#llm-launchpad-proxy-stop)
+- [`llm-launchpad ps`](#llm-launchpad-ps)
 - [`llm-launchpad status`](#llm-launchpad-status)
 - [`llm-launchpad stop`](#llm-launchpad-stop)
 - [`llm-launchpad switch`](#llm-launchpad-switch)
 - [`llm-launchpad tui`](#llm-launchpad-tui)
+- [`llm-launchpad up`](#llm-launchpad-up)
 - [`llm-launchpad vast connect`](#llm-launchpad-vast-connect)
 - [`llm-launchpad vast-auth login`](#llm-launchpad-vast-auth-login)
 - [`llm-launchpad vast-auth logout`](#llm-launchpad-vast-auth-logout)
@@ -39,14 +54,17 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 
  Usage: llm-launchpad [OPTIONS] COMMAND [ARGS]...
 
- llm-launchpad CLI - configure and deploy LLM backends on Modal.
+ llm-launchpad CLI - serve personal LLM endpoints via one local OpenAI & Anthropic gateway.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --version                     Show the installed version and exit.                               │
-│ --install-completion          Install completion for the current shell.                          │
-│ --show-completion             Show completion for the current shell, to copy it or customize the │
-│                               installation.                                                      │
-│ --help                        Show this message and exit.                                        │
+│ --version                   <bool>  Show the installed version and exit.                         │
+│ --demo                      <bool>  Launch the TUI with fake deployments for local UI iteration  │
+│                                     (no cloud calls).                                            │
+│ --manage                    <bool>  Open directly on the Manage screen (use with --demo).        │
+│ --install-completion        <bool>  Install completion for the current shell.                    │
+│ --show-completion           <bool>  Show completion for the current shell, to copy it or         │
+│                                     customize the installation.                                  │
+│ --help                      <bool>  Show this message and exit.                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
 │ tui                Interactive terminal UI for deploying and managing LLM backends.              │
@@ -56,30 +74,42 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ offers             List Prime availability or verified on-demand Vast rentals.                   │
 │ deploy             Deploy a server to Modal, Prime Intellect, or Vast.ai.                        │
 │ warmup             Cold start the container by probing the server.                               │
+│ up                 Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway. │
+│ down               Stop a deployment by alias, report session spend, and optionally delete       │
+│                    storage.                                                                      │
+│ discover           Browse top open-weight models ranked by the Artificial Analysis Intelligence  │
+│                    Index.                                                                        │
+│ connect            Connect Claude Code, OpenCode, Codex, Cursor, Cline, or Aider once to the     │
+│                    local gateway.                                                                │
+│ env                Print shell exports (`eval "$(launchpad env)"`) pointing SDKs at the local    │
+│                    gateway.                                                                      │
+│ chat               Chat with or smoke-test any served model directly from your terminal.         │
+│ ps                 Show active endpoints registered on the local gateway with live tok/s and     │
+│                    spend.                                                                        │
 │ list               List launchpad deployments for a compute provider.                            │
 │ status             Check endpoint readiness.                                                     │
-│ benchmark          Benchmark a deployed OpenAI-compatible backend with AIPerf.                   │
+│ bench              Run the built-in concurrent streaming benchmark against an endpoint.          │
+│ benchmark          Run the built-in concurrent streaming benchmark against an endpoint.          │
 │ logs               Show logs for a deployed backend.                                             │
 │ stop               Stop a deployed backend app. Storage consequences differ by provider.         │
 │ switch             Switch model and optionally redeploy.                                         │
 │ opencode           OpenCode integration commands.                                                │
 │ vast-auth          Manage Vast.ai credentials for offer discovery.                               │
 │ vast               Manage local SSH connections to Vast rentals.                                 │
+│ prime-auth         Manage Prime Intellect credentials.                                           │
 │ prime-disks        Inspect and remove persistent Prime cache disks.                              │
 │ jobs               Inspect and control background deployment jobs.                               │
+│ proxy              Manage the local OpenAI & Anthropic token gateway daemon.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
-## `llm-launchpad benchmark`
-
-Benchmarking is temporarily disabled: AIPerf still requires `huggingface-hub <2.0`. The command exits
-before contacting a provider or running AIPerf, even if AIPerf is already installed.
+## `llm-launchpad bench`
 
 ```text
 
- Usage: llm-launchpad benchmark [OPTIONS]
+ Usage: llm-launchpad bench [OPTIONS]
 
- Benchmark a deployed OpenAI-compatible backend with AIPerf.
+ Run the built-in concurrent streaming benchmark against an endpoint.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --provider                       <modal|prime|vast>  Compute provider: modal, prime, or vast     │
@@ -94,18 +124,112 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --app-name                       <str>               Target deployment name                      │
 │ --concurrency                    <str>               Comma or space separated concurrency sweep  │
 │                                                      values                                      │
-│                                                      [default: 1,2,4,8,16]                       │
-│ --request-count                  <int range> [x>=1]  Requests per concurrency run (default:      │
-│                                                      max(24, concurrency * 4))                   │
-│ --input-tokens                   <int range> [x>=1]  Synthetic input token mean [default: 550]   │
-│ --output-tokens                  <int range> [x>=1]  Synthetic output token mean [default: 256]  │
-│ --tokenizer                      <str>               AIPerf tokenizer identifier [default: gpt2] │
-│ --request-timeout-seconds        <int range> [x>=1]  Per-request timeout passed to AIPerf        │
+│                                                      [default: 1,2,4,8]                          │
+│ --request-count                  <int range> [x>=1]  Requests per concurrency run                │
+│ --input-tokens                   <int range> [x>=1]  Approximate input prompt token count        │
+│                                                      [default: 550]                              │
+│ --output-tokens                  <int range> [x>=1]  Maximum completion tokens per request       │
+│                                                      [default: 128]                              │
+│ --tokenizer                      <str>               Tokenizer label stored in benchmark         │
+│                                                      metadata                                    │
+│                                                      [default: gpt2]                             │
+│ --request-timeout-seconds        <int range> [x>=1]  Per-request timeout in seconds              │
 │                                                      [default: 300]                              │
 │ --output-dir                     <str>               Benchmark run output directory              │
-│ --aiperf-arg                     <str>               Extra argument passed through to `aiperf    │
-│                                                      profile`; repeat for multiple args          │
-│ --help                                               Show this message and exit.                 │
+│ --api-key                        <str>               Bearer API key for direct --server-url      │
+│                                                      benchmarks                                  │
+│ --hourly-cost                    <float>             Hourly GPU cost (USD) for $/1M token        │
+│                                                      reporting                                   │
+│ --help                           <bool>              Show this message and exit.                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad benchmark`
+
+```text
+
+ Usage: llm-launchpad benchmark [OPTIONS]
+
+ Run the built-in concurrent streaming benchmark against an endpoint.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --provider                       <modal|prime|vast>  Compute provider: modal, prime, or vast     │
+│                                                      [default: modal]                            │
+│ --backend                        <llamacpp|vllm>     Backend: llamacpp or vllm                   │
+│                                                      [default: llamacpp]                         │
+│ --server-url                     <str>               Deployed web URL                            │
+│ --model                          <str>               Served model name to benchmark              │
+│ --function-slug                  <str>               Modal function slug suffix used in endpoint │
+│                                                      URL fallback                                │
+│ --instance-name                  <str>               Target instance name                        │
+│ --app-name                       <str>               Target deployment name                      │
+│ --concurrency                    <str>               Comma or space separated concurrency sweep  │
+│                                                      values                                      │
+│                                                      [default: 1,2,4,8]                          │
+│ --request-count                  <int range> [x>=1]  Requests per concurrency run                │
+│ --input-tokens                   <int range> [x>=1]  Approximate input prompt token count        │
+│                                                      [default: 550]                              │
+│ --output-tokens                  <int range> [x>=1]  Maximum completion tokens per request       │
+│                                                      [default: 128]                              │
+│ --tokenizer                      <str>               Tokenizer label stored in benchmark         │
+│                                                      metadata                                    │
+│                                                      [default: gpt2]                             │
+│ --request-timeout-seconds        <int range> [x>=1]  Per-request timeout in seconds              │
+│                                                      [default: 300]                              │
+│ --output-dir                     <str>               Benchmark run output directory              │
+│ --api-key                        <str>               Bearer API key for direct --server-url      │
+│                                                      benchmarks                                  │
+│ --hourly-cost                    <float>             Hourly GPU cost (USD) for $/1M token        │
+│                                                      reporting                                   │
+│ --help                           <bool>              Show this message and exit.                 │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad chat`
+
+```text
+
+ Usage: llm-launchpad chat [OPTIONS] [model]
+
+ Chat with or smoke-test any served model directly from your terminal.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   model      <str>  Gateway alias or model ID (defaults to sole active endpoint).                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --prompt         -p                 <str>               Send one prompt and exit instead of      │
+│                                                         starting an interactive REPL.            │
+│ --system         -s                 <str>               Optional system prompt.                  │
+│ --image                             <str>               Attach a local image file to the first   │
+│                                                         message.                                 │
+│ --server-url                        <str>               Override endpoint URL instead of using   │
+│                                                         the local gateway.                       │
+│ --api-key                           <str>               Bearer API key when using --server-url.  │
+│ --stream             --no-stream    <bool>              Stream tokens as they arrive.            │
+│                                                         [default: stream]                        │
+│ --show-thinking                     <bool>              Display model reasoning_content blocks.  │
+│ --max-tokens                        <int range> [x>=1]  Cap response tokens.                     │
+│ --help                              <bool>              Show this message and exit.              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad connect`
+
+```text
+
+ Usage: llm-launchpad connect [OPTIONS] [client]
+
+ Connect Claude Code, OpenCode, Codex, Cursor, Cline, or Aider once to the local gateway.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   client      <str>  Client to configure: claude-code, opencode, codex, aider, cursor, cline,    │
+│                      env.                                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --model  -m      <str>   Default model alias to bind.                                            │
+│ --apply          <bool>  Write the permanent local gateway configuration into the client's       │
+│                          config file.                                                            │
+│ --help           <bool>  Show this message and exit.                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -151,7 +275,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --backend                                          <llamacpp|vllm>        Backend: llamacpp or   │
 │                                                                           vllm                   │
 │                                                                           [default: llamacpp]    │
-│ --do-warmup               --no-do-warmup                                  Verify readiness after │
+│ --do-warmup               --no-do-warmup           <bool>                 Verify readiness after │
 │                                                                           deploy                 │
 │                                                                           [default:              │
 │                                                                           no-do-warmup]          │
@@ -167,7 +291,15 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                           llama-server arguments │
 │ --n-gpu-layers                                     <int>                  llama.cpp GPU layers   │
 │                                                                           (default: auto)        │
-│ --mtp                     --no-mtp                                        Use native MTP         │
+│ --dspark                                           <bool>                 Attach a DSpark draft  │
+│                                                                           to a Modal llama.cpp   │
+│                                                                           deployment             │
+│ --dspark-repo                                      <str>                  Hugging Face DSpark    │
+│                                                                           draft repository       │
+│                                                                           override               │
+│ --dspark-file                                      <str>                  Exact DSpark draft     │
+│                                                                           GGUF filename          │
+│ --mtp                     --no-mtp                 <bool>                 Use native MTP         │
 │                                                                           speculative decoding   │
 │                                                                           when the GGUF carries  │
 │                                                                           NextN heads and the    │
@@ -178,7 +310,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --model-name                                       <str>                  vLLM MODEL_NAME        │
 │ --model-revision                                   <str>                  vLLM MODEL_REVISION    │
 │ --served-model-name                                <str>                  vLLM SERVED_MODEL_NAME │
-│ --fast-boot               --no-fast-boot                                  vLLM FAST_BOOT         │
+│ --fast-boot               --no-fast-boot           <bool>                 vLLM FAST_BOOT         │
 │ --n-gpu                                            <int>                  vLLM N_GPU             │
 │ --gpu-type                                         <str>                  Prime GPU type filter  │
 │ --gpu-count                                        <int range> [x>=1]     Prime GPU count filter │
@@ -189,17 +321,17 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                           country filter         │
 │ --prime-disk-id                                    <str>                  Existing Prime disk ID │
 │                                                                           to attach              │
-│ --prime-disk              --no-prime-disk                                 Auto-attach a          │
+│ --prime-disk              --no-prime-disk          <bool>                 Auto-attach a          │
 │                                                                           persistent Prime disk  │
 │                                                                           so model weights       │
 │                                                                           survive redeploys      │
 │                                                                           [default: prime-disk]  │
-│ --keep-failed-pod         --no-keep-failed-pod                            Keep a failed Prime    │
+│ --keep-failed-pod         --no-keep-failed-pod     <bool>                 Keep a failed Prime    │
 │                                                                           pod instead of         │
 │                                                                           terminating it         │
 │                                                                           [default:              │
 │                                                                           no-keep-failed-pod]    │
-│ --allow-insecure-http     --no-allow-insecure-…                           Bypass Prime Tunnel    │
+│ --allow-insecure-http     --no-allow-insecure-…    <bool>                 Bypass Prime Tunnel    │
 │                                                                           and use a direct HTTP  │
 │                                                                           endpoint               │
 │                                                                           [default:              │
@@ -216,7 +348,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                           maximum and refuses to │
 │                                                                           start when that KV     │
 │                                                                           cache does not fit     │
-│ --trust-remote-code       --no-trust-remote-co…                           vLLM TRUST_REMOTE_CODE │
+│ --trust-remote-code       --no-trust-remote-co…    <bool>                 vLLM TRUST_REMOTE_CODE │
 │                                                                           (allow model custom    │
 │                                                                           code from Hugging      │
 │                                                                           Face)                  │
@@ -241,16 +373,32 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --server-url                                       <str>                  Deployed web URL       │
 │ --timeout                                          <int>                  Warmup timeout seconds │
 │                                                                           [default: 1800]        │
-│ --tail-logs               --no-tail-logs                                  Tail logs during       │
+│ --tail-logs               --no-tail-logs           <bool>                 Tail logs during       │
 │                                                                           warmup                 │
 │                                                                           [default: tail-logs]   │
-│ --debug-logs              --summary-logs                                  Show raw backend logs  │
+│ --debug-logs              --summary-logs           <bool>                 Show raw backend logs  │
 │                                                                           instead of the concise │
 │                                                                           progress view          │
 │                                                                           [default:              │
 │                                                                           summary-logs]          │
-│ --help                                                                    Show this message and  │
+│ --help                                             <bool>                 Show this message and  │
 │                                                                           exit.                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad discover`
+
+```text
+
+ Usage: llm-launchpad discover [OPTIONS]
+
+ Browse top open-weight models ranked by the Artificial Analysis Intelligence Index.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --limit        <int range> [1<=x<=50]  Number of ranked open-weight models to display.           │
+│                                        [default: 10]                                             │
+│ --json         <bool>                  Emit JSON.                                                │
+│ --help         <bool>                  Show this message and exit.                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -263,7 +411,40 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Check local prerequisites and print a fix hint for each failure.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad down`
+
+```text
+
+ Usage: llm-launchpad down [OPTIONS] {alias}
+
+ Stop a deployment by alias, report session spend, and optionally delete storage.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    alias      <str>  Gateway model alias or app name to stop. [required]                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --delete-disk          <bool>  Also delete attached Prime persistent cache disks.                │
+│ --yes          -y      <bool>  Skip confirmation prompt.                                         │
+│ --help                 <bool>  Show this message and exit.                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad env`
+
+```text
+
+ Usage: llm-launchpad env [OPTIONS]
+
+ Print shell exports (`eval "$(launchpad env)"`) pointing SDKs at the local gateway.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --model  -m      <str>   Optional default model alias to export.                                 │
+│ --fish           <bool>  Emit fish shell `set -gx` syntax instead of POSIX `export`.             │
+│ --help           <bool>  Show this message and exit.                                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -277,7 +458,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --timeout        <int range> [x>=1]  Modal docs request timeout in seconds [default: 10]         │
-│ --help                               Show this message and exit.                                 │
+│ --help           <bool>              Show this message and exit.                                 │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -293,7 +474,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ *    job_id      <str>  Job id from 'jobs list'. [required]                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -309,7 +490,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ *    job_id      <str>  Job id from 'jobs list'. [required]                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -322,8 +503,8 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Show durable deployment jobs across TUI sessions.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --all     --active      Include finished jobs. [default: all]                                    │
-│ --help                  Show this message and exit.                                              │
+│ --all     --active    <bool>  Include finished jobs. [default: all]                              │
+│ --help                <bool>  Show this message and exit.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -339,7 +520,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ *    job_id      <str>  Job id from 'jobs list'. [required]                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -353,7 +534,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --provider        <modal|prime|vast>  Compute provider: modal, prime, or vast [default: modal]   │
-│ --help                                Show this message and exit.                                │
+│ --help            <bool>              Show this message and exit.                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -366,12 +547,12 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  List supported llama.cpp architectures or preflight one GGUF repo.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --repo-id             <str>  Hugging Face GGUF repo to check against the pinned llama.cpp        │
-│                              runtime                                                             │
-│ --revision            <str>  Optional Hugging Face revision                                      │
-│ --architecture        <str>  GGUF general.architecture value to check directly                   │
-│ --json                       Print machine-readable JSON                                         │
-│ --help                       Show this message and exit.                                         │
+│ --repo-id             <str>   Hugging Face GGUF repo to check against the pinned llama.cpp       │
+│                               runtime                                                            │
+│ --revision            <str>   Optional Hugging Face revision                                     │
+│ --architecture        <str>   GGUF general.architecture value to check directly                  │
+│ --json                <bool>  Print machine-readable JSON                                        │
+│ --help                <bool>  Show this message and exit.                                        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -388,10 +569,10 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                       [default: modal]                           │
 │ --backend                         <llamacpp|vllm>     Backend: llamacpp or vllm                  │
 │                                                       [default: llamacpp]                        │
-│ --follow           --no-follow                        Follow log stream [default: follow]        │
+│ --follow           --no-follow    <bool>              Follow log stream [default: follow]        │
 │ --instance-name                   <str>               Target instance name                       │
 │ --app-name                        <str>               Target deployment name                     │
-│ --help                                                Show this message and exit.                │
+│ --help                            <bool>              Show this message and exit.                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -409,12 +590,12 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --region                                    <str>                    Region or country filter    │
 │ --disk-id                                   <str>                    Only offers compatible with │
 │                                                                      a Prime disk                │
-│ --secure-only        --no-secure-only                                Datacenter offers only.     │
+│ --secure-only        --no-secure-only       <bool>                   Datacenter offers only.     │
 │                                                                      Default: on for Prime, off  │
 │                                                                      for Vast.                   │
-│ --on-demand-only     --no-on-demand-only                             Hide spot offers            │
+│ --on-demand-only     --no-on-demand-only    <bool>                   Hide spot offers            │
 │                                                                      [default: on-demand-only]   │
-│ --json                                                               Print machine-readable JSON │
+│ --json                                      <bool>                   Print machine-readable JSON │
 │ --provider                                  <prime|vast>             Marketplace: prime or vast. │
 │                                                                      [default: prime]            │
 │ --disk-gb                                   <int range> [x>=1]       Vast disk allocation for    │
@@ -424,7 +605,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                      score (default 0.99).       │
 │ --limit                                     <int range> [1<=x<=500]  Vast maximum search results │
 │                                                                      (default 100).              │
-│ --help                                                               Show this message and exit. │
+│ --help                                      <bool>                   Show this message and exit. │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -442,10 +623,51 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --backend                          <llamacpp|vllm>     Backend: llamacpp or vllm                 │
 │ --instance-name                    <str>               Target instance name                      │
 │ --app-name                         <str>               Target deployment name                    │
-│ --dry-run          --no-dry-run                        Print the intended sync changes without   │
+│ --dry-run          --no-dry-run    <bool>              Print the intended sync changes without   │
 │                                                        writing files                             │
 │                                                        [default: no-dry-run]                     │
-│ --help                                                 Show this message and exit.               │
+│ --help                             <bool>              Show this message and exit.               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad prime-auth login`
+
+```text
+
+ Usage: llm-launchpad prime-auth login [OPTIONS]
+
+ Store a Prime API key in ~/.prime/config.json; prompt with hidden input by default.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --key-stdin        <bool>  Read the key from standard input.                                     │
+│ --help             <bool>  Show this message and exit.                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad prime-auth logout`
+
+```text
+
+ Usage: llm-launchpad prime-auth logout [OPTIONS]
+
+ Remove the stored Prime API key; environment keys and other config stay intact.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad prime-auth status`
+
+```text
+
+ Usage: llm-launchpad prime-auth status [OPTIONS]
+
+ Show whether a Prime API key is configured, verifying it unless --local is given.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --local        <bool>  Show credential presence without contacting Prime.                        │
+│ --help         <bool>  Show this message and exit.                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -453,8 +675,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 
 ```text
 
- Usage: llm-launchpad prime-disks delete
-            [OPTIONS] {disk_id}
+ Usage: llm-launchpad prime-disks delete [OPTIONS] {disk_id}
 
  Permanently terminate one Prime disk and its cached model weights.
 
@@ -462,8 +683,8 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ *    disk_id      <str>  Disk id from 'prime-disks list'. [required]                             │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --yes   -y        Skip the confirmation prompt.                                                  │
-│ --help            Show this message and exit.                                                    │
+│ --yes   -y      <bool>  Skip the confirmation prompt.                                            │
+│ --help          <bool>  Show this message and exit.                                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -476,7 +697,79 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Show every persistent disk on the Prime account that is still billing.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad proxy service`
+
+```text
+
+ Usage: llm-launchpad proxy service [OPTIONS]
+
+ Print a user service file (systemd or launchd) for keeping the gateway running.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --format        <str>   Service template: systemd or launchd. [default: systemd]                 │
+│ --help          <bool>  Show this message and exit.                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad proxy start`
+
+```text
+
+ Usage: llm-launchpad proxy start [OPTIONS]
+
+ Start the local token gateway daemon.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --host                <str>                      Bind address (loopback recommended).            │
+│                                                  [default: 127.0.0.1]                            │
+│ --port                <int range> [1<=x<=65535]  Local TCP port. [default: 4100]                 │
+│ --foreground  -f      <bool>                     Run in the foreground instead of detaching.     │
+│ --help                <bool>                     Show this message and exit.                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad proxy status`
+
+```text
+
+ Usage: llm-launchpad proxy status [OPTIONS]
+
+ Show local gateway health, active routes, throughput, and spend.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --json        <bool>  Print machine-readable JSON status.                                        │
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad proxy stop`
+
+```text
+
+ Usage: llm-launchpad proxy stop [OPTIONS]
+
+ Stop the running local gateway daemon.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad ps`
+
+```text
+
+ Usage: llm-launchpad ps [OPTIONS]
+
+ Show active endpoints registered on the local gateway with live tok/s and spend.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --json        <bool>  Print machine-readable JSON status.                                        │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -498,7 +791,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --timeout                  <int>               Timeout seconds [default: 60]                     │
 │ --instance-name            <str>               Target instance name                              │
 │ --app-name                 <str>               Target deployment name                            │
-│ --help                                         Show this message and exit.                       │
+│ --help                     <bool>              Show this message and exit.                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -514,10 +807,10 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --provider             <modal|prime|vast>  Compute provider: modal, prime, or vast               │
 │                                            [default: modal]                                      │
 │ --backend              <llamacpp|vllm>     Backend: llamacpp or vllm [default: llamacpp]         │
-│ --yes                                      Skip confirmation                                     │
+│ --yes                  <bool>              Skip confirmation                                     │
 │ --instance-name        <str>               Target instance name                                  │
 │ --app-name             <str>               Target deployment name                                │
-│ --help                                     Show this message and exit.                           │
+│ --help                 <bool>              Show this message and exit.                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -553,7 +846,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --repo-id                                            <str>               HF repo id              │
 │ --quant                                              <str>               Quant pattern           │
 │ --revision                                           <str>               HF revision             │
-│ --mtp                      --no-mtp                                      Use native MTP          │
+│ --mtp                      --no-mtp                  <bool>              Use native MTP          │
 │                                                                          speculative decoding    │
 │                                                                          when the GGUF carries   │
 │                                                                          NextN heads and the     │
@@ -564,7 +857,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --model-name                                         <str>               vLLM MODEL_NAME         │
 │ --model-revision                                     <str>               vLLM MODEL_REVISION     │
 │ --served-model-name                                  <str>               vLLM SERVED_MODEL_NAME  │
-│ --fast-boot                --no-fast-boot                                vLLM FAST_BOOT          │
+│ --fast-boot                --no-fast-boot            <bool>              vLLM FAST_BOOT          │
 │ --n-gpu                                              <int>               vLLM N_GPU              │
 │ --gpu-type                                           <str>               Prime GPU type filter   │
 │ --gpu-count                                          <int range> [x>=1]  Prime GPU count filter  │
@@ -574,15 +867,15 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                          filter                  │
 │ --prime-disk-id                                      <str>               Existing Prime disk ID  │
 │                                                                          to attach               │
-│ --prime-disk               --no-prime-disk                               Auto-attach a           │
+│ --prime-disk               --no-prime-disk           <bool>              Auto-attach a           │
 │                                                                          persistent Prime disk   │
 │                                                                          so model weights        │
 │                                                                          survive redeploys       │
 │                                                                          [default: prime-disk]   │
-│ --keep-failed-pod          --no-keep-failed-pod                          Keep a failed Prime pod │
+│ --keep-failed-pod          --no-keep-failed-pod      <bool>              Keep a failed Prime pod │
 │                                                                          [default:               │
 │                                                                          no-keep-failed-pod]     │
-│ --allow-insecure-http      --no-allow-insecure-h…                        Bypass Prime Tunnel and │
+│ --allow-insecure-http      --no-allow-insecure-h…    <bool>              Bypass Prime Tunnel and │
 │                                                                          use a direct HTTP       │
 │                                                                          endpoint                │
 │                                                                          [default:               │
@@ -599,7 +892,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                          maximum and refuses to  │
 │                                                                          start when that KV      │
 │                                                                          cache does not fit      │
-│ --trust-remote-code        --no-trust-remote-code                        vLLM TRUST_REMOTE_CODE  │
+│ --trust-remote-code        --no-trust-remote-code    <bool>              vLLM TRUST_REMOTE_CODE  │
 │                                                                          (allow model custom     │
 │                                                                          code from Hugging Face) │
 │ --reasoning-parser                                   <str>               vLLM reasoning parser   │
@@ -619,20 +912,20 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                                          model when omitted)     │
 │ --app-name                                           <str>               Explicit deployment     │
 │                                                                          name override           │
-│ --preload                  --no-preload                                  Preload weights         │
+│ --preload                  --no-preload              <bool>              Preload weights         │
 │                                                                          [default: preload]      │
-│ --redeploy                 --no-redeploy                                 Redeploy after          │
+│ --redeploy                 --no-redeploy             <bool>              Redeploy after          │
 │                                                                          switching               │
 │                                                                          [default: redeploy]     │
-│ --do-warmup                --no-do-warmup                                Verify readiness after  │
+│ --do-warmup                --no-do-warmup            <bool>              Verify readiness after  │
 │                                                                          redeploy                │
 │                                                                          [default: do-warmup]    │
 │ --server-url                                         <str>               Deployed web URL        │
 │ --timeout                                            <int>               Warmup timeout          │
 │                                                                          [default: 1800]         │
-│ --tail-logs                --no-tail-logs                                Tail logs during warmup │
+│ --tail-logs                --no-tail-logs            <bool>              Tail logs during warmup │
 │                                                                          [default: tail-logs]    │
-│ --help                                                                   Show this message and   │
+│ --help                                               <bool>              Show this message and   │
 │                                                                          exit.                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
@@ -646,7 +939,58 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Interactive terminal UI for deploying and managing LLM backends.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --demo          <bool>  Launch the TUI with fake deployments for local UI iteration (no cloud    │
+│                         calls).                                                                  │
+│ --manage        <bool>  Open directly on the Manage screen (use with --demo).                    │
+│ --help          <bool>  Show this message and exit.                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad up`
+
+```text
+
+ Usage: llm-launchpad up [OPTIONS] {target}
+
+ Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    target      <str>  Hugging Face repo ID, built-in preset, or launchpad.toml model alias.    │
+│                         [required]                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --alias          -a      <str>                    Local gateway model alias (defaults to repo    │
+│                                                   slug).                                         │
+│ --engine         -e      <str>                    Serving engine: auto, llamacpp, or vllm.       │
+│ --quant          -q      <str>                    GGUF quantization (e.g. Q4_K_M, UD-Q4_K_XL).   │
+│ --revision               <str>                    Optional Hugging Face commit/branch revision.  │
+│ --ctx                    <int range> [x>=1024]    Served context length in tokens (default:      │
+│                                                   65536).                                        │
+│ --concurrency            <int range> [x>=1]       Target concurrent request slots (default: 4).  │
+│ --vision                 <auto|on|off>            Image input: auto, on, or off.                 │
+│ --provider       -p      <str>                    Provider preference: any, ssh://host, vast,    │
+│                                                   prime, modal (comma-separated).                │
+│ --gpu                    <str>                    Optional GPU type filter (e.g. H100, RTX_4090, │
+│                                                   A100).                                         │
+│ --gpu-count              <int range> [x>=1]       Optional GPU count filter.                     │
+│ --max-hourly             <float range> [x>=0.01]  Maximum hourly compute rate (USD).             │
+│ --max-spend              <float range> [x>=0.05]  Hard total spend cap (USD); auto-stops         │
+│                                                   deployment when reached.                       │
+│ --idle                   <str>                    Idle shutdown window (e.g. 45m, 1h, off).      │
+│ --runtime-image          <str>                    Custom container image or :latest tag for      │
+│                                                   day-0 models.                                  │
+│ --strict-arch            <bool>                   Refuse GGUF architectures outside the bundled  │
+│                                                   manifest.                                      │
+│ --manifest       -f      <str>                    Explicit path to a launchpad.toml file.        │
+│ --dry-run                <bool>                   Inspect model and rank live placements without │
+│                                                   deploying.                                     │
+│ --yes            -y      <bool>                   Skip confirmation prompt.                      │
+│ --no-proxy               <bool>                   Do not start the local gateway daemon          │
+│                                                   automatically.                                 │
+│ --json                   <bool>                   Emit machine-readable JSON output.             │
+│ --debug-logs             <bool>                   Show raw provider logs instead of summarized   │
+│                                                   progress.                                      │
+│ --help                   <bool>                   Show this message and exit.                    │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -662,7 +1006,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ *    instance_id      <str>  [required]                                                          │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -675,8 +1019,8 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Validate and store a Vast API key; prompt with hidden input by default.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --key-stdin          Read the key from standard input.                                           │
-│ --help               Show this message and exit.                                                 │
+│ --key-stdin        <bool>  Read the key from standard input.                                     │
+│ --help             <bool>  Show this message and exit.                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -689,7 +1033,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Remove Launchpad's saved key; do not revoke or change other credentials.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --help          Show this message and exit.                                                      │
+│ --help        <bool>  Show this message and exit.                                                │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -702,8 +1046,8 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
  Show the effective key source, verifying it unless --local is given.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --local          Show credential source without contacting Vast.                                 │
-│ --help           Show this message and exit.                                                     │
+│ --local        <bool>  Show credential source without contacting Vast.                           │
+│ --help         <bool>  Show this message and exit.                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -721,7 +1065,7 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │                                                               [default: modal]                   │
 │ --backend                                 <llamacpp|vllm>     Backend: llamacpp or vllm          │
 │                                                               [default: llamacpp]                │
-│ --image-test           --no-image-test                        Explicitly verify an image request │
+│ --image-test           --no-image-test    <bool>              Explicitly verify an image request │
 │                                                               [default: no-image-test]           │
 │ --server-url                              <str>               Deployed web URL                   │
 │ --served-model-name                       <str>               Served model name for llama.cpp    │
@@ -729,13 +1073,13 @@ before contacting a provider or running AIPerf, even if AIPerf is already instal
 │ --function-slug                           <str>               Modal function slug suffix used in │
 │                                                               endpoint URL                       │
 │ --timeout                                 <int>               Seconds to wait [default: 1800]    │
-│ --tail-logs            --no-tail-logs                         Tail logs during warmup            │
+│ --tail-logs            --no-tail-logs     <bool>              Tail logs during warmup            │
 │                                                               [default: tail-logs]               │
-│ --debug-logs           --summary-logs                         Show raw backend logs instead of   │
+│ --debug-logs           --summary-logs     <bool>              Show raw backend logs instead of   │
 │                                                               the concise progress view          │
 │                                                               [default: summary-logs]            │
 │ --instance-name                           <str>               Target instance name               │
 │ --app-name                                <str>               Target deployment name             │
-│ --help                                                        Show this message and exit.        │
+│ --help                                    <bool>              Show this message and exit.        │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```

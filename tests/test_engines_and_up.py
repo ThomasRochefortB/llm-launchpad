@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -21,7 +20,8 @@ from llm_launchpad.engines.spec import (
     parse_duration_seconds,
     resolve_spec_target,
 )
-from llm_launchpad.protocol.enums import BackendType, VisionMode
+from llm_launchpad.protocol.enums import BackendType
+from llm_launchpad.protocol.models import OfferCostBreakdown, VastOffer, VisionMode
 
 
 class MultiFamilyParserTests(unittest.TestCase):
@@ -126,15 +126,21 @@ class UniversalSizerAndUpCliTests(unittest.TestCase):
         ):
             insp = inspect_model(spec, repo_files=["config.json"], model_config={"model_type": "qwen3"}, tokenizer_config={})
 
-        vast_offer = SimpleNamespace(
+        vast_offer = VastOffer(
             id="999",
-            gpu_name="RTX PRO 6000",
+            machine_id="m-999",
+            gpu_type="RTX PRO 6000",
             gpu_count=1,
-            gpu_ram_mib=96 * 1024,
-            total_per_hour=1.20,
-            inet_down_cost_per_gb=0.01,
+            gpu_memory_gb=98.304,  # 96 GiB in Vast decimal GB (96 * 1024 / 1000)
             reliability=0.995,
-            country="US",
+            disk_gb=120,
+            costs=OfferCostBreakdown(
+                compute_per_hour_usd=1.15,
+                disk_per_hour_usd=0.05,
+                total_per_hour_usd=1.20,
+                download_per_gb_usd=0.01,
+            ),
+            location="US",
         )
         ranked = rank_placements(
             spec,

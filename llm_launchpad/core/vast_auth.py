@@ -9,6 +9,7 @@ from pathlib import Path
 
 from .config import SETTINGS_DIR
 from .json_store import write_json_atomic
+from .paths import xdg_config_home
 
 VAST_AUTH_PATH = SETTINGS_DIR / "vast_auth.json"
 
@@ -47,7 +48,7 @@ def resolve_vast_credentials(
         if not isinstance(raw, dict) or not isinstance(raw.get("api_key"), str):
             raise ValueError("Invalid saved Vast key file. Run vast-auth login again.")
         return VastCredentials(normalize_vast_api_key(raw["api_key"]), "stored")
-    config_home = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
+    config_home = xdg_config_home()
     try:
         key = (cli_path or config_home / "vastai" / "vast_api_key").read_text(encoding="utf-8")
     except FileNotFoundError:

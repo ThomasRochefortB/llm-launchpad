@@ -64,14 +64,15 @@ async def default_budget_exceeded_handler(route: GatewayRoute) -> None:
     """Trigger verified teardown when a route hits its hard --max-spend cap."""
     def _stop() -> None:
         from ..core.orchestrator import Orchestrator
-        from ..protocol.enums import BackendType, ComputeProvider
+        from ..protocol.enums import BackendType, ComputeProvider, OperationType
+        from ..protocol.events import OperationCompleteEvent
 
         try:
             provider = ComputeProvider(route.provider)
             backend = BackendType(route.backend)
         except ValueError:
             return
-        list(
+        events = list(
             Orchestrator().stop_app(
                 backend,
                 app_name=route.app_name or route.alias,
@@ -79,11 +80,16 @@ async def default_budget_exceeded_handler(route: GatewayRoute) -> None:
                 provider=provider,
             )
         )
+        completed = [
+            ev
+            for ev in events
+            if isinstance(ev, OperationCompleteEvent) and ev.operation == OperationType.STOP
+        ]
+        if completed and not any(ev.success for ev in completed):
+            detail = completed[-1].detail or "Provider stop did not confirm teardown."
+            raise RuntimeError(detail)
 
-    try:
-        await asyncio.to_thread(_stop)
-    except Exception:
-        log_exception(f"Gateway budget teardown failed for {route.alias}")
+    await asyncio.to_thread(_stop)
 
 
 class GatewayServer:
@@ -97,14 +103,19 @@ class GatewayServer:
         tunnel_healer: TunnelHealer | None = None,
         on_budget_exceeded: BudgetExceededHandler | None = None,
         upstream_timeout_seconds: int = 600,
+        budget_sweep_interval_seconds: float | None = 30.0,
     ) -> None:
         self.config = config
         self.store = store
         self.tunnel_healer = tunnel_healer or default_tunnel_healer
         self.on_budget_exceeded = on_budget_exceeded or default_budget_exceeded_handler
         self.upstream_timeout_seconds = upstream_timeout_seconds
+        self.budget_sweep_interval_seconds = budget_sweep_interval_seconds
         self._session: aiohttp.ClientSession | None = None
-        self._budget_triggered: set[str] = set()
+        self._budget_confirmed: set[str] = set()
+        self._teardown_tasks: dict[str, asyncio.Task[None]] = {}
+        self._heal_locks: dict[str, asyncio.Lock] = {}
+        self._budget_sweeper_task: asyncio.Task[None] | None = None
 
     def build_app(self) -> web.Application:
         app = web.Application(middlewares=[self._auth_middleware])
@@ -128,11 +139,51 @@ class GatewayServer:
         self._session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=self.upstream_timeout_seconds)
         )
+        if self.budget_sweep_interval_seconds is not None and self.budget_sweep_interval_seconds > 0:
+            self._budget_sweeper_task = asyncio.create_task(self._budget_sweep_loop())
 
     async def _on_cleanup(self, _app: web.Application) -> None:
+        if self._budget_sweeper_task is not None:
+            self._budget_sweeper_task.cancel()
+            try:
+                await self._budget_sweeper_task
+            except asyncio.CancelledError:
+                pass
+            self._budget_sweeper_task = None
+        pending = list(self._teardown_tasks.values())
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
         if self._session is not None:
             await self._session.close()
             self._session = None
+
+    async def _budget_sweep_loop(self) -> None:
+        assert self.budget_sweep_interval_seconds is not None
+        interval = max(0.01, float(self.budget_sweep_interval_seconds))
+        while True:
+            for route in self.store.list_routes(active_only=True):
+                if route.budget_exceeded():
+                    self._schedule_budget_teardown(route)
+            await asyncio.sleep(interval)
+
+    def _schedule_budget_teardown(self, route: GatewayRoute) -> None:
+        if route.alias in self._budget_confirmed or route.alias in self._teardown_tasks:
+            return
+
+        async def _run_teardown() -> None:
+            try:
+                outcome = await self.on_budget_exceeded(route)
+                if outcome is False:
+                    log_debug(f"Gateway budget teardown declined confirmation for {route.alias}; will retry")
+                    return
+                self._budget_confirmed.add(route.alias)
+                self.store.mark_stopped(route.alias)
+            except Exception:
+                log_exception(f"Gateway budget teardown failed for {route.alias}; leaving active for retry")
+            finally:
+                self._teardown_tasks.pop(route.alias, None)
+
+        self._teardown_tasks[route.alias] = asyncio.create_task(_run_teardown())
 
     def _is_authorized(self, request: web.Request) -> bool:
         expected = self.config.api_key
@@ -230,13 +281,13 @@ class GatewayServer:
                 reasoning_enabled=bool(body.get("reasoning_enabled")),
             )
         )
-        self._budget_triggered.discard(route.alias)
+        self._budget_confirmed.discard(route.alias)
         return web.json_response(route.to_public_dict(), status=201)
 
     async def _handle_delete_route(self, request: web.Request) -> web.Response:
         alias = request.match_info["alias"]
         removed = self.store.remove_route(alias)
-        self._budget_triggered.discard(alias)
+        self._budget_confirmed.discard(alias)
         return web.json_response({"removed": removed, "alias": alias}, status=200 if removed else 404)
 
     async def _handle_models(self, _request: web.Request) -> web.Response:
@@ -268,10 +319,7 @@ class GatewayServer:
             f"Hard spend limit reached for '{route.alias}': "
             f"${spent:.2f} >= ${route.max_spend_usd:.2f}. Stopping deployment."
         )
-        if route.alias not in self._budget_triggered:
-            self._budget_triggered.add(route.alias)
-            self.store.mark_stopped(route.alias)
-            asyncio.create_task(self.on_budget_exceeded(route))
+        self._schedule_budget_teardown(route)
         self.store.record_request(alias=route.alias, protocol=protocol, status=402, error=msg)
         if protocol == "anthropic":
             return web.json_response(
@@ -293,16 +341,23 @@ class GatewayServer:
         headers = {"Content-Type": "application/json"}
         if route.upstream_api_key:
             headers["Authorization"] = f"Bearer {route.upstream_api_key}"
-        target_url = f"{route.upstream_url.rstrip('/')}{path}"
+        failed_url = route.upstream_url.rstrip("/")
+        target_url = f"{failed_url}{path}"
         try:
             resp = await self._session.post(target_url, json=payload, headers=headers)
             return resp, route
         except aiohttp.ClientConnectorError:
-            healed_url = await self.tunnel_healer(route)
-            if not healed_url:
-                raise
-            self.store.update_upstream_url(route.alias, healed_url)
-            refreshed = self.store.get_route(route.alias) or route
+            lock = self._heal_locks.setdefault(route.alias, asyncio.Lock())
+            async with lock:
+                latest = self.store.get_route(route.alias) or route
+                if latest.upstream_url.rstrip("/") != failed_url:
+                    refreshed = latest
+                else:
+                    healed_url = await self.tunnel_healer(latest)
+                    if not healed_url:
+                        raise
+                    self.store.update_upstream_url(latest.alias, healed_url)
+                    refreshed = self.store.get_route(latest.alias) or latest
             retry_url = f"{refreshed.upstream_url.rstrip('/')}{path}"
             resp = await self._session.post(retry_url, json=payload, headers=headers)
             return resp, refreshed

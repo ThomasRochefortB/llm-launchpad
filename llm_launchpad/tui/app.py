@@ -17,7 +17,7 @@ import os
 import threading
 import time
 from dataclasses import replace
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -393,8 +393,9 @@ class TuiApp(App):
             self.cancel_deployment(job.id)
         if legacy_jobs and any(not job.finished.is_set() for job in legacy_jobs):
             self.notify("Waiting for deployment calls to return and resources to stop before exit.", timeout=15)
-        while any(not job.finished.is_set() for job in legacy_jobs):
-            await asyncio.sleep(0.1)
+        for job in legacy_jobs:
+            if not job.finished.is_set():
+                await asyncio.to_thread(job.finished.wait)
         with self._deployment_lock:
             pending_deployments = tuple(self._in_flight_deploys.values())
         for pending in pending_deployments:
@@ -1149,7 +1150,7 @@ class TuiApp(App):
             success=success,
             exit_code=0 if success else (job.last_failure_exit_code or 1),
             detail="" if success else detail,
-            timestamp=datetime.fromtimestamp(record.updated_at) if record.updated_at else datetime.now(),
+            timestamp=datetime.fromtimestamp(record.updated_at, tz=UTC) if record.updated_at else datetime.now(UTC),
         ))
 
     def _post_connection_card_for_record(self, job: DeploymentJob, record: JobRecord, store: JobStore) -> None:

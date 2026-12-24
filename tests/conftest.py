@@ -360,17 +360,25 @@ def _isolate_user_settings(
     monkeypatch: pytest.MonkeyPatch,
     _isolation_root: Path,
 ) -> Path:
-    """Redirect every ~/.llm_launchpad path the suite can reach.
+    """Redirect every ~/.llm_launchpad and home-derived config path the suite can reach.
 
     These caches hold real user state: OpenCode registrations, deployment
-    connection summaries, saved settings, and
-    Prime SSH key material. A test that writes one edits the installed product,
-    and a test that reads one inherits whatever the developer's machine happens
-    to contain. Both have already happened, so isolation is enforced globally
-    and verified by ``test_settings_isolation``.
+    connection summaries, saved settings, global launchpad.toml manifests,
+    client configs (~/.claude, ~/.codex), and Prime SSH key material.
     """
+    from llm_launchpad.engines import spec as spec_module
 
+    fake_home = _isolation_root / "home"
+    fake_xdg = fake_home / ".config"
     root = _isolation_root / "launchpad-settings"
+    monkeypatch.setenv("LLM_LAUNCHPAD_HOME", str(fake_home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(fake_xdg))
+    monkeypatch.setenv("LLM_LAUNCHPAD_SETTINGS_DIR", str(root))
+    monkeypatch.setattr(
+        spec_module,
+        "GLOBAL_MANIFEST_PATH",
+        fake_xdg / "llm-launchpad" / "launchpad.toml",
+    )
     for module_name, attribute, relative in _SETTINGS_PATHS:
         monkeypatch.setattr(f"{module_name}.{attribute}", root / relative)
     return root

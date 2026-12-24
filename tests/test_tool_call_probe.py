@@ -61,7 +61,7 @@ def test_unusable_responses_fail_with_reason(message: dict, reason: str) -> None
 def test_http_rejection_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[dict] = []
 
-    def post(url, headers, json, timeout):  # noqa: A002 - mirrors requests
+    def post(url, headers, json, timeout):
         calls.append(json)
         return SimpleNamespace(status_code=400, text='"auto" tool choice requires --enable-auto-tool-choice')
 

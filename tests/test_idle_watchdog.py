@@ -42,7 +42,7 @@ class _Runtime:
         runtime = self
 
         class Handler(BaseHTTPRequestHandler):
-            def do_GET(self) -> None:  # noqa: N802
+            def do_GET(self) -> None:
                 runtime.authorized.append(self.headers.get("Authorization", ""))
                 if not runtime.up:
                     self.send_response(503)

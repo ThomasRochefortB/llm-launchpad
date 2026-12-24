@@ -213,6 +213,8 @@ def openai_to_anthropic_response(payload: dict[str, Any], *, requested_model: st
     content_blocks: list[dict[str, Any]] = []
 
     reasoning = message.get("reasoning_content")
+    if not (isinstance(reasoning, str) and reasoning):
+        reasoning = message.get("reasoning")
     if isinstance(reasoning, str) and reasoning:
         content_blocks.append({"type": "thinking", "thinking": reasoning})
 
@@ -266,7 +268,16 @@ def _sse(event: str, data: dict[str, Any]) -> bytes:
 
 
 class AnthropicStreamTranslator:
-    """Incrementally converts OpenAI chat completion SSE chunks into Anthropic SSE."""
+    """Incrementally converts OpenAI chat completion SSE chunks into Anthropic SSE.
+
+    Enforces Anthropic's strict single-active-content-block state machine:
+    ``message_start -> (content_block_start(i) -> matching deltas(i) ->
+    content_block_stop(i))* -> message_delta -> message_stop``.
+    The first tool call streams live once its function name arrives; any
+    interleaved parallel tool calls or late post-tool text/thinking deltas are
+    buffered and emitted as clean sequential blocks on finish so no two blocks
+    ever overlap.
+    """
 
     def __init__(self, *, requested_model: str, message_id: str | None = None) -> None:
         self.requested_model = requested_model
@@ -274,9 +285,12 @@ class AnthropicStreamTranslator:
         self.started = False
         self.finished = False
         self._next_block_index = 0
-        self._active_kind: str | None = None  # "thinking" | "text" | None
+        self._active_kind: str | None = None  # "thinking" | "text" | "tool_use" | None
         self._active_index: int | None = None
-        self._tool_blocks: dict[int, int] = {}  # openai tool index -> anthropic block index
+        self._active_tool_openai_idx: int | None = None
+        self._emitted_tool_count = 0
+        self._buffered_tools: dict[int, dict[str, Any]] = {}
+        self._deferred_tail: list[tuple[str, str]] = []  # ("thinking" | "text", piece)
         self.input_tokens = 0
         self.output_tokens = 0
         self._stop_reason = "end_turn"
@@ -304,15 +318,63 @@ class AnthropicStreamTranslator:
             )
         ]
 
-    def _close_active_text_or_thinking(self) -> list[bytes]:
+    def _close_active_block(self) -> list[bytes]:
         if self._active_index is None:
             return []
         idx = self._active_index
         self._active_index = None
         self._active_kind = None
+        self._active_tool_openai_idx = None
         return [_sse("content_block_stop", {"type": "content_block_stop", "index": idx})]
 
+    def _open_text_or_thinking(self, kind: str) -> list[bytes]:
+        out = self._close_active_block()
+        idx = self._next_block_index
+        self._next_block_index += 1
+        self._active_kind = kind
+        self._active_index = idx
+        block = {"type": "thinking", "thinking": ""} if kind == "thinking" else {"type": "text", "text": ""}
+        out.append(_sse("content_block_start", {"type": "content_block_start", "index": idx, "content_block": block}))
+        return out
+
+    def _open_tool_block(self, tc_idx: int, tool_id: str, tool_name: str) -> list[bytes]:
+        out = self._close_active_block()
+        idx = self._next_block_index
+        self._next_block_index += 1
+        self._active_kind = "tool_use"
+        self._active_index = idx
+        self._active_tool_openai_idx = tc_idx
+        self._emitted_tool_count += 1
+        out.append(
+            _sse(
+                "content_block_start",
+                {
+                    "type": "content_block_start",
+                    "index": idx,
+                    "content_block": {
+                        "type": "tool_use",
+                        "id": tool_id or f"toolu_{uuid.uuid4().hex[:12]}",
+                        "name": tool_name,
+                        "input": {},
+                    },
+                },
+            )
+        )
+        return out
+
+    def _emit_delta(self, kind: str, text: str) -> bytes:
+        assert self._active_index is not None
+        if kind == "thinking":
+            delta: dict[str, Any] = {"type": "thinking_delta", "thinking": text}
+        elif kind == "text":
+            delta = {"type": "text_delta", "text": text}
+        else:
+            delta = {"type": "input_json_delta", "partial_json": text}
+        return _sse("content_block_delta", {"type": "content_block_delta", "index": self._active_index, "delta": delta})
+
     def feed_openai_chunk(self, chunk: dict[str, Any]) -> list[bytes]:
+        if self.finished:
+            return []
         out = self.start_events()
         usage = chunk.get("usage")
         if isinstance(usage, dict):
@@ -328,107 +390,60 @@ class AnthropicStreamTranslator:
         delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
 
         reasoning = delta.get("reasoning_content")
+        if not (isinstance(reasoning, str) and reasoning):
+            reasoning = delta.get("reasoning")
         if isinstance(reasoning, str) and reasoning:
-            if self._active_kind != "thinking":
-                out.extend(self._close_active_text_or_thinking())
-                idx = self._next_block_index
-                self._next_block_index += 1
-                self._active_kind = "thinking"
-                self._active_index = idx
-                out.append(
-                    _sse(
-                        "content_block_start",
-                        {
-                            "type": "content_block_start",
-                            "index": idx,
-                            "content_block": {"type": "thinking", "thinking": ""},
-                        },
-                    )
-                )
-            assert self._active_index is not None
-            out.append(
-                _sse(
-                    "content_block_delta",
-                    {
-                        "type": "content_block_delta",
-                        "index": self._active_index,
-                        "delta": {"type": "thinking_delta", "thinking": reasoning},
-                    },
-                )
-            )
+            if self._active_kind == "tool_use" or self._buffered_tools:
+                self._deferred_tail.append(("thinking", reasoning))
+            else:
+                if self._active_kind != "thinking":
+                    out.extend(self._open_text_or_thinking("thinking"))
+                out.append(self._emit_delta("thinking", reasoning))
 
         text = delta.get("content")
         if isinstance(text, str) and text:
-            if self._active_kind != "text":
-                out.extend(self._close_active_text_or_thinking())
-                idx = self._next_block_index
-                self._next_block_index += 1
-                self._active_kind = "text"
-                self._active_index = idx
-                out.append(
-                    _sse(
-                        "content_block_start",
-                        {
-                            "type": "content_block_start",
-                            "index": idx,
-                            "content_block": {"type": "text", "text": ""},
-                        },
-                    )
-                )
-            assert self._active_index is not None
-            out.append(
-                _sse(
-                    "content_block_delta",
-                    {
-                        "type": "content_block_delta",
-                        "index": self._active_index,
-                        "delta": {"type": "text_delta", "text": text},
-                    },
-                )
-            )
+            if self._active_kind == "tool_use" or self._buffered_tools:
+                self._deferred_tail.append(("text", text))
+            else:
+                if self._active_kind != "text":
+                    out.extend(self._open_text_or_thinking("text"))
+                out.append(self._emit_delta("text", text))
 
         tool_calls = delta.get("tool_calls")
         if isinstance(tool_calls, list) and tool_calls:
-            out.extend(self._close_active_text_or_thinking())
             for tc in tool_calls:
                 if not isinstance(tc, dict):
                     continue
                 tc_idx = int(tc.get("index", 0))
                 fn = tc.get("function") if isinstance(tc.get("function"), dict) else {}
-                if tc_idx not in self._tool_blocks:
-                    block_idx = self._next_block_index
-                    self._next_block_index += 1
-                    self._tool_blocks[tc_idx] = block_idx
-                    out.append(
-                        _sse(
-                            "content_block_start",
-                            {
-                                "type": "content_block_start",
-                                "index": block_idx,
-                                "content_block": {
-                                    "type": "tool_use",
-                                    "id": str(tc.get("id") or f"toolu_{uuid.uuid4().hex[:12]}"),
-                                    "name": str(fn.get("name") or ""),
-                                    "input": {},
-                                },
-                            },
-                        )
-                    )
+                tc_id = str(tc.get("id") or "")
+                tc_name = str(fn.get("name") or "")
                 partial_args = fn.get("arguments")
-                if isinstance(partial_args, str) and partial_args:
-                    out.append(
-                        _sse(
-                            "content_block_delta",
-                            {
-                                "type": "content_block_delta",
-                                "index": self._tool_blocks[tc_idx],
-                                "delta": {
-                                    "type": "input_json_delta",
-                                    "partial_json": partial_args,
-                                },
-                            },
-                        )
-                    )
+                arg_piece = partial_args if isinstance(partial_args, str) else ""
+
+                if self._active_kind == "tool_use" and self._active_tool_openai_idx == tc_idx:
+                    if arg_piece:
+                        out.append(self._emit_delta("tool_use", arg_piece))
+                    continue
+
+                if (
+                    self._active_kind != "tool_use"
+                    and tc_idx not in self._buffered_tools
+                    and not self._buffered_tools
+                    and tc_name
+                ):
+                    out.extend(self._open_tool_block(tc_idx, tc_id, tc_name))
+                    if arg_piece:
+                        out.append(self._emit_delta("tool_use", arg_piece))
+                    continue
+
+                entry = self._buffered_tools.setdefault(tc_idx, {"id": "", "name": "", "args": []})
+                if tc_id and not entry["id"]:
+                    entry["id"] = tc_id
+                if tc_name and not entry["name"]:
+                    entry["name"] = tc_name
+                if arg_piece:
+                    entry["args"].append(arg_piece)
 
         finish_reason = choice.get("finish_reason")
         if finish_reason:
@@ -440,10 +455,27 @@ class AnthropicStreamTranslator:
             return []
         self.finished = True
         out = self.start_events()
-        out.extend(self._close_active_text_or_thinking())
-        for block_idx in sorted(self._tool_blocks.values()):
-            out.append(_sse("content_block_stop", {"type": "content_block_stop", "index": block_idx}))
-        stop_reason = "tool_use" if self._tool_blocks and self._stop_reason == "end_turn" else self._stop_reason
+        out.extend(self._close_active_block())
+
+        for tc_idx in sorted(self._buffered_tools):
+            entry = self._buffered_tools[tc_idx]
+            out.extend(self._open_tool_block(tc_idx, str(entry["id"]), str(entry["name"])))
+            for piece in entry["args"]:
+                if piece:
+                    out.append(self._emit_delta("tool_use", piece))
+            out.extend(self._close_active_block())
+        self._buffered_tools.clear()
+
+        for kind, piece in self._deferred_tail:
+            if not piece:
+                continue
+            if self._active_kind != kind:
+                out.extend(self._open_text_or_thinking(kind))
+            out.append(self._emit_delta(kind, piece))
+        self._deferred_tail.clear()
+        out.extend(self._close_active_block())
+
+        stop_reason = "tool_use" if self._emitted_tool_count > 0 and self._stop_reason == "end_turn" else self._stop_reason
         out.append(
             _sse(
                 "message_delta",

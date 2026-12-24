@@ -21,6 +21,16 @@ import llm_launchpad
 # against. Read config.SETTINGS_DIR at call time to see the redirected value.
 from llm_launchpad.core.config import SETTINGS_DIR as REAL_SETTINGS_DIR
 
+REAL_HOME = Path.home()
+REAL_PROTECTED_ROOTS: tuple[Path, ...] = (
+    REAL_SETTINGS_DIR,
+    REAL_HOME / ".config" / "llm-launchpad",
+    REAL_HOME / ".config" / "opencode",
+    REAL_HOME / ".claude",
+    REAL_HOME / ".codex",
+    REAL_HOME / ".prime",
+)
+
 
 def _is_under(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
@@ -59,8 +69,12 @@ def _settings_default_arguments() -> dict[str, Path]:
     return found
 
 
+def _is_under_any(path: Path, roots: tuple[Path, ...]) -> bool:
+    return any(_is_under(path, root) for root in roots)
+
+
 def _settings_paths() -> dict[str, Path]:
-    """Return every module-level Path still pointing inside the real settings dir."""
+    """Return every module-level Path still pointing inside a real user state dir."""
 
     found: dict[str, Path] = {}
     for info in pkgutil.walk_packages(
@@ -72,7 +86,7 @@ def _settings_paths() -> dict[str, Path]:
             # A module that cannot import here cannot leak a path either.
             continue
         for name, value in vars(module).items():
-            if isinstance(value, Path) and _is_under(value, REAL_SETTINGS_DIR):
+            if isinstance(value, Path) and _is_under_any(value, REAL_PROTECTED_ROOTS):
                 found[f"{info.name}.{name}"] = value
     return found
 
@@ -106,9 +120,18 @@ class SettingsIsolationTests(unittest.TestCase):
     def test_the_settings_root_itself_is_redirected(self) -> None:
         # config.SETTINGS_DIR is where the shipped product keeps user state;
         # under test it must never resolve to the developer's real directory.
+        from llm_launchpad.clients.connectors import connect_client
         from llm_launchpad.core import config
+        from llm_launchpad.core.paths import global_manifest_path, user_home
+        from llm_launchpad.gateway.config import GatewayConfig
 
         self.assertNotEqual(config.SETTINGS_DIR, REAL_SETTINGS_DIR)
+        self.assertNotEqual(user_home(), REAL_HOME)
+        self.assertFalse(_is_under_any(global_manifest_path(), REAL_PROTECTED_ROOTS))
+        # Even unpatched connector calls with home=None must stay inside the isolated home.
+        res = connect_client("claude-code", GatewayConfig(api_key="k"), [], apply=True)
+        assert res.config_path is not None
+        self.assertFalse(_is_under_any(res.config_path, REAL_PROTECTED_ROOTS))
 
     def test_the_guard_can_actually_see_an_unisolated_path(self) -> None:
         # A guard that cannot fail is not a guard: confirm the detector matches

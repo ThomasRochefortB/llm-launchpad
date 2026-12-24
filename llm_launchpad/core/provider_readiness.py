@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from ..protocol.enums import ComputeProvider
@@ -20,7 +20,7 @@ from .prime_auth import PrimeConfig, load_prime_config
 from .vast_auth import VastCredentials, resolve_vast_credentials
 
 
-class ProviderReadinessStage(str, Enum):
+class ProviderReadinessStage(StrEnum):
     """Distinct lifecycle states for one provider's local readiness."""
 
     NOT_INSTALLED = "not_installed"

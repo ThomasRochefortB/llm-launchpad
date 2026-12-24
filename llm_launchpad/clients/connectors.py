@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
-import os
 from pathlib import Path
 import shlex
 from typing import Any
 
-from ..core.json_store import write_json_atomic
+from ..core.json_store import (
+    load_jsonc_object_with_backup,
+    write_json_with_backup,
+    write_text_with_backup,
+)
+from ..core.paths import user_home
 from ..gateway.config import GatewayConfig
 from ..gateway.store import GatewayRoute
 
@@ -74,7 +78,7 @@ def _connect_claude_code(
     home: Path | None = None,
 ) -> ConnectResult:
     alias = _default_alias(routes, model)
-    base_home = home or Path.home()
+    base_home = home or user_home()
     settings_path = base_home / ".claude" / "settings.json"
     env_block = {
         "ANTHROPIC_BASE_URL": config.anthropic_base_url,
@@ -82,24 +86,13 @@ def _connect_claude_code(
         "ANTHROPIC_MODEL": alias,
     }
     if apply:
-        existing: dict[str, Any] = {}
-        if settings_path.exists():
-            try:
-                loaded = json.loads(settings_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    existing = loaded
-            except Exception:
-                existing = {}
+        existing = load_jsonc_object_with_backup(settings_path, label="Claude Code settings")
         env_section = existing.get("env")
         if not isinstance(env_section, dict):
             env_section = {}
         env_section.update(env_block)
         existing["env"] = env_section
-        write_json_atomic(settings_path, existing, indent=2)
-        try:
-            os.chmod(settings_path, 0o600)
-        except OSError:
-            pass
+        write_json_with_backup(settings_path, existing, indent=2, mode=0o600)
     snippet = (
         f"ANTHROPIC_BASE_URL={shlex.quote(config.anthropic_base_url)} "
         f"ANTHROPIC_AUTH_TOKEN={shlex.quote(config.api_key)} "
@@ -129,8 +122,10 @@ def _connect_opencode(
     home: Path | None = None,
 ) -> ConnectResult:
     del model
-    base_home = home or Path.home()
-    config_path = base_home / ".config" / "opencode" / "opencode.json"
+    base_home = home or user_home()
+    json_path = base_home / ".config" / "opencode" / "opencode.json"
+    jsonc_path = base_home / ".config" / "opencode" / "opencode.jsonc"
+    config_path = json_path if json_path.exists() or not jsonc_path.exists() else jsonc_path
     active = [route for route in routes if route.active]
     models_map: dict[str, Any] = {}
     for route in active:
@@ -160,24 +155,15 @@ def _connect_opencode(
         "models": models_map,
     }
     if apply:
-        existing: dict[str, Any] = {"$schema": "https://opencode.ai/config.json"}
-        if config_path.exists():
-            try:
-                loaded = json.loads(config_path.read_text(encoding="utf-8"))
-                if isinstance(loaded, dict):
-                    existing = loaded
-            except Exception:
-                pass
+        existing: dict[str, Any] = load_jsonc_object_with_backup(config_path, label="OpenCode config")
+        if not existing:
+            existing = {"$schema": "https://opencode.ai/config.json"}
         providers = existing.get("provider")
         if not isinstance(providers, dict):
             providers = {}
         providers["llm-launchpad"] = provider_block
         existing["provider"] = providers
-        write_json_atomic(config_path, existing, indent=2)
-        try:
-            os.chmod(config_path, 0o600)
-        except OSError:
-            pass
+        write_json_with_backup(config_path, existing, indent=2, mode=0o600)
         instructions = (
             f"Updated {config_path} with permanent gateway provider 'llm-launchpad' "
             f"({len(models_map)} model{'s' if len(models_map) != 1 else ''})."
@@ -204,7 +190,7 @@ def _connect_codex(
     home: Path | None = None,
 ) -> ConnectResult:
     alias = _default_alias(routes, model)
-    base_home = home or Path.home()
+    base_home = home or user_home()
     config_path = base_home / ".codex" / "config.toml"
     marker_begin = "# >>> llm-launchpad gateway >>>"
     marker_end = "# <<< llm-launchpad gateway <<<"
@@ -218,15 +204,20 @@ def _connect_codex(
         f"{marker_end}\n"
     )
     if apply:
-        config_path.parent.mkdir(parents=True, exist_ok=True)
         current = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
         if marker_begin in current and marker_end in current:
-            head = current.split(marker_begin, 1)[0]
-            tail = current.split(marker_end, 1)[1].lstrip("\n")
+            begin_idx = current.index(marker_begin)
+            end_idx = current.index(marker_end, begin_idx)
+            head = current[:begin_idx]
+            tail = current[end_idx + len(marker_end) :].lstrip("\n")
             updated = head.rstrip("\n") + ("\n\n" if head.strip() else "") + block + ("\n" + tail if tail else "")
+        elif marker_begin in current or marker_end in current:
+            raise ValueError(
+                f"Malformed llm-launchpad marker block in {config_path}; fix or remove the partial marker before applying."
+            )
         else:
             updated = current.rstrip("\n") + ("\n\n" if current.strip() else "") + block
-        config_path.write_text(updated, encoding="utf-8")
+        write_text_with_backup(config_path, updated, mode=0o600)
         instructions = (
             f"Updated {config_path}. Launch Codex with:\n"
             f"  LAUNCHPAD_API_KEY={shlex.quote(config.api_key)} codex -c model_provider=launchpad -m {shlex.quote(alias)}"

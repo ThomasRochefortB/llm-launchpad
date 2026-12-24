@@ -77,7 +77,7 @@ async def validate(args: argparse.Namespace) -> int:
         "name": name, "offer": asdict(offer), "full_context_tokens": metadata.context_length,
         "credit_before": before, "success": False, "cleanup_confirmed": False,
     }
-    args.report.parent.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(args.report.parent.mkdir, parents=True, exist_ok=True)
     app = VastLiveTuiApp(BackendType.LLAMACPP, fast_snapshot=snapshot, fast_provider=ComputeProvider.VAST)
     started = time.monotonic()
     try:
@@ -137,9 +137,13 @@ async def validate(args: argparse.Namespace) -> int:
                             return 0
                         print(f"TUI deploying {name}: {metadata.context_length} tokens, ${price:.4f}/hr", flush=True)
                         confirm.query_one("#quick-deploy-btn", Button).press()
-                        await pilot.pause()
-                        while app.capture_monitor is None or app.capture_monitor.last_done is None:
-                            await asyncio.sleep(1)
+                        await settle(
+                            pilot,
+                            lambda: app.capture_monitor is not None and app.capture_monitor.last_done is not None,
+                            "Deploy completion",
+                            seconds=840.0,
+                        )
+                        assert app.capture_monitor is not None and app.capture_monitor.last_done is not None
                         done = app.capture_monitor.last_done
                         report["success"] = done.success
                         report["operation"] = done.operation.value
@@ -168,7 +172,7 @@ async def validate(args: argparse.Namespace) -> int:
         report["elapsed_seconds"] = time.monotonic() - started
         report["credit_after"] = account_credit(VastBackend())
         report["credit_delta_usd"] = before - report["credit_after"]
-        args.report.write_text(json.dumps(report, indent=2) + "\n")
+        await asyncio.to_thread(args.report.write_text, json.dumps(report, indent=2) + "\n")
         print(f"Report {args.report}; cleanup confirmed: {report['cleanup_confirmed']}", flush=True)
     return 0 if report["success"] and report["cleanup_confirmed"] else 1
 

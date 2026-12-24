@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 
 MODAL_VLLM_SCRIPT = "llm_launchpad.backends.modal_vllm_app"
 MODAL_LLAMACPP_SCRIPT = "llm_launchpad.backends.modal_llamacpp_app"
 
 
-class BackendType(str, Enum):
+class BackendType(StrEnum):
     """Supported serving backends."""
 
     LLAMACPP = "llamacpp"
@@ -29,7 +29,7 @@ class BackendType(str, Enum):
         return {BackendType.LLAMACPP: MODAL_LLAMACPP_SCRIPT, BackendType.VLLM: MODAL_VLLM_SCRIPT,}[self]
 
 
-class SpeculativeDecodingMethod(str, Enum):
+class SpeculativeDecodingMethod(StrEnum):
     """Speculative decoding methods understood by launchpad runtimes."""
 
     MTP = "mtp"
@@ -54,7 +54,7 @@ class SpeculativeDecodingMethod(str, Enum):
         return "draft-dflash"
 
 
-class ServingObjective(str, Enum):
+class ServingObjective(StrEnum):
     """Optimization target for a planned inference endpoint."""
 
     GENERAL_PURPOSE = "general_purpose"
@@ -89,7 +89,7 @@ class ServingObjective(str, Enum):
         }[self]
 
 
-class CertificationState(str, Enum):
+class CertificationState(StrEnum):
     """Confidence level for a planned or running serving configuration."""
 
     ESTIMATED = "estimated"
@@ -97,7 +97,7 @@ class CertificationState(str, Enum):
     REJECTED = "rejected"
 
 
-class EvidenceLevel(str, Enum):
+class EvidenceLevel(StrEnum):
     """Strength of evidence behind a placement claim.
 
     Missing evidence is unknown, never success: a claim without one of these
@@ -110,14 +110,14 @@ class EvidenceLevel(str, Enum):
     OBSERVED = "observed"
 
 
-class MemoryObservationSource(str, Enum):
+class MemoryObservationSource(StrEnum):
     """Where one per-device memory reading came from."""
 
     # Sampled device memory during a phase of the run.
     DEVICE_SAMPLE = "device_sample"
 
 
-class OutcomeKind(str, Enum):
+class OutcomeKind(StrEnum):
     """How an evaluation run ended, kept separate from what it taught."""
 
     SUCCESS = "success"
@@ -129,14 +129,14 @@ class OutcomeKind(str, Enum):
     UNKNOWN = "unknown"
 
 
-class CachePolicy(str, Enum):
+class CachePolicy(StrEnum):
     """Prompt-cache behavior required by one workload scenario."""
 
     UNCACHED = "uncached"
     UNSPECIFIED = "unspecified"
 
 
-class ComputeProvider(str, Enum):
+class ComputeProvider(StrEnum):
     """Infrastructure providers used to host serving backends."""
 
     MODAL = "modal"
@@ -152,21 +152,21 @@ class ComputeProvider(str, Enum):
         }[self]
 
 
-class OfferProvider(str, Enum):
+class OfferProvider(StrEnum):
     """Marketplaces with offer discovery, independently of deployment support."""
 
     PRIME = "prime"
     VAST = "vast"
 
 
-class BillingModel(str, Enum):
+class BillingModel(StrEnum):
     """How a provider bills an inference resource."""
 
     SCALE_TO_ZERO = "scale_to_zero"
     PROVISIONED = "provisioned"
 
 
-class QuoteAvailability(str, Enum):
+class QuoteAvailability(StrEnum):
     """Normalized availability state for a provider quote."""
 
     AVAILABLE = "available"
@@ -186,7 +186,7 @@ _QUOTE_AVAILABILITY_RANK = {
 }
 
 
-class DeploymentState(str, Enum):
+class DeploymentState(StrEnum):
     """Lifecycle states for a deployment operation."""
 
     IDLE = "idle"
@@ -201,7 +201,7 @@ class DeploymentState(str, Enum):
     STOPPED = "stopped"
 
 
-class OperationType(str, Enum):
+class OperationType(StrEnum):
     """Types of operations the orchestrator can run."""
 
     DEPLOY = "deploy"
@@ -217,7 +217,7 @@ class OperationType(str, Enum):
     STORAGE_DELETE = "storage_delete"
 
 
-class OperationIntent(str, Enum):
+class OperationIntent(StrEnum):
     """What a deployment request is for, replacing overlapping booleans.
 
     ``do_deploy``/``run_smoke``/``preload`` mixed serving, preload-only, and
@@ -230,7 +230,7 @@ class OperationIntent(str, Enum):
     SMOKE = "smoke"
 
 
-class AttemptDisposition(str, Enum):
+class AttemptDisposition(StrEnum):
     """How one deployment attempt ended for lifecycle/fallback decisions."""
 
     SUCCEEDED = "succeeded"
@@ -239,7 +239,7 @@ class AttemptDisposition(str, Enum):
     RETAINED = "retained"
 
 
-class CleanupDisposition(str, Enum):
+class CleanupDisposition(StrEnum):
     """Confirmed outcome of stopping a failed or cancelled resource."""
 
     CONFIRMED = "confirmed"
@@ -251,7 +251,7 @@ class CleanupDisposition(str, Enum):
     NOTHING_TO_CLEAN = "nothing_to_clean"
 
 
-class WarmupStatus(str, Enum):
+class WarmupStatus(StrEnum):
     """How a requested warmup/certification pass ended.
 
     Missing evidence is never success: a warmup that produced no explicit
@@ -265,7 +265,7 @@ class WarmupStatus(str, Enum):
     SKIPPED = "skipped"
 
 
-class VisionMode(str, Enum):
+class VisionMode(StrEnum):
     """Requested image input behavior."""
 
     AUTO = "auto"
@@ -273,7 +273,7 @@ class VisionMode(str, Enum):
     OFF = "off"
 
 
-class VisionVerification(str, Enum):
+class VisionVerification(StrEnum):
     """Result of exercising image input on a particular deployment."""
 
     UNTESTED = "untested"

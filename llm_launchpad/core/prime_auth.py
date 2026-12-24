@@ -8,8 +8,9 @@ import os
 from pathlib import Path
 from typing import Any
 
+from .paths import user_home
 
-PRIME_CONFIG_DIR = Path.home() / ".prime"
+PRIME_CONFIG_DIR = user_home() / ".prime"
 PRIME_CONFIG_PATH = PRIME_CONFIG_DIR / "config.json"
 DEFAULT_PRIME_BASE_URL = "https://api.primeintellect.ai"
 

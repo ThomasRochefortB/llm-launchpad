@@ -14,7 +14,7 @@ def _streaming_response(chunks: list[dict]) -> types.SimpleNamespace:
         "data: " + json.dumps(chunk) for chunk in chunks
     ] + ["data: [DONE]"]
 
-    def _iter_lines(*, decode_unicode: bool = True):  # noqa: ANN001, ANN002, ANN202
+    def _iter_lines(*, decode_unicode: bool = True):
         _ = decode_unicode
         yield from lines
 
@@ -65,7 +65,7 @@ class StreamingCalibrationTests(unittest.TestCase):
     def test_distinct_workers_get_distinct_prompts(self) -> None:
         seen: list[str] = []
 
-        def _post(*_, **kwargs):  # noqa: ANN002, ANN202
+        def _post(*_, **kwargs):
             payload = json.loads(kwargs["data"])
             seen.append(payload["prompt"])
             return _streaming_response([_usage_chunk(32)])
@@ -114,7 +114,7 @@ class StreamingCalibrationTests(unittest.TestCase):
         calls: list[dict[str, object]] = []
         clock = {"now": 0.0}
 
-        def _fake_request(_requests, **kwargs):  # noqa: ANN001, ANN003, ANN202
+        def _fake_request(_requests, **kwargs):
             calls.append(kwargs)
             if len(calls) == 1:
                 # Simulate an 85s cold first-request JIT / mmap fault; this must

@@ -806,7 +806,7 @@ def _run_warmup(
             app_name=config.app_name,
             served_model_name=config.served_model_name,
             phase_timer=phase_timer,
-            **certification_kwargs,  # type: ignore[arg-type]
+            **certification_kwargs,
         )
     except Exception as exc:
         failure = OperationCompleteEvent(

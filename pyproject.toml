@@ -76,6 +76,7 @@ version = { attr = "llm_launchpad._version.__version__" }
 
 [dependency-groups]
 dev = [
+    "hypothesis>=6.177.3",
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
     "pytest-xdist>=3.8.0",
@@ -99,9 +100,10 @@ target-version = "py312"
 line-length = 100
 
 [tool.ruff.lint]
-# UP006/UP007 enforce the PEP 585/604 annotation style (list[str], str | None)
-# that prose docs used to describe; the linter is the single source of truth.
-select = ["E", "F", "B", "C4", "RET", "SIM", "UP006", "UP007"]
+# UP006/UP007/UP042 enforce PEP 585/604 annotations and Python 3.12+ StrEnum;
+# RUF100 bans stale noqa comments; DTZ/ASYNC catch naive datetimes and async traps;
+# S301 bans pickle deserialization across the repository.
+select = ["E", "F", "B", "C4", "RET", "SIM", "UP006", "UP007", "UP042", "RUF100", "DTZ", "ASYNC", "S301"]
 ignore = [
   "E501",     # line length is not enforced; the formatter is not run here
   "B008",     # `typer.Option(...)` in a default is the Typer idiom
@@ -109,8 +111,21 @@ ignore = [
   "SIM117",   # stacked `mock.patch` context managers read better one per line
 ]
 
+[tool.ruff.lint.per-file-ignores]
+# Mirrors stdlib BaseEventLoop.shutdown_default_executor(self, timeout=None).
+"tests/conftest.py" = ["ASYNC109"]
+
 [tool.ty.environment]
 python-version = "3.12"
 
 [tool.ty.src]
-include = ["llm_launchpad", "tests/smoke_test.py", "tests/test_release_metadata.py"]
+include = [
+    "llm_launchpad",
+    "scripts",
+    "tests/smoke_test.py",
+    "tests/test_release_metadata.py",
+    "tests/test_gateway_properties.py",
+    "tests/test_job_store_compat.py",
+    "tests/test_lifecycle_state_machine.py",
+    "tests/test_sizer_parity_properties.py",
+]

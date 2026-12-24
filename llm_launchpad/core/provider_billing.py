@@ -15,14 +15,14 @@ renders the snapshot, and ``core`` never imports the TUI.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from enum import Enum
+from enum import StrEnum
 from typing import Any
 
 from ..protocol.enums import ComputeProvider
 from .coerce import optional_float
 
 
-class BillingStatus(str, Enum):
+class BillingStatus(StrEnum):
     """How much is known about one provider's billing, in shared vocabulary."""
 
     LOADING = "loading"
@@ -31,7 +31,7 @@ class BillingStatus(str, Enum):
     FAILED = "failed"
 
 
-class BalanceKind(str, Enum):
+class BalanceKind(StrEnum):
     """What the headline figure means, since providers do not agree."""
 
     SPEND_MTD = "spend_mtd"
