@@ -3,7 +3,7 @@
 ## Storage by provider
 
 The Storage screen is provider-scoped: Modal shows its shared volume cache
-with file inventory, Prime shows persistent cache disks with per-disk billing,
+with file inventory, Prime shows legacy pod cache disks with per-disk billing,
 and Vast explains that rental-local disks are destroyed with the rental and
 have no separate inventory.
 
@@ -11,8 +11,9 @@ Stopping compute and deleting storage are separate operations, with different
 consequences per provider:
 
 - Modal: Stop app; shared volume/cache remains for faster redeploys.
-- Prime: Terminate pod; persistent cache disk remains and keeps billing until
-  deleted with `llm-launchpad prime-disks delete <id>`.
+- Prime: Deleting a sandbox destroys its root disk. Private volumes and legacy
+  pod disks persist and can incur separate charges. Use Prime's volume controls
+  for volumes and `llm-launchpad prime-disks delete <id>` for pod disks.
 - Vast: Destroy rental; rental disk and cached models are deleted.
 
 `llm-launchpad stop` prints this consequence before confirming.
@@ -29,7 +30,13 @@ screen to reload the Modal volume snapshot.
 
 ## Prime persistent disks
 
-Prime deploys use a persistent cache disk (100 GB floor, larger when the
+GPU sandboxes use temporary storage by default. `--prime-volume NAME` attaches
+an existing private volume and publishes the model cache after startup. The
+estimated hourly rate includes root storage and excludes persistent volume charges.
+Sandboxes expire after 60 minutes unless `--max-spend` sets a different lifetime.
+Dedicated `prime-inference` replicas bill until you delete them.
+
+Legacy pod deployments use a persistent cache disk (100 GB floor, larger when the
 planner's weight estimate needs headroom) so model weights survive across
 pods. Disks remain billable after a pod stops; see
 [Prime Intellect provider](prime.md#persistent-cache-disks) for details.
@@ -66,13 +73,15 @@ that never serves is deleted after three hours.
   computer asleep or off. It deletes the rental with `CONTAINER_API_KEY`, which
   Vast scopes to that one instance; your account key never leaves this
   computer.
-- **Prime** has no instance-scoped key. By default Launchpad watches from this
+- **Prime sandboxes** use a local watchdog while this computer is awake. The
+  provider-side lifetime applies even during active requests or with idle shutdown off.
+- **Legacy Prime pods** have no instance-scoped key. By default Launchpad watches from this
   computer in a detached process, which only acts while the computer is awake.
   Turn on "Let Prime pods stop themselves" to run the watchdog on the pod
   instead; that stores your Prime API key on the pod (`/opt/llm-launchpad`,
   root-only, mode 600).
 
-Deleting a rental removes its disk and cached weights on Vast; Prime keeps its
+Deleting a rental removes its disk and cached weights on Vast; a legacy Prime pod keeps its
 persistent cache disk, which still bills (see above). A rental that deleted
 itself shows as `destroyed` in Manage until you stop it, which removes the
 local record. The watchdog logs to `idle-watchdog.log` next to the runtime, or

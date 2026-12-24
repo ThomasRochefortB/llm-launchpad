@@ -452,6 +452,20 @@ class GatewayServer:
         if route.upstream_api_key:
             headers["Authorization"] = f"Bearer {route.upstream_api_key}"
         failed_url = route.upstream_url.rstrip("/")
+        if route.provider == "prime-inference":
+            from ..core.prime_auth import load_prime_config
+            from ..core.prime_inference import INFERENCE_ROOT
+
+            if failed_url != INFERENCE_ROOT:
+                raise ValueError("Invalid Prime inference endpoint.")
+            config = await asyncio.to_thread(load_prime_config)
+            if not config.api_key:
+                raise ValueError("Prime credentials unavailable to the gateway.")
+            headers["Authorization"] = f"Bearer {config.api_key}"
+            if config.team_id:
+                headers["X-Prime-Team-ID"] = config.team_id
+            resp = await self._session.post(f"{failed_url}{path}", json=payload, headers=headers, allow_redirects=False)
+            return resp, route
         target_url = f"{failed_url}{path}"
         try:
             resp = await self._session.post(target_url, json=payload, headers=headers, allow_redirects=False)
@@ -548,7 +562,8 @@ class GatewayServer:
                     log_debug(f"Gateway failing over from '{candidate.alias}' after error: {exc}")
                     continue
                 break
-            if upstream.status >= 500 and has_next:
+            sandbox_gone = candidate.provider == "prime" and candidate.resource_id.startswith("sandbox:") and upstream.status == 404
+            if (upstream.status >= 500 or sandbox_gone) and has_next:
                 detail = (await upstream.text())[:300]
                 upstream.close()
                 self.store.record_request(

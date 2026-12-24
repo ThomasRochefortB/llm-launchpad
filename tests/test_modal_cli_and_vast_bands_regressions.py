@@ -173,7 +173,7 @@ class VastBandedDiscoveryRegressionTests(unittest.TestCase):
             ),
             patch(
                 "llm_launchpad.core.compute_availability.load_prime_config",
-                return_value=PrimeConfig(api_key="pit-live-key"),
+                return_value=PrimeConfig(),
             ),
             patch(
                 "llm_launchpad.core.compute_availability.resolve_vast_credentials",

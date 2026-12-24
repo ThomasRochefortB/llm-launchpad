@@ -168,13 +168,16 @@ def _idle_shutdown_value(plan: InferencePlan) -> str | None:
     except Exception:
         return None
     text = describe_idle_shutdown(settings.rental_idle_shutdown)
+    sandbox = getattr(plan.quote, "provider_reference", "").startswith("sandbox-")
     if (
         settings.rental_idle_shutdown > 0
         and plan.quote.provider == ComputeProvider.PRIME
-        and not settings.prime_self_terminate
+        and (not settings.prime_self_terminate or sandbox)
     ):
         text += " (while awake)"
     style = "$warning" if settings.rental_idle_shutdown <= 0 else "dim"
+    if sandbox:
+        text += " · Sandbox lifetime 60 min (on-demand beta)"
     return f"[{style}]{escape(text)}[/{style}]"
 
 
@@ -535,28 +538,33 @@ class QuickDeployScreen(CopyEnabledScreen):
                 if any(plan.quote.provider == ComputeProvider.PRIME for plan in self._alternative_plans):
                     yield Static(
                         "[dim]Prime Tunnel provides the endpoint over HTTPS by default.[/dim]",
-                        classes="quick-advanced quick-prime-only",
+                        classes="quick-advanced quick-prime-only legacy-pod",
                     )
                     yield ToggleField(
                         "Attach persistent cache disk",
                         "quick-prime-auto-disk",
                         default=True,
-                        classes="quick-advanced quick-prime-only",
+                        classes="quick-advanced quick-prime-only legacy-pod",
                     )
                     yield FormField(
                         "Prime disk ID (optional)",
                         "quick-prime-disk-id",
                         hint="Blank auto-attaches a persistent cache disk.",
-                        classes="quick-advanced quick-prime-only",
+                        classes="quick-advanced quick-prime-only legacy-pod",
                     )
                     yield ToggleField(
                         "Use direct HTTP fallback (insecure)",
                         "quick-prime-insecure-http",
                         default=False,
-                        classes="quick-advanced quick-prime-only",
+                        classes="quick-advanced quick-prime-only legacy-pod",
+                    )
+                    yield FormField(
+                        "Private sandbox cache volume (optional)", "quick-prime-volume",
+                        hint="Use an existing private volume. Published data persists and bills separately.",
+                        classes="quick-advanced quick-prime-only sandbox-only",
                     )
                     yield ToggleField(
-                        "Keep failed Prime pod (billing may continue)",
+                        "Keep failed Prime compute (billing may continue)",
                         "quick-prime-keep-failed",
                         default=False,
                         classes="quick-advanced quick-prime-only",
@@ -696,7 +704,9 @@ class QuickDeployScreen(CopyEnabledScreen):
             for widget in self.query(".quick-advanced")
         )
         for widget in self.query(".quick-prime-only"):
-            widget.set_class(self.plan.quote.provider != ComputeProvider.PRIME or not advanced_visible, "hidden")
+            sandbox = self.plan.quote.provider_reference.startswith("sandbox-")
+            hidden = self.plan.quote.provider != ComputeProvider.PRIME or not advanced_visible
+            widget.set_class(hidden or widget.has_class("legacy-pod" if sandbox else "sandbox-only"), "hidden")
 
     def _deploy_key_hint(self) -> str:
         return deploy_key_hint(narrow=self.viewport_profile.compact)
@@ -765,6 +775,8 @@ class QuickDeployScreen(CopyEnabledScreen):
                 options = prime_provider_options(candidate)
                 candidate.provider_options = replace(
                     options,
+                    volume=(self.query_one("#quick-prime-volume", Input).value.strip() or None)
+                    if plan.quote.provider_reference.startswith("sandbox-") else None,
                     disk_id=(
                         self.query_one("#quick-prime-disk-id", Input).value.strip()
                         or options.disk_id

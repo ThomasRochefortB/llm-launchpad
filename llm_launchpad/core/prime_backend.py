@@ -26,7 +26,8 @@ from .offer_cache import (
     DEFAULT_OFFER_CACHE_TTL_SECONDS,
     OfferDiscoveryCache,
 )
-from .prime_auth import PrimeConfig, load_prime_config
+from .prime_auth import PrimeApiError, PrimeConfig, load_prime_config
+from .prime_sandbox import PrimeSandboxes, SANDBOX_PREFIX
 from .prime_offers import (
     PRIME_DEFAULT_BOOTSTRAP_IMAGE as PRIME_DEFAULT_BOOTSTRAP_IMAGE,
     PRIME_VRAM_HEADROOM_FACTOR as PRIME_VRAM_HEADROOM_FACTOR,
@@ -100,18 +101,6 @@ class PrimeTunnel:
     expires_at: str = ""
     status: str = ""
     labels: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class PrimeApiError(RuntimeError):
-    """Structured failure returned by the Prime API."""
-
-    message: str
-    status_code: int | None = None
-    detail: str = ""
-
-    def __str__(self) -> str:
-        return self.message
 
 
 def _format_prime_error_value(value: Any, *, field: str = "") -> str:
@@ -221,8 +210,6 @@ def _parse_prime_tunnel(payload: Any, *, credentials_required: bool) -> PrimeTun
     )
 
 
-PRIME_PODS_RETIRED = "Prime no longer offers new GPU pods. Connect Modal or Vast.ai to deploy."
-
 _PRIME_OFFER_CACHE: OfferDiscoveryCache[ComputeOffer] = OfferDiscoveryCache(
     ttl_seconds=DEFAULT_OFFER_CACHE_TTL_SECONDS,
     stale_seconds=DEFAULT_OFFER_CACHE_STALE_SECONDS,
@@ -250,12 +237,21 @@ class PrimeBackend:
         self.timeout = timeout
         self.ssh_private_key_path = ssh_private_key_path or PRIME_BOOTSTRAP_SSH_KEY_PATH
         self._runtime_byte_samples: dict[str, int] = {}
+        self.sandboxes = PrimeSandboxes(self) if self.config.uses_sandboxes else None
 
     def preflight(self) -> tuple[bool, str]:
         if not self.config.api_key:
             return False, "Prime authentication missing. Run: llm-launchpad prime-auth login"
         try:
-            self._request("GET", "/pods", params={"offset": 0, "limit": 1})
+            if self.sandboxes:
+                try:
+                    self._request("GET", "/sandbox", params={"per_page": 1, **self.sandboxes.scope})
+                except PrimeApiError as exc:
+                    if exc.status_code != 403:
+                        raise
+                    self._request("GET", "/pods", params={"offset": 0, "limit": 1})
+            else:
+                self._request("GET", "/pods", params={"offset": 0, "limit": 1})
         except PrimeApiError as exc:
             return False, f"Prime authentication failed: {exc}"
         return True, ""
@@ -384,6 +380,10 @@ class PrimeBackend:
         except ValueError:
             pass
         detail = _prime_error_detail(payload, response.text or "")
+        if json_payload and path == "/sandbox":
+            for secret in json_payload.get("secrets", {}).values():
+                if secret:
+                    detail = detail.replace(secret, "[redacted]")
         labels = {401: "authentication failed", 403: "permission denied", 402: "insufficient balance"}
         label = labels.get(response.status_code, f"HTTP {response.status_code}")
         message = f"Prime API {label}"
@@ -400,9 +400,12 @@ class PrimeBackend:
         region: str | None = None,
         disk_id: str | None = None,
         force_refresh: bool = False,
+        spot: bool = False,
     ) -> list[ComputeOffer]:
-        if not self.config.supports_pod_creation:
-            raise PrimeApiError(PRIME_PODS_RETIRED)
+        if self.sandboxes and (region or disk_id):
+            raise PrimeApiError("Prime sandboxes do not support legacy pod disks or region selection.")
+        if spot and not self.sandboxes:
+            raise PrimeApiError("Spot mode requires Prime GPU Sandboxes.")
         if not self.config.api_key:
             raise PrimeApiError("Prime API key is not configured.", status_code=401)
         params: dict[str, Any] = {}
@@ -412,6 +415,8 @@ class PrimeBackend:
             params["gpu_count"] = gpu_count
         if disk_id:
             params["disks"] = [disk_id]
+        if self.sandboxes:
+            params["spot"] = spot
         cache_key = _PRIME_OFFER_CACHE.make_key(
             credential=self.config.api_key,
             query=params,
@@ -423,13 +428,16 @@ class PrimeBackend:
         if fresh is not None:
             return [row for row in fresh if prime_offer_matches_location(row, region)]
         try:
-            gpu_rows = [
-                row
-                for item in self._iter_availability("/availability/gpus", params)
-                if is_prime_gpu_offer(row := parse_prime_offer(item))
-            ]
+            if self.sandboxes:
+                gpu_rows = self.sandboxes.offers(gpu_type, gpu_count, spot)
+            else:
+                gpu_rows = [
+                    row
+                    for item in self._iter_availability("/availability/gpus", params)
+                    if is_prime_gpu_offer(row := parse_prime_offer(item))
+                ]
         except PrimeApiError as exc:
-            if exc.status_code == 429 and stale is not None:
+            if exc.status_code == 429 and stale is not None and not (self.sandboxes and force_refresh):
                 return [row for row in stale if prime_offer_matches_location(row, region)]
             raise
         _PRIME_OFFER_CACHE.store(cache_key, tuple(gpu_rows), now=time.monotonic())
@@ -1237,7 +1245,23 @@ class PrimeBackend:
 
         cached_entries = load_connection_entries()
         results: list[EndpointInfo] = []
-        for row in self.list_pods():
+        rows = []
+        if self.sandboxes:
+            try:
+                rows = self.sandboxes.list_active()
+            except PrimeApiError as exc:
+                if exc.status_code != 403:
+                    raise
+                rows = self.list_pods()
+            else:
+                try:
+                    rows.extend(self.list_pods())
+                except PrimeApiError as exc:
+                    if exc.status_code not in (403, 404):
+                        raise
+        else:
+            rows = self.list_pods()
+        for row in rows:
             name = str(row.get("name") or "")
             cached = cached_entries.get(name, {})
             cached_provider = str(cached.get("provider") or "")
@@ -1273,16 +1297,28 @@ class PrimeBackend:
         return results
 
     def get_pod(self, pod_id: str) -> dict[str, Any]:
+        if pod_id.startswith(SANDBOX_PREFIX):
+            return self._sandbox_client().get(pod_id)
         payload = self._request("GET", f"/pods/{pod_id}")
         if not isinstance(payload, dict):
             raise PrimeApiError("Prime pod response was not an object.")
         return payload
 
     def get_pod_logs(self, pod_id: str, tail: int = 200) -> list[str]:
+        if pod_id.startswith(SANDBOX_PREFIX):
+            return self._sandbox_client().logs(pod_id, tail)
         pod = self.get_pod(pod_id)
         return self.bootstrap_runtime_logs(pod, tail=tail)
 
+    def _sandbox_client(self) -> PrimeSandboxes:
+        if self.sandboxes is None:
+            raise PrimeApiError("Switch to Prime's public API to manage a GPU sandbox.")
+        return self.sandboxes
+
     def delete_pod(self, pod_id: str) -> None:
+        if pod_id.startswith(SANDBOX_PREFIX):
+            self._sandbox_client().delete(pod_id)
+            return
         tunnel_error: Exception | None = None
         try:
             self.delete_tunnels_for_pod(pod_id)

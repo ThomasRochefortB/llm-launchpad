@@ -58,7 +58,8 @@ and 11 attention layers plus one NextN layer. The public metadata fixtures in
 GLM support comes from [llama.cpp PR #27754](https://github.com/ggml-org/llama.cpp/pull/27754),
 which was unmerged when inspected. The bundled Dockerfile downloads a specific
 source commit and verifies the archive checksum. Modal builds that recipe;
-Prime uploads the same recipe and builds it locally on the pod. Known GPU
+legacy Prime pods build it locally. Prime GPU Sandboxes need a prebuilt
+compatible image supplied with `launchpad up --runtime-image`. Known GPU
 families compile only their CUDA target instead of every supported target. The first
 deployment therefore takes longer than pulling an existing server image.
 

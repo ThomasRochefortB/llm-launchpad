@@ -165,23 +165,19 @@ llm-launchpad stop --backend llamacpp --instance-name qwen3 --yes
 
 ## Prime Intellect
 
-Prime deploys use the cheapest matching fixed-price, secure on-demand offer,
-provision a portable Ubuntu runtime over SSH, and publish the endpoint through
-an HTTPS tunnel with bearer authentication:
+`--provider prime` runs llama.cpp and vLLM in Prime GPU Sandboxes. On-demand
+requires beta access. Add `--spot` to opt into interruptible capacity, available
+to all accounts. Preview a placement without renting a GPU:
 
 ```bash
-llm-launchpad offers --gpu-type H100_80GB --gpu-count 1
-llm-launchpad deploy \
-  --provider prime \
-  --backend vllm \
-  --model-name Qwen/Qwen3-4B \
-  --gpu-type H100_80GB \
-  --gpu-count 1 \
-  --do-warmup
+launchpad prime-auth login
+launchpad offers --gpu-type H100 --gpu-count 1 --spot
+launchpad up Qwen/Qwen3-4B --provider prime --spot --dry-run
 ```
 
-See the [Prime Intellect provider guide](docs/prime.md) for the tunnel and
-security model, persistent cache disks, and maintainer certification.
+Remove `--dry-run` to deploy. Sandboxes expire after 60 minutes by default.
+See the [Prime guide](docs/prime.md) for spend limits, private cache volumes,
+HTTPS access, legacy pods, and the separate `prime-inference` catalog.
 
 ## Vast.ai
 

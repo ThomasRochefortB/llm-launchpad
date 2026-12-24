@@ -16,6 +16,18 @@ DEFAULT_PRIME_BASE_URL = "https://api.primeintellect.ai"
 
 
 @dataclass(frozen=True)
+class PrimeApiError(RuntimeError):
+    """Structured failure returned by the Prime API."""
+
+    message: str
+    status_code: int | None = None
+    detail: str = ""
+
+    def __str__(self) -> str:
+        return self.message
+
+
+@dataclass(frozen=True)
 class PrimeConfig:
     """Resolved Prime API settings without mutating Prime CLI state."""
 
@@ -27,9 +39,13 @@ class PrimeConfig:
     context: str = "production"
 
     @property
+    def uses_sandboxes(self) -> bool:
+        """The public API provisions sandboxes; private pod-compatible APIs retain their workflow."""
+        return self.base_url.rstrip("/").lower() == DEFAULT_PRIME_BASE_URL
+
+    @property
     def supports_pod_creation(self) -> bool:
-        # Prime removed availability and pod creation; compatible private APIs may retain them.
-        return self.base_url.rstrip("/").lower() != DEFAULT_PRIME_BASE_URL
+        return not self.uses_sandboxes
 
 
 @dataclass(frozen=True)

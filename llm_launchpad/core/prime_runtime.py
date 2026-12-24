@@ -164,26 +164,21 @@ def build_probe_config(config: DeploymentConfig) -> str:
     )
 
 
-def _llamacpp_docker_command(
-    command: list[str],
+def llamacpp_process(
     config: DeploymentConfig,
-    launch: PrimeLaunchSpec,
-) -> list[str]:
-    """Append llama.cpp staging, fit guard, and server entrypoint args to ``command``."""
-    options = prime_provider_options(config)
+    stage_root: str,
+) -> tuple[dict[str, str], str]:
+    """Build the environment and shell script shared by Docker pods and GPU sandboxes."""
+    env = {"LLAMA_CACHE": f"{stage_root}/staged/hf-hub"}
     repo = str(config.repo_id or "").strip()
     quant = str(config.quant or "").strip()
     if not repo or not quant:
         raise ValueError("Prime llama.cpp runtimes require a GGUF repository and quant.")
-    stage_root = "/data/llama.cpp" if options.disk_id else "/root/.cache/llama.cpp"
     setup, model_args, weights_args_path = stage_llamacpp_model(
         config, repo=repo, quant=quant, pinned_root=stage_root, staging_dir=f"{stage_root}/staged",
     )
     if config.gguf_artifact is not None:
-        command.extend([
-            "--env",
-            f"LLM_LAUNCHPAD_GGUF_CACHE={stage_root}/{pinned_gguf_directory(repo, config.gguf_artifact)}",
-        ])
+        env["LLM_LAUNCHPAD_GGUF_CACHE"] = f"{stage_root}/{pinned_gguf_directory(repo, config.gguf_artifact)}"
     llama_args = ["/app/llama-server", *model_args]
     if config.n_gpu_layers is not None:
         llama_args.extend(["--n-gpu-layers", str(config.n_gpu_layers)])
@@ -246,11 +241,7 @@ def _llamacpp_docker_command(
         )
     execute = gguf_exec_command(llama_args, weights_args_path=weights_args_path)
     inner = setup + fit_guard + llamacpp_fit_marker(config) + execute
-    if not options.disk_id:
-        command.extend(["-v", "llm-launchpad-llama-cache:/root/.cache/llama.cpp"])
-    command.extend(["--env", f"LLAMA_CACHE={stage_root}/staged/hf-hub"])
-    command.extend(["--entrypoint", "/bin/sh", launch.container_image, "-lc", inner])
-    return command
+    return env, inner
 
 
 def build_bootstrap_docker_command(
@@ -281,7 +272,13 @@ def build_bootstrap_docker_command(
         command.extend(["-v", "/data:/data"])
 
     if config.backend == BackendType.LLAMACPP:
-        return _llamacpp_docker_command(command, config, launch)
+        env, inner = llamacpp_process(config, "/data/llama.cpp" if options.disk_id else "/root/.cache/llama.cpp")
+        if not options.disk_id:
+            command.extend(["-v", "llm-launchpad-llama-cache:/root/.cache/llama.cpp"])
+        for key, value in env.items():
+            command.extend(["--env", f"{key}={value}"])
+        command.extend(["--entrypoint", "/bin/sh", launch.container_image, "-lc", inner])
+        return command
 
     vllm_args = list(vllm_serve_args(config, host="0.0.0.0", port=8000))
     inner = f"exec {shlex.join(vllm_args)}"

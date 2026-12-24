@@ -27,6 +27,7 @@ from .prime_backend import (
     resolve_prime_launch_spec,
 )
 from .prime_disks import bind_prime_disk, resolve_prime_offer_and_disk
+from .prime_sandbox import SANDBOX_PREFIX, SandboxCreationUnconfirmed, sandbox_minutes
 from .provider_options import prime_provider_options
 from .shutdown import shutdown_event
 
@@ -324,12 +325,13 @@ class PrimeDeploymentRunner:
         idle = resolve_idle_shutdown(config, settings)
         if idle <= 0:
             yield LogEvent(
-                line="Idle shutdown is off: this pod bills until you stop it.",
+                line="Idle shutdown is off: the sandbox lifetime limit still applies."
+                if pod_id.startswith(SANDBOX_PREFIX) else "Idle shutdown is off: this pod bills until you stop it.",
                 operation=OperationType.DEPLOY,
             )
             return
         described = describe_idle_shutdown(idle)
-        if settings.prime_self_terminate:
+        if settings.prime_self_terminate and not pod_id.startswith(SANDBOX_PREFIX):
             try:
                 self.prime_backend.start_idle_watchdog(pod, pod_id, config.endpoint_api_key or "", idle)
             except Exception as exc:
@@ -370,8 +372,9 @@ class PrimeDeploymentRunner:
             return
         yield LogEvent(
             line=(
-                f"Idle shutdown: {described}, while this computer is awake. "
-                "To cover sleep too, allow Prime pods to stop themselves in Settings."
+                    f"Idle shutdown: {described}, while this computer is awake."
+                    + ("" if pod_id.startswith(SANDBOX_PREFIX) else
+                       " To cover sleep too, allow Prime pods to stop themselves in Settings.")
             ),
             operation=OperationType.DEPLOY,
             is_milestone=True,
@@ -396,6 +399,7 @@ class PrimeDeploymentRunner:
         pod_id = ""
         completed = False
         cleaned_up = False
+        published = False
         try:
             launch = self._resolve_launch_spec(config)
             yield StateChangeEvent(
@@ -429,6 +433,57 @@ class PrimeDeploymentRunner:
             )
             for line in disk_messages:
                 yield LogEvent(line=line, operation=OperationType.DEPLOY, is_milestone=True)
+            if offer.id.startswith("sandbox-"):
+                client = self.prime_backend.sandboxes
+                if client is None or not offer.price_per_hour:
+                    raise PrimeApiError("Prime sandbox pricing is required before deployment.")
+                minutes = sandbox_minutes(offer.price_per_hour, config.max_spend_usd)
+                config.n_gpu = offer.gpu_count
+                yield StateChangeEvent(
+                    current=DeploymentState.DEPLOYING, operation=OperationType.DEPLOY,
+                    detail=f"Provisioning {offer.provider_name}; estimated {price}, lifetime {minutes} min",
+                )
+                pod_id = client.create(config, offer, launch, minutes)
+                yield ResourceAllocatedEvent(app_id=pod_id)
+                endpoint = ""
+                started = reported_at = self._monotonic()
+                deadline = started + 1800
+                last_status = ""
+                while self._monotonic() < deadline:
+                    pod = client.get(pod_id)
+                    status = str(pod.get("status", "")).upper()
+                    if status in {"ERROR", "TIMEOUT", "TERMINATED", "PAUSED"}:
+                        reason = pod.get("errorType") or pod.get("terminationReason") or status
+                        raise PrimeApiError(f"Prime sandbox stopped during startup: {reason}")
+                    if status != last_status or self._monotonic() - reported_at >= PRIME_PROGRESS_REPORT_SECONDS:
+                        reported_at = self._monotonic()
+                        yield LogEvent(
+                            line=f"Prime {pod_id}: {status} (waiting {format_elapsed(reported_at - started)})",
+                            operation=OperationType.DEPLOY, is_milestone=True,
+                        )
+                        last_status = status
+                    if status == "RUNNING":
+                        if not endpoint:
+                            endpoint = client.publish(pod_id)
+                            published = True
+                        ready, _ = self.prime_backend.public_endpoint_ready(endpoint, config.endpoint_api_key)
+                        if ready:
+                            client.verify_auth(endpoint)
+                            break
+                    if self._shutdown_event().wait(timeout=5):
+                        raise PrimeApiError("Prime sandbox deployment cancelled.")
+                else:
+                    raise PrimeApiError("Timed out waiting for the Prime sandbox inference server.")
+                if options.volume:
+                    yield LogEvent(line=f"Publishing model cache to {options.volume}", operation=OperationType.DEPLOY)
+                    client.publish_cache(pod_id, options.volume)
+                info = prime_endpoint_info(config, pod_id, endpoint)
+                info.hourly_cost_usd = offer.price_per_hour
+                yield EndpointAvailableEvent(endpoint=info, operation=OperationType.DEPLOY)
+                yield from self.start_idle_shutdown(config, pod, pod_id, endpoint)
+                completed = True
+                yield OperationCompleteEvent(operation=OperationType.DEPLOY, success=True, data=info)
+                return
             yield LogEvent(
                 line=f"Prime runtime: portable bootstrap on {launch.offer_image}",
                 operation=OperationType.DEPLOY,
@@ -470,12 +525,22 @@ class PrimeDeploymentRunner:
             completed = True
             yield LogEvent(line=f"Prime endpoint: {endpoint}", operation=OperationType.DEPLOY, is_milestone=True)
             yield OperationCompleteEvent(operation=OperationType.DEPLOY, success=True, data=info)
+        except SandboxCreationUnconfirmed as exc:
+            yield from fail_operation(
+                OperationType.DEPLOY, str(exc),
+                data={"rollback": {"attempted": False, "confirmed": False, "detail": "Check Prime for an active sandbox."}},
+            )
         except Exception as exc:
-            cleaned_up = True
+            if published and options.keep_failed_resource and self.prime_backend.sandboxes:
+                try:
+                    self.prime_backend.sandboxes.remove_network(pod_id)
+                except Exception as network_error:
+                    yield LogEvent(line=f"Could not revoke public access to {pod_id}: {network_error}", operation=OperationType.DEPLOY)
             message, rollback = yield from self.cleanup_failed_pod(
                 pod_id, options, str(exc),
                 pinned_fit=bool(config.placement_assessment and config.placement_assessment.calibration_key),
             )
+            cleaned_up = True
             yield from fail_operation(
                 OperationType.DEPLOY,
                 message,

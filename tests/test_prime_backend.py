@@ -532,12 +532,12 @@ class PrimeBackendTests(unittest.TestCase):
         with self.assertRaisesRegex(PrimeApiError, "Image is not compatible"):
             backend._request("POST", "/pods", json_payload={})
 
-    def test_public_prime_explains_retired_gpu_offers(self) -> None:
-        session = _FakeSession([])
+    def test_public_prime_uses_sandbox_gpu_offers(self) -> None:
+        session = _FakeSession([_FakeResponse(200, {"gpus": [{"gpu_type": "H100_80GB", "available": True}]})])
         backend = PrimeBackend(PrimeConfig(api_key="secret"), session=session)  # type: ignore[arg-type]
-        with self.assertRaisesRegex(PrimeApiError, "Prime no longer offers new GPU pods"):
-            backend.list_offers()
-        self.assertFalse(session.calls)
+        rows = backend.list_offers(gpu_count=1, force_refresh=True)
+        self.assertEqual(rows[0].gpu_type, "H100_80GB")
+        self.assertIn("/sandbox/gpu-availability", str(session.calls))
 
     def test_list_offers_uses_legacy_paginated_gpu_endpoint(self) -> None:
         session = _FakeSession([_FakeResponse(200, {"items": [_offer_payload()], "totalCount": 1})])

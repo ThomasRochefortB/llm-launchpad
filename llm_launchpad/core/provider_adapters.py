@@ -178,6 +178,8 @@ class _PrimeAdapter:
             PrimeBackend().delete_pod(pod_id)
         except Exception as exc:
             return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=str(exc))
+        if pod_id.startswith("sandbox:"):
+            return _confirmed_stop(self.provider, f"Deleted Prime {pod_id}", sandbox=True)
         return _confirmed_stop(self.provider, f"Terminated Prime pod: {pod_id}")
 
 
@@ -277,12 +279,14 @@ def stop_with_orchestrator(
     if not saw_completion:
         return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail or "Stop did not confirm.")
     if success:
-        return _confirmed_stop(resource.provider, detail)
+        return _confirmed_stop(resource.provider, detail, sandbox=(resource.resource_id or "").startswith("sandbox:"))
     return ProviderCleanup(disposition=CleanupDisposition.FAILED, detail=detail)
 
 
-def _confirmed_stop(provider: ComputeProvider, detail: str) -> ProviderCleanup:
-    if provider == ComputeProvider.PRIME:
+def _confirmed_stop(provider: ComputeProvider, detail: str, *, sandbox: bool = False) -> ProviderCleanup:
+    if provider == ComputeProvider.PRIME and sandbox:
+        storage = "Prime sandbox root disk is destroyed. Any named volume remains separately billable."
+    elif provider == ComputeProvider.PRIME:
         storage = "Prime cache disk is kept and remains billable."
     elif provider == ComputeProvider.VAST:
         storage = "Vast rental disk is destroyed with the rental."
@@ -292,7 +296,7 @@ def _confirmed_stop(provider: ComputeProvider, detail: str) -> ProviderCleanup:
         disposition=CleanupDisposition.CONFIRMED,
         detail=detail,
         storage_consequence=storage,
-        remains_billable=provider == ComputeProvider.PRIME,
+        remains_billable=provider == ComputeProvider.PRIME and not sandbox,
     )
 
 

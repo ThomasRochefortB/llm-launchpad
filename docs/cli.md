@@ -36,6 +36,10 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 - [`llm-launchpad prime-auth status`](#llm-launchpad-prime-auth-status)
 - [`llm-launchpad prime-disks delete`](#llm-launchpad-prime-disks-delete)
 - [`llm-launchpad prime-disks list`](#llm-launchpad-prime-disks-list)
+- [`llm-launchpad prime-inference catalog`](#llm-launchpad-prime-inference-catalog)
+- [`llm-launchpad prime-inference delete`](#llm-launchpad-prime-inference-delete)
+- [`llm-launchpad prime-inference list`](#llm-launchpad-prime-inference-list)
+- [`llm-launchpad prime-inference scale`](#llm-launchpad-prime-inference-scale)
 - [`llm-launchpad proxy service`](#llm-launchpad-proxy-service)
 - [`llm-launchpad proxy start`](#llm-launchpad-proxy-start)
 - [`llm-launchpad proxy status`](#llm-launchpad-proxy-status)
@@ -110,6 +114,7 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ vast               Manage local SSH connections to Vast rentals.                                 │
 │ prime-auth         Manage Prime Intellect credentials.                                           │
 │ prime-disks        Inspect and remove persistent Prime cache disks.                              │
+│ prime-inference    Manage dedicated Prime inference endpoints.                                   │
 │ jobs               Inspect and control background deployment jobs.                               │
 │ proxy              Manage the local OpenAI & Anthropic token gateway daemon.                     │
 │ alias              Manage logical role aliases (e.g. 'coder' -> target model) and fallbacks.     │
@@ -339,9 +344,10 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --vast-disk-gb                                     <int range> [x>=1]     Vast disk allocation   │
 │                                                                           in GB.                 │
 │                                                                           [default: 100]         │
-│ --max-hourly-cost                                  <float range>          Maximum Vast hourly    │
-│                                                    [x>=0.001]             total including disk;  │
-│                                                                           required for Vast.     │
+│ --max-hourly-cost                                  <float range>          Maximum Prime or Vast  │
+│                                                    [x>=0.001]             hourly total including │
+│                                                                           root disk; required    │
+│                                                                           for Vast.              │
 │ --idle-shutdown                                    <str>                  Delete a Vast rental   │
 │                                                                           or Prime pod after     │
 │                                                                           this long without      │
@@ -406,26 +412,32 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --n-gpu                                            <int>                  vLLM N_GPU             │
 │ --gpu-type                                         <str>                  Prime GPU type filter  │
 │ --gpu-count                                        <int range> [x>=1]     Prime GPU count filter │
-│ --prime-offer-id                                   <str>                  Exact six-character    │
-│                                                                           Prime availability     │
-│                                                                           offer ID               │
-│ --prime-region                                     <str>                  Prime region or        │
-│                                                                           country filter         │
-│ --prime-disk-id                                    <str>                  Existing Prime disk ID │
-│                                                                           to attach              │
+│ --prime-offer-id                                   <str>                  Exact Prime            │
+│                                                                           availability offer ID  │
+│ --spot                                             <bool>                 Use interruptible      │
+│                                                                           Prime GPU sandboxes.   │
+│ --prime-volume                                     <str>                  Existing private Prime │
+│                                                                           sandbox volume for     │
+│                                                                           model caching.         │
+│ --prime-region                                     <str>                  Legacy Prime pod       │
+│                                                                           region or country      │
+│                                                                           filter                 │
+│ --prime-disk-id                                    <str>                  Existing disk ID for a │
+│                                                                           legacy Prime pod       │
 │ --prime-disk              --no-prime-disk          <bool>                 Auto-attach a          │
-│                                                                           persistent Prime disk  │
-│                                                                           so model weights       │
-│                                                                           survive redeploys      │
+│                                                                           persistent cache disk  │
+│                                                                           on legacy Prime pods   │
+│                                                                           only.                  │
 │                                                                           [default: prime-disk]  │
-│ --keep-failed-pod         --no-keep-failed-pod     <bool>                 Keep a failed Prime    │
-│                                                                           pod instead of         │
-│                                                                           terminating it         │
+│ --keep-failed-pod         --no-keep-failed-pod     <bool>                 Retain failed Prime    │
+│                                                                           compute for            │
+│                                                                           inspection. Billing    │
+│                                                                           may continue.          │
 │                                                                           [default:              │
 │                                                                           no-keep-failed-pod]    │
-│ --allow-insecure-http     --no-allow-insecure-…    <bool>                 Bypass Prime Tunnel    │
-│                                                                           and use a direct HTTP  │
-│                                                                           endpoint               │
+│ --allow-insecure-http     --no-allow-insecure-…    <bool>                 Use direct HTTP on     │
+│                                                                           legacy Prime pods      │
+│                                                                           only.                  │
 │                                                                           [default:              │
 │                                                                           no-allow-insecure-htt… │
 │ --max-num-seqs                                     <int>                  vLLM concurrent        │
@@ -519,7 +531,7 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ *    alias      <str>  Gateway model alias or app name to stop. [required]                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --delete-disk          <bool>  Also delete attached Prime persistent cache disks.                │
+│ --delete-disk          <bool>  Delete managed cache disks attached to this legacy Prime pod.     │
 │ --yes          -y      <bool>  Skip confirmation prompt.                                         │
 │ --help                 <bool>  Show this message and exit.                                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -694,6 +706,8 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │                                                                      for Vast.                   │
 │ --on-demand-only     --no-on-demand-only    <bool>                   Hide spot offers            │
 │                                                                      [default: on-demand-only]   │
+│ --spot                                      <bool>                   Show only interruptible     │
+│                                                                      Prime GPU sandboxes.        │
 │ --json                                      <bool>                   Print machine-readable JSON │
 │ --provider                                  <prime|vast>             Marketplace: prime or vast. │
 │                                                                      [default: prime]            │
@@ -800,6 +814,67 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
+## `llm-launchpad prime-inference catalog`
+
+```text
+
+ Usage: llm-launchpad prime-inference catalog [OPTIONS]
+
+ List models available for dedicated on-demand inference.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad prime-inference delete`
+
+```text
+
+ Usage: llm-launchpad prime-inference delete [OPTIONS] {deployment_id}
+
+ Stop a dedicated endpoint by ID, including endpoints without a local alias.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    deployment_id      <str>  [required]                                                        │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --yes   -y      <bool>                                                                           │
+│ --help          <bool>  Show this message and exit.                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad prime-inference list`
+
+```text
+
+ Usage: llm-launchpad prime-inference list [OPTIONS]
+
+ List dedicated deployments and their current states.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad prime-inference scale`
+
+```text
+
+ Usage: llm-launchpad prime-inference scale [OPTIONS] {deployment_id} {replicas}
+
+ Request a replica count change. More replicas reserve additional GPUs.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    deployment_id      <str>                   [required]                                       │
+│ *    replicas           <int range> [1<=x<=32]  [required]                                       │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --yes   -y      <bool>                                                                           │
+│ --help          <bool>  Show this message and exit.                                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
 ## `llm-launchpad proxy service`
 
 ```text
@@ -889,20 +964,26 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │                                   [required]                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --alias        -a      <str>                    Optional gateway alias when provisioning a new   │
-│                                                 model.                                           │
-│ --engine       -e      <str>                    Serving engine: auto, llamacpp, or vllm.         │
-│ --quant        -q      <str>                    Optional GGUF quantization.                      │
-│ --provider     -p      <str>                    Provider preference (local, ssh://host, vast,    │
-│                                                 prime, modal).                                   │
-│ --max-hourly           <float range> [x>=0.01]  Maximum hourly rate (USD).                       │
-│ --max-spend            <float range> [x>=0.05]  Hard spend cap (USD).                            │
-│ --keep                 <bool>                   Leave a newly provisioned model running after    │
-│                                                 the command exits.                               │
-│ --delete-disk          <bool>                   Delete Prime cache disks on teardown.            │
-│ --manifest     -f      <str>                    Load a trusted project manifest. May use         │
-│                                                 environment credentials.                         │
-│ --help                 <bool>                   Show this message and exit.                      │
+│ --alias         -a      <str>                    Optional gateway alias when provisioning a new  │
+│                                                  model.                                          │
+│ --engine        -e      <str>                    Serving engine: auto, llamacpp, or vllm.        │
+│ --quant         -q      <str>                    Optional GGUF quantization.                     │
+│ --provider      -p      <str>                    Provider preference (local, ssh://host, vast,   │
+│                                                  prime, modal).                                  │
+│ --spot                  <bool>                   Use interruptible GPU sandboxes with --provider │
+│                                                  prime.                                          │
+│ --prime-volume          <str>                    Existing private Prime sandbox volume for model │
+│                                                  caching.                                        │
+│ --max-hourly            <float range> [x>=0.01]  Maximum hourly rate (USD).                      │
+│ --max-spend             <float range> [x>=0.05]  Compute budget (USD). Prime sandbox lifetime    │
+│                                                  uses estimated rates.                           │
+│ --keep                  <bool>                   Leave a newly provisioned model running after   │
+│                                                  the command exits.                              │
+│ --delete-disk           <bool>                   Delete managed cache disks attached to this     │
+│                                                  legacy Prime pod.                               │
+│ --manifest      -f      <str>                    Load a trusted project manifest. May use        │
+│                                                  environment credentials.                        │
+│ --help                  <bool>                   Show this message and exit.                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -1019,21 +1100,27 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --gpu-count                                          <int range> [x>=1]  Prime GPU count filter  │
 │ --prime-offer-id                                     <str>               Exact Prime             │
 │                                                                          availability offer ID   │
-│ --prime-region                                       <str>               Prime region or country │
-│                                                                          filter                  │
-│ --prime-disk-id                                      <str>               Existing Prime disk ID  │
-│                                                                          to attach               │
+│ --spot                                               <bool>              Use interruptible Prime │
+│                                                                          GPU sandboxes.          │
+│ --prime-volume                                       <str>               Existing private Prime  │
+│                                                                          sandbox volume for      │
+│                                                                          model caching.          │
+│ --prime-region                                       <str>               Legacy Prime pod region │
+│                                                                          or country filter       │
+│ --prime-disk-id                                      <str>               Existing disk ID for a  │
+│                                                                          legacy Prime pod        │
 │ --prime-disk               --no-prime-disk           <bool>              Auto-attach a           │
-│                                                                          persistent Prime disk   │
-│                                                                          so model weights        │
-│                                                                          survive redeploys       │
+│                                                                          persistent cache disk   │
+│                                                                          on legacy Prime pods    │
+│                                                                          only.                   │
 │                                                                          [default: prime-disk]   │
-│ --keep-failed-pod          --no-keep-failed-pod      <bool>              Keep a failed Prime pod │
+│ --keep-failed-pod          --no-keep-failed-pod      <bool>              Retain failed Prime     │
+│                                                                          compute for inspection. │
+│                                                                          Billing may continue.   │
 │                                                                          [default:               │
 │                                                                          no-keep-failed-pod]     │
-│ --allow-insecure-http      --no-allow-insecure-h…    <bool>              Bypass Prime Tunnel and │
-│                                                                          use a direct HTTP       │
-│                                                                          endpoint                │
+│ --allow-insecure-http      --no-allow-insecure-h…    <bool>              Use direct HTTP on      │
+│                                                                          legacy Prime pods only. │
 │                                                                          [default:               │
 │                                                                          no-allow-insecure-http] │
 │ --max-num-seqs                                       <int>               vLLM concurrent         │
@@ -1125,17 +1212,22 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --concurrency            <int range> [x>=1]       Target concurrent request slots (default: 4).  │
 │ --vision                 <auto|on|off>            Image input: auto, on, or off.                 │
 │ --provider       -p      <str>                    Provider preference: any, local, ssh://host,   │
-│                                                   vast, prime, modal (comma-separated).          │
+│                                                   vast, prime, modal (comma-separated), or       │
+│                                                   prime-inference alone.                         │
 │ --gpu                    <str>                    Optional GPU type filter (e.g. H100, RTX_4090, │
 │                                                   A100).                                         │
 │ --gpu-count              <int range> [x>=1]       Optional GPU count filter.                     │
+│ --spot                   <bool>                   Use interruptible GPU sandboxes with           │
+│                                                   --provider prime.                              │
+│ --prime-volume           <str>                    Existing private Prime sandbox volume for      │
+│                                                   model caching.                                 │
 │ --gpu-ids                <str>                    Comma-separated GPU device indices for         │
 │                                                   local/BYO-SSH hosts (e.g. 0,1).                │
 │ --fallback               <str>                    Comma-separated fallback aliases if this route │
 │                                                   fails or hits max-spend.                       │
 │ --max-hourly             <float range> [x>=0.01]  Maximum hourly compute rate (USD).             │
-│ --max-spend              <float range> [x>=0.05]  Hard total spend cap (USD); auto-stops         │
-│                                                   deployment when reached.                       │
+│ --max-spend              <float range> [x>=0.05]  Auto-stop at the compute budget (USD). Prime   │
+│                                                   sandbox lifetime uses estimated rates.         │
 │ --idle                   <str>                    Idle shutdown window (e.g. 45m, 1h, off).      │
 │ --runtime-image          <str>                    Custom container image or :latest tag for      │
 │                                                   day-0 models.                                  │
