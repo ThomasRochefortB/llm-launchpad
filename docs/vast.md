@@ -200,30 +200,11 @@ to produce one at launch, which is the apt traffic against
 reason sshd binds minutes after the container reports `running`. It is also why
 sending an `onstart` hook broke SSH: it displaced the script doing that work.
 
-`llm_launchpad/data/vast_llamacpp_ssh.dockerfile` would remove the install step
-by deriving the same pinned image with `openssh-server` already in it. It is
-built and verified, and **deliberately not published**: Vast rents a
-digest-pinned *upstream* image today, and publishing would replace that with one
-this project has to maintain and re-cut on every llama.cpp bump. The recipe is
-kept because the diagnosis behind it is worth not losing, not because adopting
-it is planned.
-
-Should that trade ever look worth making, publish the image and point Vast at
-it:
-
-```bash
-podman build --format docker \
-  -f llm_launchpad/data/vast_llamacpp_ssh.dockerfile \
-  -t ghcr.io/<owner>/llm-launchpad-llamacpp:b12464 .
-podman push ghcr.io/<owner>/llm-launchpad-llamacpp:b12464
-skopeo inspect docker://ghcr.io/<owner>/llm-launchpad-llamacpp:b12464 | jq -r .Digest
-```
-
-Then add a `llamacpp` entry to `llm_launchpad/data/vast_runtime.json` beside the
-existing `vllm` one, carrying that digest with `min_cuda_version` 12.8 and
-`min_compute_capability` 5.0, and have `vast_runtime` read it for llama.cpp the
-way it already does for vLLM. `--format docker` matters: the OCI format drops
-the base image's HEALTHCHECK.
+The [runtime image workflow](runtime-images.md) builds an SSH variant from
+the pinned upstream image with `openssh-server` preinstalled. It removes
+build-time host keys so each rental can generate its own. Vast deployments
+still default to the upstream image. Verify that the rental generates fresh
+host keys and starts `sshd` before adopting the SSH variant.
 
 **The saving is unmeasured.** It removes downloading and unpacking
 `openssh-server`, but if Vast's provisioning runs `apt-get update`
