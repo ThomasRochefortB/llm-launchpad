@@ -190,6 +190,12 @@ async def run_gateway_foreground(
     cfg = record_gateway_process(cfg, pid=os.getpid(), path=config_path)
     store = GatewayStore(path=db_path)
     store.sync_from_connection_store()
+    try:
+        from ..engines.spec import load_launchpad_manifest
+
+        store.sync_from_manifest(load_launchpad_manifest())
+    except Exception:
+        pass
     server = GatewayServer(cfg, store)
     app = server.build_app()
     runner = web.AppRunner(app)

@@ -72,7 +72,16 @@ from .connect import run_chat_command, run_connect_command, run_env_command
 from .jobs import jobs_app
 from .prime import prime_auth_app, prime_disks_app
 from .proxy import proxy_app, proxy_status
-from .up import run_discover_command, run_down_command, run_up_command
+from .up import (
+    alias_app,
+    resolve_gateway_target,
+    run_compare_command,
+    run_discover_command,
+    run_down_command,
+    run_exec_command,
+    run_smoke_command,
+    run_up_command,
+)
 from .vast import vast_app, vast_auth_app, print_vast_offers
 
 app = typer.Typer(help="llm-launchpad CLI - serve personal LLM endpoints via one local OpenAI & Anthropic gateway.", invoke_without_command=True)
@@ -84,6 +93,7 @@ app.add_typer(prime_auth_app, name="prime-auth")
 app.add_typer(prime_disks_app, name="prime-disks")
 app.add_typer(jobs_app, name="jobs")
 app.add_typer(proxy_app, name="proxy")
+app.add_typer(alias_app, name="alias")
 
 
 def _version_callback(value: bool) -> None:
@@ -1148,9 +1158,11 @@ def up_command(
     ctx: int | None = typer.Option(None, "--ctx", min=1024, help="Served context length in tokens (default: 65536)."),
     concurrency: int | None = typer.Option(None, "--concurrency", min=1, help="Target concurrent request slots (default: 4)."),
     vision: VisionMode | None = typer.Option(None, "--vision", help="Image input: auto, on, or off."),
-    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference: any, ssh://host, vast, prime, modal (comma-separated)."),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference: any, local, ssh://host, vast, prime, modal (comma-separated)."),
     gpu: str | None = typer.Option(None, "--gpu", help="Optional GPU type filter (e.g. H100, RTX_4090, A100)."),
     gpu_count: int | None = typer.Option(None, "--gpu-count", min=1, help="Optional GPU count filter."),
+    gpu_ids: str | None = typer.Option(None, "--gpu-ids", help="Comma-separated GPU device indices for local/BYO-SSH hosts (e.g. 0,1)."),
+    fallback: str | None = typer.Option(None, "--fallback", help="Comma-separated fallback aliases if this route fails or hits max-spend."),
     max_hourly: float | None = typer.Option(None, "--max-hourly", min=0.01, help="Maximum hourly compute rate (USD)."),
     max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard total spend cap (USD); auto-stops deployment when reached."),
     idle_shutdown: str | None = typer.Option(None, "--idle", help="Idle shutdown window (e.g. 45m, 1h, off)."),
@@ -1178,6 +1190,8 @@ def up_command(
         provider=provider,
         gpu_type=gpu,
         gpu_count=gpu_count,
+        gpu_ids=gpu_ids,
+        fallback=fallback,
         max_hourly_usd=max_hourly,
         max_spend_usd=max_spend,
         idle_shutdown=idle_shutdown,
@@ -1190,6 +1204,65 @@ def up_command(
         as_json=as_json,
         debug_logs=debug_logs,
     )
+
+
+@app.command("run", context_settings={"allow_interspersed_args": False})
+def run_command(
+    target: str = typer.Argument(..., help="Active alias, launchpad.toml profile, or Hugging Face repo ID."),
+    command: list[str] = typer.Argument(..., help="Command to execute with OPENAI_* & ANTHROPIC_* pointed at the model."),
+    alias: str | None = typer.Option(None, "--alias", "-a", help="Optional gateway alias when provisioning a new model."),
+    engine: str | None = typer.Option(None, "--engine", "-e", help="Serving engine: auto, llamacpp, or vllm."),
+    quant: str | None = typer.Option(None, "--quant", "-q", help="Optional GGUF quantization."),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference (local, ssh://host, vast, prime, modal)."),
+    max_hourly: float | None = typer.Option(None, "--max-hourly", min=0.01, help="Maximum hourly rate (USD)."),
+    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard spend cap (USD)."),
+    keep: bool = typer.Option(False, "--keep", help="Leave a newly provisioned model running after the command exits."),
+    delete_disk: bool = typer.Option(False, "--delete-disk", help="Delete Prime cache disks on teardown."),
+    manifest: str | None = typer.Option(None, "--manifest", "-f", help="Explicit path to launchpad.toml."),
+) -> None:
+    """Run a command against a model (reusing active or ephemeral deploy with guaranteed teardown)."""
+    from pathlib import Path
+
+    run_exec_command(
+        target,
+        command,
+        alias=alias,
+        engine=engine,
+        quant=quant,
+        provider=provider,
+        max_hourly_usd=max_hourly,
+        max_spend_usd=max_spend,
+        keep=keep,
+        delete_disk=delete_disk,
+        manifest_path=Path(manifest) if manifest else None,
+    )
+
+
+@app.command("smoke")
+def smoke_command(
+    model: str | None = typer.Argument(None, help="Gateway alias or model ID (defaults to sole active endpoint)."),
+    server_url: str | None = typer.Option(None, "--server-url", help="Override gateway or endpoint URL."),
+    api_key: str | None = typer.Option(None, "--api-key", help="Bearer API key when using --server-url."),
+    timeout: int = typer.Option(60, min=5, help="Per-check timeout in seconds."),
+    as_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON results."),
+) -> None:
+    """Verify chat streaming, Anthropic translation, count_tokens, Responses API, and tool calling."""
+    run_smoke_command(model, server_url=server_url, api_key=api_key, timeout=timeout, as_json=as_json)
+
+
+@app.command("compare")
+def compare_command(
+    models: list[str] = typer.Argument(..., help="Two or more active gateway aliases to compare side by side."),
+    prompt: str = typer.Option("Write a Python function to check if a string is a palindrome and explain its complexity.", "--prompt", "-p", help="Shared prompt sent to every model."),
+    system: str | None = typer.Option(None, "--system", "-s", help="Optional shared system prompt."),
+    max_tokens: int = typer.Option(256, min=1, help="Max completion tokens per model."),
+    as_json: bool = typer.Option(False, "--json", help="Emit JSON results."),
+) -> None:
+    """Compare two or more active gateway models side by side on speed, $/1M, and output."""
+    if len(models) < 2:
+        typer.echo("Error: pass at least two model aliases to compare.", err=True)
+        raise typer.Exit(code=2)
+    run_compare_command(models, prompt=prompt, system=system, max_tokens=max_tokens, as_json=as_json)
 
 
 @app.command("down")
@@ -1295,6 +1368,7 @@ def list_apps(
 
 @app.command()
 def status(
+    target_alias: str | None = typer.Argument(None, help="Optional gateway alias to check readiness for (any provider)."),
     provider: _ComputeProviderOption = ComputeProvider.MODAL,
     backend: _BackendOption = BackendType.LLAMACPP,
     server_url: _ProbeUrlOption = None,
@@ -1305,6 +1379,26 @@ def status(
     app_name: _TargetAppOption = None,
 ) -> None:
     """Check endpoint readiness."""
+    if target_alias and not server_url:
+        resolved = resolve_gateway_target(target_alias)
+        if resolved is None:
+            typer.echo(f"Error: no active gateway route matches {target_alias!r}. Run `launchpad ps`.", err=True)
+            raise typer.Exit(code=1)
+        route, base_url, api_key, model_id, _via_gw = resolved
+        bt = BackendType.VLLM if route.backend == "vllm" else BackendType.LLAMACPP
+        orch = Orchestrator()
+        for event in orch.check_status(
+            bt,
+            base_url,
+            timeout,
+            served_model_name=served_model_name or model_id,
+            api_key=api_key,
+        ):
+            _print_event(event)
+            if isinstance(event, OperationCompleteEvent) and not event.success:
+                raise typer.Exit(code=1)
+        return
+
     compute_provider = ComputeProvider(provider)
     orch, username = _preflight(compute_provider)
     _print_banner()
@@ -1402,6 +1496,7 @@ def _run_cli_benchmark(
 @app.command()
 @app.command("bench")
 def benchmark(
+    target_alias: str | None = typer.Argument(None, help="Optional gateway alias to benchmark (resolves URL, key, and hourly cost automatically)."),
     provider: _ComputeProviderOption = ComputeProvider.MODAL,
     backend: _BackendOption = BackendType.LLAMACPP,
     server_url: _ProbeUrlOption = None,
@@ -1422,14 +1517,41 @@ def benchmark(
 ) -> None:
     """Run the built-in concurrent streaming benchmark against an endpoint."""
     del aiperf_arg
+    resolved_provider = ComputeProvider(provider)
+    resolved_backend = BackendType(backend)
+    resolved_url = server_url
+    resolved_model = model
+    resolved_key = api_key
+    resolved_hourly = hourly_cost_usd
+    resolved_instance = instance_name
+    resolved_app = app_name
+
+    if target_alias and not resolved_url:
+        resolved = resolve_gateway_target(target_alias)
+        if resolved is None:
+            typer.echo(f"Error: no active gateway route matches {target_alias!r}. Run `launchpad ps`.", err=True)
+            raise typer.Exit(code=1)
+        route, gw_url, gw_key, gw_model, _via_gw = resolved
+        resolved_url = gw_url
+        resolved_model = resolved_model or gw_model
+        resolved_key = resolved_key or gw_key
+        resolved_hourly = resolved_hourly if resolved_hourly is not None else route.hourly_cost_usd
+        resolved_instance = resolved_instance or route.alias
+        resolved_app = resolved_app or route.app_name or route.alias
+        resolved_backend = BackendType.VLLM if route.backend == "vllm" else BackendType.LLAMACPP
+        try:
+            resolved_provider = ComputeProvider(route.provider)
+        except ValueError:
+            resolved_provider = ComputeProvider.MODAL
+
     _run_cli_benchmark(
-        provider=ComputeProvider(provider),
-        backend=BackendType(backend),
-        server_url=server_url,
-        model=model,
+        provider=resolved_provider,
+        backend=resolved_backend,
+        server_url=resolved_url,
+        model=resolved_model,
         function_slug=function_slug,
-        instance_name=instance_name,
-        app_name=app_name,
+        instance_name=resolved_instance,
+        app_name=resolved_app,
         concurrency=concurrency,
         request_count=request_count,
         input_tokens=input_tokens,
@@ -1437,20 +1559,62 @@ def benchmark(
         tokenizer=tokenizer,
         request_timeout_seconds=request_timeout_seconds,
         output_dir=output_dir,
-        api_key=api_key,
-        hourly_cost_usd=hourly_cost_usd,
+        api_key=resolved_key,
+        hourly_cost_usd=resolved_hourly,
     )
 
 
 @app.command()
 def logs(
+    target_alias: str | None = typer.Argument(None, help="Optional gateway alias to show logs for (local, SSH, Vast, Prime, or Modal)."),
     provider: _ComputeProviderOption = ComputeProvider.MODAL,
     backend: _BackendOption = BackendType.LLAMACPP,
     follow: bool = typer.Option(True, help="Follow log stream"),
+    tail: int = typer.Option(80, min=1, help="Number of recent lines for local/SSH deployments."),
     instance_name: _TargetInstanceOption = None,
     app_name: _TargetAppOption = None,
 ) -> None:
     """Show logs for a deployed backend."""
+    if target_alias:
+        resolved = resolve_gateway_target(target_alias)
+        if resolved is None:
+            typer.echo(f"Error: no active gateway route matches {target_alias!r}. Run `launchpad ps`.", err=True)
+            raise typer.Exit(code=1)
+        route, _url, _key, _model, _via_gw = resolved
+        if route.provider == "local":
+            from ..providers.local_host import logs_local_deployment
+
+            text = logs_local_deployment(route.alias, tail=tail)
+            typer.echo(text or "(no local logs available yet)")
+            return
+        if route.provider == "ssh":
+            from ..providers.ssh_host import logs_ssh_host_deployment
+
+            text = logs_ssh_host_deployment(route.alias, tail=tail)
+            typer.echo(text or "(no SSH container logs available)")
+            return
+        if route.provider == "external":
+            typer.echo(f"'{route.alias}' is an external upstream ({route.upstream_url}); logs are managed by that server.")
+            return
+        compute_provider = ComputeProvider(route.provider)
+        bt = BackendType.VLLM if route.backend == "vllm" else BackendType.LLAMACPP
+        orch, _ = _preflight(compute_provider)
+        log_events = (
+            orch.tail_logs(bt, follow, app_name=route.app_name or route.alias)
+            if compute_provider == ComputeProvider.MODAL
+            else orch.tail_logs(
+                bt,
+                follow,
+                app_name=route.app_name or route.alias,
+                provider=compute_provider,
+                app_id=route.resource_id or None,
+            )
+        )
+        for event in log_events:
+            _print_event(event)
+            _raise_on_failed_completion(event)
+        return
+
     compute_provider = ComputeProvider(provider)
     orch, _ = _preflight(compute_provider)
     _print_banner()

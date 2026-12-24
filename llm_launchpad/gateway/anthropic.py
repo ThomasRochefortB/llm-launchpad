@@ -40,6 +40,94 @@ def _convert_image_block(block: dict[str, Any]) -> dict[str, Any] | None:
     return None
 
 
+def extract_cached_tokens(payload: dict[str, Any]) -> int:
+    """Extract KV prefix-cache hit tokens from OpenAI/vLLM/llama.cpp usage payloads."""
+    usage = payload.get("usage")
+    if isinstance(usage, dict):
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict):
+            raw = details.get("cached_tokens")
+            if isinstance(raw, int) and raw > 0:
+                return raw
+        for key in ("cached_tokens", "cache_read_input_tokens"):
+            raw = usage.get(key)
+            if isinstance(raw, int) and raw > 0:
+                return raw
+    timings = payload.get("timings")
+    if isinstance(timings, dict):
+        cache_n = timings.get("cache_n")
+        if isinstance(cache_n, int) and cache_n > 0:
+            return cache_n
+    return 0
+
+
+def estimate_anthropic_input_tokens(payload: dict[str, Any]) -> int:
+    """Fast local input-token estimate for ``POST /v1/messages/count_tokens``.
+
+    Covers system prompts, multi-turn text/thinking/tool_use/tool_result blocks,
+    image attachments, and tool JSON schemas without needing an upstream round trip.
+    """
+    char_count = 0
+    image_count = 0
+    framing_tokens = 3
+
+    system_text = _extract_text_blocks(payload.get("system"))
+    if system_text:
+        char_count += len(system_text)
+        framing_tokens += 4
+
+    for msg in payload.get("messages") or []:
+        if not isinstance(msg, dict):
+            continue
+        framing_tokens += 4
+        content = msg.get("content")
+        if isinstance(content, str):
+            char_count += len(content)
+            continue
+        if not isinstance(content, list):
+            continue
+        for block in content:
+            if isinstance(block, str):
+                char_count += len(block)
+                continue
+            if not isinstance(block, dict):
+                continue
+            btype = block.get("type")
+            if btype == "text":
+                char_count += len(str(block.get("text") or ""))
+            elif btype == "thinking":
+                char_count += len(str(block.get("thinking") or ""))
+            elif btype == "image":
+                image_count += 1
+            elif btype == "tool_use":
+                char_count += len(str(block.get("name") or ""))
+                char_count += len(json.dumps(block.get("input", {}), separators=(",", ":")))
+                framing_tokens += 6
+            elif btype == "tool_result":
+                inner = block.get("content")
+                if isinstance(inner, str):
+                    char_count += len(inner)
+                elif isinstance(inner, list):
+                    for part in inner:
+                        if isinstance(part, dict) and part.get("type") == "image":
+                            image_count += 1
+                        elif isinstance(part, dict) and part.get("type") == "text":
+                            char_count += len(str(part.get("text") or ""))
+                        elif isinstance(part, str):
+                            char_count += len(part)
+                elif inner is not None:
+                    char_count += len(json.dumps(inner, separators=(",", ":")))
+                framing_tokens += 4
+
+    tools = payload.get("tools")
+    if isinstance(tools, list) and tools:
+        char_count += len(json.dumps(tools, separators=(",", ":")))
+        framing_tokens += 8 * len(tools)
+
+    text_tokens = (char_count + 3) // 4
+    return max(1, text_tokens + framing_tokens + image_count * 1024)
+
+
 def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
     role = str(message.get("role") or "user")
     content = message.get("content")
@@ -56,9 +144,16 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
                 continue
             btype = block.get("type")
             if btype == "tool_result":
-                tool_text = _extract_text_blocks(block.get("content"))
-                if not tool_text and block.get("content") is not None and not isinstance(block.get("content"), (str, list)):
-                    tool_text = json.dumps(block["content"])
+                raw_tool_content = block.get("content")
+                tool_text = _extract_text_blocks(raw_tool_content)
+                if isinstance(raw_tool_content, list):
+                    for part in raw_tool_content:
+                        if isinstance(part, dict) and part.get("type") == "image":
+                            converted_img = _convert_image_block(part)
+                            if converted_img is not None:
+                                user_parts.append(converted_img)
+                if not tool_text and raw_tool_content is not None and not isinstance(raw_tool_content, (str, list)):
+                    tool_text = json.dumps(raw_tool_content)
                 tool_results.append(
                     {
                         "role": "tool",
@@ -83,6 +178,7 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
 
     if role == "assistant":
         texts: list[str] = []
+        thinkings: list[str] = []
         tool_calls: list[dict[str, Any]] = []
         for block in content:
             if not isinstance(block, dict):
@@ -90,6 +186,10 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
             btype = block.get("type")
             if btype == "text":
                 texts.append(str(block.get("text") or ""))
+            elif btype == "thinking":
+                thought = str(block.get("thinking") or "")
+                if thought:
+                    thinkings.append(thought)
             elif btype == "tool_use":
                 args = block.get("input", {})
                 args_str = args if isinstance(args, str) else json.dumps(args, separators=(",", ":"))
@@ -104,6 +204,8 @@ def _convert_message(message: dict[str, Any]) -> list[dict[str, Any]]:
                     }
                 )
         assistant_msg: dict[str, Any] = {"role": "assistant", "content": "".join(texts) or None}
+        if thinkings:
+            assistant_msg["reasoning_content"] = "\n".join(thinkings)
         if tool_calls:
             assistant_msg["tool_calls"] = tool_calls
         if assistant_msg["content"] is None and not tool_calls:
@@ -244,9 +346,17 @@ def openai_to_anthropic_response(payload: dict[str, Any], *, requested_model: st
     usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     input_tokens = int(usage.get("prompt_tokens") or 0)
     output_tokens = int(usage.get("completion_tokens") or 0)
+    cached_tokens = extract_cached_tokens(payload)
     stop_reason = map_stop_reason(first.get("finish_reason"))
     if any(block["type"] == "tool_use" for block in content_blocks) and stop_reason == "end_turn":
         stop_reason = "tool_use"
+
+    usage_block: dict[str, int] = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+    }
+    if cached_tokens > 0:
+        usage_block["cache_read_input_tokens"] = cached_tokens
 
     return {
         "id": str(payload.get("id") or f"msg_{uuid.uuid4().hex[:16]}"),
@@ -256,10 +366,7 @@ def openai_to_anthropic_response(payload: dict[str, Any], *, requested_model: st
         "content": content_blocks,
         "stop_reason": stop_reason,
         "stop_sequence": None,
-        "usage": {
-            "input_tokens": input_tokens,
-            "output_tokens": output_tokens,
-        },
+        "usage": usage_block,
     }
 
 
@@ -293,6 +400,7 @@ class AnthropicStreamTranslator:
         self._deferred_tail: list[tuple[str, str]] = []  # ("thinking" | "text", piece)
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cached_tokens = 0
         self._stop_reason = "end_turn"
 
     def start_events(self) -> list[bytes]:
@@ -382,6 +490,9 @@ class AnthropicStreamTranslator:
                 self.input_tokens = int(usage["prompt_tokens"])
             if isinstance(usage.get("completion_tokens"), int):
                 self.output_tokens = int(usage["completion_tokens"])
+        cached = extract_cached_tokens(chunk)
+        if cached > 0:
+            self.cached_tokens = cached
 
         choices = chunk.get("choices") or []
         if not choices or not isinstance(choices[0], dict):
@@ -476,13 +587,16 @@ class AnthropicStreamTranslator:
         out.extend(self._close_active_block())
 
         stop_reason = "tool_use" if self._emitted_tool_count > 0 and self._stop_reason == "end_turn" else self._stop_reason
+        delta_usage: dict[str, int] = {"output_tokens": self.output_tokens}
+        if self.cached_tokens > 0:
+            delta_usage["cache_read_input_tokens"] = self.cached_tokens
         out.append(
             _sse(
                 "message_delta",
                 {
                     "type": "message_delta",
                     "delta": {"stop_reason": stop_reason, "stop_sequence": None},
-                    "usage": {"output_tokens": self.output_tokens},
+                    "usage": delta_usage,
                 },
             )
         )

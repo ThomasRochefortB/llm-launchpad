@@ -200,7 +200,7 @@ def _connect_codex(
         'name = "LLM Launchpad"\n'
         f'base_url = "{config.openai_base_url}"\n'
         'env_key = "LAUNCHPAD_API_KEY"\n'
-        'wire_api = "chat"\n'
+        'wire_api = "responses"\n'
         f"{marker_end}\n"
     )
     if apply:
@@ -244,15 +244,51 @@ def _connect_aider(
     apply: bool = False,
     home: Path | None = None,
 ) -> ConnectResult:
-    del apply, home
     alias = _default_alias(routes, model)
-    instructions = (
-        "Run Aider against Launchpad:\n"
-        f"  OPENAI_API_BASE={shlex.quote(config.openai_base_url)} "
-        f"OPENAI_API_KEY={shlex.quote(config.api_key)} "
-        f"aider --model openai/{shlex.quote(alias)}"
+    base_home = home or user_home()
+    config_path = base_home / ".aider.conf.yml"
+    marker_begin = "# >>> llm-launchpad gateway >>>"
+    marker_end = "# <<< llm-launchpad gateway <<<"
+    block = (
+        f"{marker_begin}\n"
+        f"openai-api-base: {config.openai_base_url}\n"
+        f"openai-api-key: {config.api_key}\n"
+        f"model: openai/{alias}\n"
+        f"{marker_end}\n"
     )
-    return ConnectResult(client="aider", applied=False, config_path=None, instructions=instructions)
+    if apply:
+        current = config_path.read_text(encoding="utf-8") if config_path.exists() else ""
+        if marker_begin in current and marker_end in current:
+            begin_idx = current.index(marker_begin)
+            end_idx = current.index(marker_end, begin_idx)
+            head = current[:begin_idx]
+            tail = current[end_idx + len(marker_end) :].lstrip("\n")
+            updated = head.rstrip("\n") + ("\n\n" if head.strip() else "") + block + ("\n" + tail if tail else "")
+        elif marker_begin in current or marker_end in current:
+            raise ValueError(
+                f"Malformed llm-launchpad marker block in {config_path}; fix or remove the partial marker before applying."
+            )
+        else:
+            updated = current.rstrip("\n") + ("\n\n" if current.strip() else "") + block
+        write_text_with_backup(config_path, updated, mode=0o600)
+        instructions = (
+            f"Updated {config_path} to route Aider through {config.openai_base_url} (model=openai/{alias}).\n"
+            f"Run: aider"
+        )
+    else:
+        instructions = (
+            "Run Aider against Launchpad:\n"
+            f"  OPENAI_API_BASE={shlex.quote(config.openai_base_url)} "
+            f"OPENAI_API_KEY={shlex.quote(config.api_key)} "
+            f"aider --model openai/{shlex.quote(alias)}\n\n"
+            f"Or persist to {config_path} with:\n  launchpad connect aider --model {alias} --apply"
+        )
+    return ConnectResult(
+        client="aider",
+        applied=apply,
+        config_path=config_path if apply else None,
+        instructions=instructions,
+    )
 
 
 def _connect_generic_openai(

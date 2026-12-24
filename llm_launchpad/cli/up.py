@@ -1,7 +1,8 @@
-"""Developer-first ``launchpad up``, ``launchpad down``, and ``launchpad discover`` CLI flows."""
+"""Developer-first ``launchpad up``, ``down``, ``run``, ``alias``, ``smoke``, ``compare``, and ``discover`` CLI flows."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 import json
 import os
@@ -11,6 +12,7 @@ from typing import Any
 
 import typer
 
+from ..api import Launchpad
 from ..core.connection_store import remove_connection, save_connection
 from ..core.deploy_log_summary import DeployLogSummarizer, beautify_summary_line
 from ..core.deployment_lifecycle import (
@@ -30,6 +32,7 @@ from ..core.naming import build_deployment_name
 from ..core.orchestrator import Orchestrator
 from ..core.prime_auth import load_prime_config
 from ..core.prime_backend import PrimeBackend
+from ..core.runner import compare_endpoints, run_command_with_env, run_gateway_smoke
 from ..core.vast_auth import resolve_vast_credentials
 from ..core.vast_backend import VastBackend
 from ..engines.sizer import ModelInspection, PlacementCandidate, inspect_model, rank_placements
@@ -41,7 +44,7 @@ from ..engines.spec import (
     parse_duration_seconds,
     resolve_spec_target,
 )
-from ..gateway.config import ensure_gateway_config
+from ..gateway.config import ensure_gateway_config, load_gateway_config
 from ..gateway.daemon import probe_gateway_health, start_gateway_daemon
 from ..gateway.store import GatewayRoute, GatewayStore
 from ..protocol.enums import BackendType, ComputeProvider, VisionMode
@@ -56,6 +59,23 @@ from ..protocol.models import (
     VastOfferQuery,
     VastProviderOptions,
 )
+
+alias_app = typer.Typer(help="Manage logical role aliases (e.g. 'coder' -> target model) and fallbacks.")
+
+
+def _probe_local_gpu(spec: DeploySpec) -> tuple[str, int, float] | None:
+    wanted = {p.strip().lower() for p in spec.providers}
+    if not ("any" in wanted or "local" in wanted):
+        return None
+    try:
+        from ..providers.local_host import probe_local_compute
+
+        info = probe_local_compute()
+        if info is not None and info.runnable:
+            return info.as_placement_tuple()
+    except Exception:
+        pass
+    return None
 
 
 def _configured_ssh_hosts(spec: DeploySpec, manifest: LaunchpadManifest) -> dict[str, SshHostConfig]:
@@ -267,6 +287,8 @@ def run_up_command(
     idle_shutdown: str | None = None,
     runtime_image: str | None = None,
     strict_arch: bool = False,
+    gpu_ids: str | None = None,
+    fallback: str | None = None,
     manifest_path: Path | None = None,
     dry_run: bool = False,
     yes: bool = False,
@@ -279,6 +301,11 @@ def run_up_command(
     providers_override = (
         tuple(part.strip() for part in provider.split(",") if part.strip())
         if provider
+        else None
+    )
+    fallbacks_override = (
+        tuple(part.strip() for part in fallback.split(",") if part.strip())
+        if fallback
         else None
     )
     idle_override = parse_duration_seconds(idle_shutdown) if idle_shutdown is not None else None
@@ -300,6 +327,8 @@ def run_up_command(
         idle_shutdown_seconds=idle_override,
         runtime_image=runtime_image,
         strict_arch=strict_arch if strict_arch else None,
+        gpu_ids=gpu_ids,
+        fallback_aliases=fallbacks_override,
     )
 
     try:
@@ -308,6 +337,7 @@ def run_up_command(
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=2) from None
 
+    local_gpu = _probe_local_gpu(spec)
     ssh_gpus, vast_offers, prime_offers, modal_prices = _probe_live_provider_supply(spec, inspection, manifest)
     placements = rank_placements(
         spec,
@@ -317,6 +347,7 @@ def run_up_command(
         vast_offers=vast_offers,
         prime_offers=prime_offers,
         ssh_host_gpus=ssh_gpus,
+        local_gpu=local_gpu,
     )
     if not placements:
         typer.echo(
@@ -382,6 +413,45 @@ def run_up_command(
         if inspection.engine == BackendType.LLAMACPP:
             os.environ["LLAMA_CPP_IMAGE_REF"] = spec.runtime_image
 
+    # Route zero-account local workstation deployments through LocalHostProvider
+    if chosen.provider == "local":
+        from ..providers.local_host import deploy_local_host
+
+        endpoint = deploy_local_host(
+            spec=spec,
+            inspection=inspection,
+            on_log=lambda line: None if as_json else typer.echo(line),
+        )
+        gw_cfg = None
+        if not no_proxy:
+            try:
+                gw_cfg = start_gateway_daemon()
+            except Exception:
+                gw_cfg = ensure_gateway_config()
+        store = GatewayStore()
+        store.sync_from_manifest(manifest)
+        store.upsert_route(
+            GatewayRoute(
+                alias=spec.resolved_alias(),
+                app_name=endpoint.name,
+                provider="local",
+                backend=inspection.engine.value,
+                resource_id=spec.resolved_alias(),
+                upstream_url=endpoint.web_url or "",
+                upstream_api_key=endpoint.endpoint_api_key or "",
+                model_id=endpoint.served_model_name or spec.resolved_alias(),
+                display_name=inspection.repo_id,
+                context_limit=inspection.context_tokens,
+                hourly_cost_usd=0.0,
+                verified_tools=True,
+                verified_vision=inspection.vision_enabled,
+                reasoning_enabled=bool(inspection.parsers.reasoning_parser),
+                fallback_aliases=spec.fallback_aliases,
+            )
+        )
+        _emit_ready_summary(spec, endpoint.web_url or "", gw_cfg, as_json=as_json)
+        return
+
     # Route BYO-SSH hosts through the dedicated SshHostProvider
     if chosen.provider.startswith("ssh://"):
         from ..providers.ssh_host import deploy_ssh_host
@@ -401,6 +471,7 @@ def run_up_command(
             except Exception:
                 gw_cfg = ensure_gateway_config()
         store = GatewayStore()
+        store.sync_from_manifest(manifest)
         store.upsert_route(
             GatewayRoute(
                 alias=spec.resolved_alias(),
@@ -417,13 +488,14 @@ def run_up_command(
                 verified_tools=True,
                 verified_vision=inspection.vision_enabled,
                 reasoning_enabled=bool(inspection.parsers.reasoning_parser),
+                fallback_aliases=spec.fallback_aliases,
             )
         )
         _emit_ready_summary(spec, endpoint.web_url or "", gw_cfg, as_json=as_json)
         return
 
     # Cloud placements: build failover ladder across top 3 cloud placements
-    cloud_placements = [p for p in placements if not p.provider.startswith("ssh://")][:3]
+    cloud_placements = [p for p in placements if p.provider != "local" and not p.provider.startswith("ssh://")][:3]
     attempts = [
         LifecycleAttempt(
             config=_build_deployment_config_for_placement(spec, inspection, p),
@@ -501,7 +573,9 @@ def run_up_command(
         except Exception:
             gw_cfg = ensure_gateway_config()
 
-    GatewayStore().upsert_route(
+    store = GatewayStore()
+    store.sync_from_manifest(manifest)
+    store.upsert_route(
         GatewayRoute(
             alias=spec.resolved_alias(),
             app_name=final_cfg.app_name or spec.resolved_alias(),
@@ -520,6 +594,7 @@ def run_up_command(
             verified_tools=(final_cfg.tool_calling or "").lower() == "passed",
             verified_vision=inspection.vision_enabled,
             reasoning_enabled=bool(inspection.parsers.reasoning_parser),
+            fallback_aliases=spec.fallback_aliases,
         )
     )
     _emit_ready_summary(spec, endpoint_url, gw_cfg, as_json=as_json)
@@ -542,8 +617,8 @@ def _emit_ready_summary(spec: DeploySpec, upstream_url: str, gw_cfg: Any, *, as_
     if gw_cfg is not None:
         typer.echo(f"  OpenAI API:    {gw_cfg.openai_base_url}  (model: {alias})")
         typer.echo(f"  Anthropic API: {gw_cfg.anthropic_base_url}  (model: {alias})")
-        typer.echo(f"  Test now:      launchpad chat {alias} --prompt \"Hello\"")
-        typer.echo(f"  Benchmark:     launchpad bench --server-url {gw_cfg.base_url} --model {alias} --api-key {gw_cfg.api_key}")
+        typer.echo(f"  Chat / Smoke:  launchpad chat {alias} --prompt \"Hello\"  |  launchpad smoke {alias}")
+        typer.echo(f"  Benchmark:     launchpad bench {alias}")
     else:
         typer.echo(f"  Direct URL:    {upstream_url}")
 
@@ -554,7 +629,7 @@ def run_down_command(
     delete_disk: bool = False,
     yes: bool = False,
 ) -> None:
-    """Stop any deployment by gateway alias across SSH, Vast, Prime, or Modal."""
+    """Stop any deployment by gateway alias across Local, SSH, Vast, Prime, or Modal."""
     store = GatewayStore()
     store.sync_from_connection_store()
     route = store.get_route(alias) or store.resolve_route(alias)
@@ -569,10 +644,18 @@ def run_down_command(
             typer.echo("Aborted.")
             raise typer.Exit(code=1)
 
-    if route.provider == "ssh":
+    if route.provider == "local":
+        from ..providers.local_host import stop_local_deployment
+
+        stop_local_deployment(route.alias)
+    elif route.provider == "ssh":
         from ..providers.ssh_host import stop_ssh_host_deployment
 
         stop_ssh_host_deployment(route.alias)
+    elif route.provider == "external":
+        store.remove_route(route.alias)
+        typer.echo(f"Removed external upstream route '{route.alias}'.")
+        return
     else:
         provider = ComputeProvider(route.provider)
         backend = BackendType(route.backend)
@@ -646,3 +729,239 @@ def gateway_health_summary() -> dict[str, Any]:
     cfg = ensure_gateway_config()
     health = probe_gateway_health(cfg)
     return {"running": health is not None, "base_url": cfg.base_url, "openai_base_url": cfg.openai_base_url}
+
+
+def resolve_gateway_target(target: str) -> tuple[GatewayRoute, str, str | None, str, bool] | None:
+    """Resolve a gateway alias into ``(route, base_url, api_key, model_id, via_gateway)``."""
+    store = GatewayStore()
+    store.sync_from_connection_store()
+    try:
+        store.sync_from_manifest(load_launchpad_manifest())
+    except Exception:
+        pass
+    route = store.resolve_route(target)
+    if route is None:
+        return None
+    cfg = load_gateway_config()
+    if cfg is not None and probe_gateway_health(cfg) is not None:
+        return route, cfg.base_url, cfg.api_key, route.alias, True
+    return route, route.upstream_url, route.upstream_api_key or None, route.model_id, False
+
+
+def run_exec_command(
+    target: str,
+    command: Sequence[str],
+    *,
+    alias: str | None = None,
+    engine: str | None = None,
+    quant: str | None = None,
+    provider: str | None = None,
+    max_hourly_usd: float | None = None,
+    max_spend_usd: float | None = None,
+    keep: bool = False,
+    delete_disk: bool = False,
+    manifest_path: Path | None = None,
+) -> None:
+    """Run a command with OPENAI_*/ANTHROPIC_* wired to a model, tearing down on exit."""
+    cmd_list = list(command)
+    if cmd_list and cmd_list[0] == "--":
+        cmd_list = cmd_list[1:]
+    if not cmd_list:
+        typer.echo("Error: pass a command to execute after the model target (e.g. `launchpad run coder -- pytest`).", err=True)
+        raise typer.Exit(code=2)
+    lp = Launchpad()
+    try:
+        with lp.serve(
+            target,
+            alias=alias,
+            engine=engine,
+            quant=quant,
+            providers=provider,
+            max_hourly_usd=max_hourly_usd,
+            max_spend_usd=max_spend_usd,
+            manifest_path=manifest_path,
+            reuse_existing=True,
+            teardown_on_exit=not keep,
+            delete_disk=delete_disk,
+            on_log=lambda line: typer.echo(line, err=True),
+        ) as ep:
+            typer.echo(f"Running with '{ep.alias}' ({ep.openai_base_url})...", err=True)
+            exit_code = run_command_with_env(cmd_list, extra_env=ep.env())
+            tel = ep.telemetry()
+            spent = f"${tel.accrued_usd:.3f}" if tel.accrued_usd is not None else "$0.00"
+            c1m = f" (${tel.effective_cost_per_million_tokens:.2f}/1M)" if tel.effective_cost_per_million_tokens else ""
+            typer.echo(
+                f"Session '{ep.alias}': exit={exit_code}, spend={spent}{c1m}, "
+                f"tokens={tel.prompt_tokens + tel.completion_tokens:,}",
+                err=True,
+            )
+    except Exception as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
+
+def run_smoke_command(
+    model: str | None = None,
+    *,
+    server_url: str | None = None,
+    api_key: str | None = None,
+    timeout: int = 60,
+    as_json: bool = False,
+) -> None:
+    """Verify chat streaming, Anthropic translation, count_tokens, Responses API, and tool calling."""
+    via_gateway = True
+    if server_url:
+        base_url = server_url.strip()
+        resolved_key = (api_key or "").strip() or None
+        resolved_model = (model or "default").strip()
+    else:
+        resolved = resolve_gateway_target(model or "default")
+        if resolved is None:
+            typer.echo(
+                f"Error: no active model matches {model or 'default'!r}. Run `launchpad ps` or `launchpad up`.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        _route, base_url, resolved_key, resolved_model, via_gateway = resolved
+
+    results = run_gateway_smoke(
+        base_url=base_url,
+        api_key=resolved_key,
+        model=resolved_model,
+        via_gateway=via_gateway,
+        timeout=timeout,
+    )
+    all_passed = all(r.passed for r in results)
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "model": resolved_model,
+                    "base_url": base_url,
+                    "passed": all_passed,
+                    "checks": [
+                        {"name": r.name, "passed": r.passed, "detail": r.detail, "latency_ms": r.latency_ms}
+                        for r in results
+                    ],
+                },
+                indent=2,
+            )
+        )
+    else:
+        typer.echo(f"Smoke test for '{resolved_model}' ({base_url}):")
+        for r in results:
+            tag = "[ok]" if r.passed else "[FAIL]"
+            color = typer.colors.GREEN if r.passed else typer.colors.RED
+            lat = f" ({r.latency_ms:.0f}ms)" if r.latency_ms is not None else ""
+            typer.secho(f"  {tag:<6} {r.name:<24} {r.detail}{lat}", fg=color)
+    if not all_passed:
+        raise typer.Exit(code=1)
+
+
+def run_compare_command(
+    models: Sequence[str],
+    *,
+    prompt: str,
+    system: str | None = None,
+    max_tokens: int = 256,
+    as_json: bool = False,
+) -> None:
+    """Compare two or more active gateway models side by side on the same prompt."""
+    targets: list[tuple[str, str, str | None, str, float | None]] = []
+    for name in models:
+        resolved = resolve_gateway_target(name)
+        if resolved is None:
+            typer.echo(f"Error: no active model matches {name!r}. Run `launchpad ps` to inspect.", err=True)
+            raise typer.Exit(code=1)
+        route, base_url, api_key, model_id, _via_gw = resolved
+        targets.append((name, base_url, api_key, model_id, route.hourly_cost_usd))
+
+    entries = compare_endpoints(targets, prompt=prompt, system=system, max_tokens=max_tokens)
+    if as_json:
+        typer.echo(
+            json.dumps(
+                [
+                    {
+                        "alias": e.alias,
+                        "ttft_ms": e.ttft_ms,
+                        "latency_ms": e.latency_ms,
+                        "tok_per_sec": e.tok_per_sec,
+                        "output_tokens": e.output_tokens,
+                        "est_cost_per_million_usd": e.est_cost_per_million_usd,
+                        "reply": e.reply,
+                        "error": e.error,
+                    }
+                    for e in entries
+                ],
+                indent=2,
+            )
+        )
+        return
+
+    typer.echo(f"{'MODEL':<18} {'TTFT':<10} {'TOK/S':<9} {'TOKENS':<8} {'$/1M':<9} STATUS")
+    for e in entries:
+        ttft = f"{e.ttft_ms:.0f}ms" if e.ttft_ms is not None else "-"
+        tps = f"{e.tok_per_sec:.1f}" if e.tok_per_sec is not None else "-"
+        ppm = f"${e.est_cost_per_million_usd:.2f}" if e.est_cost_per_million_usd is not None else "-"
+        status = f"ERR: {e.error[:40]}" if e.error else "ok"
+        typer.echo(f"{e.alias:<18} {ttft:<10} {tps:<9} {e.output_tokens:<8} {ppm:<9} {status}")
+    for e in entries:
+        if e.reply:
+            typer.echo(f"\n--- {e.alias} ---")
+            typer.echo(e.reply)
+
+
+@alias_app.command("list")
+def alias_list(
+    as_json: bool = typer.Option(False, "--json", help="Print JSON output."),
+) -> None:
+    """List logical role aliases and their fallback chains."""
+    store = GatewayStore()
+    try:
+        store.sync_from_manifest(load_launchpad_manifest())
+    except Exception:
+        pass
+    aliases = store.list_aliases()
+    if as_json:
+        typer.echo(json.dumps([a.to_dict() for a in aliases], indent=2))
+        return
+    if not aliases:
+        typer.echo("No logical aliases configured. Create one with `launchpad alias set coder <model>`.")
+        return
+    typer.echo(f"{'ALIAS':<18} {'TARGET':<22} FALLBACKS")
+    for a in aliases:
+        fb = ", ".join(a.fallback_aliases) if a.fallback_aliases else "-"
+        typer.echo(f"{a.alias:<18} {a.target:<22} {fb}")
+
+
+@alias_app.command("set")
+def alias_set(
+    alias: str = typer.Argument(..., help="Logical role name (e.g. coder, fast, vision)."),
+    target: str = typer.Argument(..., help="Target deployed alias or external upstream name."),
+    fallback: str | None = typer.Option(None, "--fallback", help="Comma-separated fallback aliases."),
+) -> None:
+    """Point a logical alias at a running model without reconnecting coding agents."""
+    fallbacks = tuple(p.strip() for p in (fallback or "").split(",") if p.strip())
+    store = GatewayStore()
+    try:
+        saved = store.set_alias(alias, target, fallback_aliases=fallbacks)
+    except ValueError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=2) from None
+    fb_str = f" (fallbacks: {', '.join(saved.fallback_aliases)})" if saved.fallback_aliases else ""
+    typer.echo(f"Alias '{saved.alias}' -> '{saved.target}'{fb_str}")
+
+
+@alias_app.command("rm")
+def alias_rm(
+    alias: str = typer.Argument(..., help="Logical alias name to remove."),
+) -> None:
+    """Remove a logical role alias."""
+    store = GatewayStore()
+    if store.remove_alias(alias):
+        typer.echo(f"Removed alias '{alias}'.")
+    else:
+        typer.echo(f"Error: alias {alias!r} not found.", err=True)
+        raise typer.Exit(code=1)
