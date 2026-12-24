@@ -4,18 +4,26 @@ The [GitHub Actions workflow](../.github/workflows/runtime-images.yml) builds
 Linux x86-64 images on standard runners. It checks each image with networking
 disabled and no GPU or model. Pull requests run these checks without publishing.
 Relevant changes on `main`, weekly builds and manual runs on `main` with
-**Publish tested images** enabled push successful builds to GHCR.
+**Publish tested images** enabled push successful builds to GHCR. Trivy scans
+the local image before publication. Scan errors and critical vulnerabilities
+with available fixes block that image. High and unfixed findings remain visible
+in the job log.
 
 | Build argument | Example GHCR image under `ghcr.io/thomasrochefortb/` | Intended use |
 | --- | --- | --- |
 | `prime-llamacpp` | `llm-launchpad-llamacpp:b13501-cu128` | Prime GPU Sandboxes, CUDA 12.8 |
 | `llamacpp` | `llm-launchpad-llamacpp:b13499` | SSH rentals |
-| `vllm` | `llm-launchpad-vllm:v0.29.0` | SSH rentals |
+| `vllm` | `llm-launchpad-vllm:v0.35.0` | SSH rentals, CUDA 13.2 |
 
 The `latest` tags refer to the SSH variants. Version tags can be rebuilt;
 record the digest to identify an exact build. GHCR packages start private.
 To allow anonymous pulls, open each package's **Package settings → Change
 visibility** and select **Public**. This affects every tag in the package.
+
+The three images default to UID 10001 with home `/home/inference`. Give that
+user write access to mounted model caches. SSH providers that generate host
+keys and start `sshd` must run their initialization as root. Provider defaults
+that pull upstream images directly do not inherit these image customizations.
 
 ## Build locally
 

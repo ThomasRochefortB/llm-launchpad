@@ -58,7 +58,9 @@ with lp.serve("Qwen/Qwen3-Coder-30B-A3B-Instruct", max_spend=3.00) as ep:
     print(f"Session spend: ${ep.spend_usd or 0.0:.3f}")
 ```
 
-You can also declare recurring profiles, named SSH hosts, external upstreams (`[upstreams.*]`), and logical `[aliases]` in `launchpad.toml` (global `~/.config/llm-launchpad/launchpad.toml` or project-local `./launchpad.toml`). Any model declared under `[models.<name>]` can even wake on demand when a client requests it through the gateway.
+Declare recurring profiles, SSH hosts, external upstreams (`[upstreams.*]`), and `[aliases]` in `~/.config/llm-launchpad/launchpad.toml`. Only global `[models.<name>]` profiles can wake on demand through the gateway.
+
+To use a project file, review it first and pass `--manifest ./launchpad.toml` to `up` or `run` (SDK: `manifest_path=Path("launchpad.toml")`). Manifests can select runtime images, start paid deployments and send environment credentials to configured upstreams. Explicitly registered routes persist in the gateway database. Keep the gateway on loopback; `proxy start --allow-remote` permits a non-loopback bind and sends credentials and prompts over plaintext HTTP.
 
 ## Prerequisites
 - **uv** for Python, environment, and CLI tool management (install with `curl -LsSf https://astral.sh/uv/install.sh | sh`)

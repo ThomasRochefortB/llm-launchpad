@@ -458,9 +458,6 @@ GGUF_FILE_VARIABLE = "LLM_LAUNCHPAD_GGUF_FILE"
 # Only characters shlex.quote leaves alone, so the placeholder survives the join
 # as itself and can be spliced back out by name.
 GGUF_FILE_PLACEHOLDER = "@@llm-launchpad-staged-gguf@@"
-# Prime passes its key by environment for the same reason: a key in argv
-# is readable by anything that can list processes on the host.
-PRIME_API_KEY_PLACEHOLDER = "@@llm-launchpad-prime-api-key@@"
 
 
 def gguf_exec_command(

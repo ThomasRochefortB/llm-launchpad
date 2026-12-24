@@ -12,6 +12,7 @@ from ..gateway.config import (
     DEFAULT_GATEWAY_PORT,
     ensure_gateway_config,
     load_gateway_config,
+    validate_bind_host,
 )
 from ..gateway.daemon import (
     fetch_gateway_status,
@@ -30,17 +31,22 @@ proxy_app = typer.Typer(help="Manage the local OpenAI & Anthropic token gateway 
 @proxy_app.command("start")
 def proxy_start(
     host: str = typer.Option(DEFAULT_GATEWAY_HOST, help="Bind address (loopback recommended)."),
+    allow_remote: bool = typer.Option(False, "--allow-remote", help="Allow non-loopback HTTP on a trusted network."),
     port: int = typer.Option(DEFAULT_GATEWAY_PORT, min=1, max=65535, help="Local TCP port."),
     foreground: bool = typer.Option(False, "--foreground", "-f", help="Run in the foreground instead of detaching."),
 ) -> None:
     """Start the local token gateway daemon."""
+    try:
+        validate_bind_host(host, allow_remote=allow_remote)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="--host") from None
     if foreground:
         cfg = ensure_gateway_config(host=host, port=port)
         typer.echo(f"Launchpad gateway listening on {cfg.base_url} (OpenAI: {cfg.openai_base_url}, Anthropic: {cfg.anthropic_base_url})")
-        asyncio.run(run_gateway_foreground(host=cfg.host, port=cfg.port))
+        asyncio.run(run_gateway_foreground(host=cfg.host, port=cfg.port, allow_remote=allow_remote))
         return
     try:
-        cfg = start_gateway_daemon(host=host, port=port)
+        cfg = start_gateway_daemon(host=host, port=port, allow_remote=allow_remote)
     except RuntimeError as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from None
@@ -155,6 +161,10 @@ def proxy_service(
 ) -> None:
     """Print a user service file (systemd or launchd) for keeping the gateway running."""
     cfg = ensure_gateway_config()
+    try:
+        validate_bind_host(cfg.host)
+    except ValueError:
+        raise typer.BadParameter("Gateway service templates require a loopback host.") from None
     fmt = target.strip().lower()
     if fmt == "systemd":
         typer.echo(render_systemd_service(cfg))

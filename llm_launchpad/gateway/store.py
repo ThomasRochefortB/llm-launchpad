@@ -239,6 +239,15 @@ class GatewayStore:
         ledger_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(request_ledger)").fetchall()}
         if "cached_tokens" not in ledger_cols:
             conn.execute("ALTER TABLE request_ledger ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
+        if conn.execute("PRAGMA user_version").fetchone()[0] == 0:
+            # Older databases cannot distinguish explicitly trusted manifests
+            # from directory auto-discovery. Re-enable routes on trusted sync.
+            conn.execute(
+                "UPDATE routes SET upstream_api_key='', stopped_at=COALESCE(stopped_at, ?) "
+                "WHERE provider='external' AND app_name='external:' || alias",
+                (time.time(),),
+            )
+            conn.execute("PRAGMA user_version=1")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=10.0)

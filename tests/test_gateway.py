@@ -225,6 +225,16 @@ class GatewayServerIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await self.gw_runner.cleanup()
         await self.up_runner.cleanup()
 
+    async def test_absent_gateway_key_denies_all_protected_routes(self) -> None:
+        async with aiohttp.ClientSession() as session:
+            for key in ("", "   "):
+                self.server.config = GatewayConfig(api_key=key)
+                for path in ("/v1/models", "/_launchpad/status"):
+                    async with session.get(self.gw_url + path, headers={"x-api-key": "guess"}) as resp:
+                        self.assertEqual(resp.status, 401)
+                async with session.get(self.gw_url + "/health") as resp:
+                    self.assertEqual(resp.status, 200)
+
     async def test_auth_openai_anthropic_streaming_and_telemetry(self) -> None:
         self.store.upsert_route(
             GatewayRoute(
@@ -339,6 +349,18 @@ class GatewayServerIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
 
 class GatewayConfigAndCliTests(unittest.TestCase):
+    def test_remote_bind_requires_acknowledgement(self) -> None:
+        runner = CliRunner()
+        args = ["proxy", "start", "--host", "0.0.0.0"]
+        with patch("llm_launchpad.cli.proxy.start_gateway_daemon", return_value=GatewayConfig()) as start:
+            self.assertEqual(runner.invoke(cli_app, args).exit_code, 2)
+            start.assert_not_called()
+            self.assertEqual(runner.invoke(cli_app, [*args, "--allow-remote"]).exit_code, 0)
+            self.assertTrue(start.call_args.kwargs["allow_remote"])
+        self.assertEqual(GatewayConfig(host="::1").base_url, "http://[::1]:4100")
+        with self.assertRaises(ValueError):
+            render_systemd_service(GatewayConfig(host="::"))
+
     def test_ensure_gateway_config_persists_stable_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "gateway.json"

@@ -823,11 +823,12 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
  Start the local token gateway daemon.
 
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
-│ --host                <str>                      Bind address (loopback recommended).            │
-│                                                  [default: 127.0.0.1]                            │
-│ --port                <int range> [1<=x<=65535]  Local TCP port. [default: 4100]                 │
-│ --foreground  -f      <bool>                     Run in the foreground instead of detaching.     │
-│ --help                <bool>                     Show this message and exit.                     │
+│ --host                  <str>                      Bind address (loopback recommended).          │
+│                                                    [default: 127.0.0.1]                          │
+│ --allow-remote          <bool>                     Allow non-loopback HTTP on a trusted network. │
+│ --port                  <int range> [1<=x<=65535]  Local TCP port. [default: 4100]               │
+│ --foreground    -f      <bool>                     Run in the foreground instead of detaching.   │
+│ --help                  <bool>                     Show this message and exit.                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -899,7 +900,8 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --keep                 <bool>                   Leave a newly provisioned model running after    │
 │                                                 the command exits.                               │
 │ --delete-disk          <bool>                   Delete Prime cache disks on teardown.            │
-│ --manifest     -f      <str>                    Explicit path to launchpad.toml.                 │
+│ --manifest     -f      <str>                    Load a trusted project manifest. May use         │
+│                                                 environment credentials.                         │
 │ --help                 <bool>                   Show this message and exit.                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
@@ -1139,7 +1141,8 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │                                                   day-0 models.                                  │
 │ --strict-arch            <bool>                   Refuse GGUF architectures outside the bundled  │
 │                                                   manifest.                                      │
-│ --manifest       -f      <str>                    Explicit path to a launchpad.toml file.        │
+│ --manifest       -f      <str>                    Load a trusted project manifest. May use       │
+│                                                   environment credentials.                       │
 │ --dry-run                <bool>                   Inspect model and rank live placements without │
 │                                                   deploying.                                     │
 │ --yes            -y      <bool>                   Skip confirmation prompt.                      │

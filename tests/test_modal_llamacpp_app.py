@@ -103,36 +103,37 @@ class ModalLlamaCppAppTests(unittest.TestCase):
             modal_llamacpp_app.serve.local()
         return list(popen.call_args.args[0]), popen.call_args.kwargs["env"], output.getvalue()
 
-    def test_serve_enforces_persisted_api_key_by_env_and_flag(self) -> None:
+    def test_serve_enforces_persisted_api_key_by_env(self) -> None:
         command, env, printed = self._serve_with_key({"api_key": "persisted-secret"})
 
-        self.assertEqual(command[command.index("--api-key") + 1], "persisted-secret")
-        self.assertEqual(env["LLAMA_ARG_API_KEY"], "persisted-secret")
+        self.assertNotIn("persisted-secret", command)
+        self.assertEqual(env["LLAMA_API_KEY"], "persisted-secret")
         self.assertNotIn("persisted-secret", printed)
-        self.assertIn("[redacted]", printed)
 
     def test_serve_falls_back_to_deploy_time_env_for_api_key(self) -> None:
         command, env, _printed = self._serve_with_key(
             {}, environ={"LLAMA_ARG_API_KEY": "env-secret"},
         )
 
-        self.assertEqual(command[command.index("--api-key") + 1], "env-secret")
-        self.assertEqual(env["LLAMA_ARG_API_KEY"], "env-secret")
+        self.assertNotIn("env-secret", command)
+        self.assertEqual(env["LLAMA_API_KEY"], "env-secret")
 
     def test_serve_leaves_caller_supplied_api_key_alone(self) -> None:
-        command, env, _printed = self._serve_with_key(
-            {"api_key": "minted-secret", "server_args": ["--ctx-size", "131072", "--api-key=caller-secret"]},
+        command, env, printed = self._serve_with_key(
+            {"api_key": "minted-secret", "server_args": ["--ctx-size", "131072", "--api-key=caller-secret", "--hf-token", "private-token"]},
         )
 
-        self.assertEqual(command.count("--api-key=caller-secret"), 1)
+        self.assertNotIn("caller-secret", " ".join(command))
+        self.assertNotIn("caller-secret", printed)
+        self.assertNotIn("private-token", printed)
         self.assertNotIn("minted-secret", command)
-        self.assertEqual(env["LLAMA_ARG_API_KEY"], "minted-secret")
+        self.assertEqual(env["LLAMA_API_KEY"], "caller-secret")
 
     def test_serve_without_any_key_stays_unauthenticated(self) -> None:
         command, env, _printed = self._serve_with_key({})
 
         self.assertNotIn("--api-key", command)
-        self.assertNotIn("LLAMA_ARG_API_KEY", env)
+        self.assertNotIn("LLAMA_API_KEY", env)
 
     def test_serve_arms_calibration_recorder_before_fit_output(self) -> None:
         """The fit marker must print on the non-artifact path too, or a
@@ -165,7 +166,7 @@ class ModalLlamaCppAppTests(unittest.TestCase):
         from llm_launchpad.backends import modal_llamacpp_app
 
         self.assertEqual(
-            modal_llamacpp_app._config_for_log({"api_key": "secret", "repo_id": "x"}),
+            modal_llamacpp_app._config_for_log({"api_key": "secret", "repo_id": "x", "server_args": ["--api-key=secret"]}),
             {"repo_id": "x"},
         )
         self.assertEqual(modal_llamacpp_app._config_for_log({"api_key": None}), {})

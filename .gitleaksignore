@@ -1,0 +1,4 @@
+# Synthetic test values in these specific historical commits.
+b7986d27b5230763d13400f66d69d292e13a1ed3:tests/test_security_guards.py:generic-api-key:37
+f93a8932cc1bf2799d49bca018e98701e23cbd9b:tests/test_canary_live.py:generic-api-key:66
+16c193d1d681f31957fafe29b56e1a97c9ef0fa5:tests/test_orchestrator_network_loops.py:curl-auth-header:209

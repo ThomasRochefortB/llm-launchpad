@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass
+from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,20 @@ GATEWAY_CONFIG_PATH = SETTINGS_DIR / "gateway.json"
 GATEWAY_DB_PATH = SETTINGS_DIR / "gateway.db"
 
 
+def validate_bind_host(host: str, *, allow_remote: bool = False) -> None:
+    """Require explicit consent for a network-accessible plaintext gateway."""
+    if host == "localhost":
+        return
+    try:
+        addr = ip_address(host)
+    except ValueError:
+        raise ValueError("Gateway host must be localhost or an IP address.") from None
+    if "%" in host:
+        raise ValueError("Gateway host cannot contain a zone identifier.")
+    if not addr.is_loopback and not allow_remote:
+        raise ValueError("Non-loopback HTTP requires --allow-remote. Use a trusted network or an SSH tunnel.")
+
+
 @dataclass(frozen=True)
 class GatewayConfig:
     """Stable loopback address and static local bearer token for the gateway."""
@@ -31,7 +46,8 @@ class GatewayConfig:
 
     @property
     def base_url(self) -> str:
-        return f"http://{self.host}:{self.port}"
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return f"http://{host}:{self.port}"
 
     @property
     def openai_base_url(self) -> str:

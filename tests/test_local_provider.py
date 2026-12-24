@@ -34,6 +34,35 @@ def _missing(provider: ComputeProvider) -> ProviderReadiness:
 
 
 class LocalProviderTests(unittest.TestCase):
+    def test_local_docker_auth_failure_removes_container_without_writing_secrets(self) -> None:
+        spec = DeploySpec(repo_id="test/model", alias="private", verify_tools=False)
+        inspection = ModelInspection(
+            repo_id=spec.repo_id, engine=BackendType.VLLM, quant=None, weights_gib=3,
+            kv_and_overhead_gib=1, vision_supported=False, vision_enabled=False,
+        )
+        compute = LocalComputeInfo(accelerator="RTX 4090", count=1, per_device_vram_gib=24, runner="docker", has_nvidia=True)
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("llm_launchpad.providers.local_host.settings_dir", return_value=Path(tmp)),
+            patch("llm_launchpad.providers.local_host.shutil.which", return_value="docker"),
+            patch("llm_launchpad.providers.local_host.subprocess.run", return_value=MagicMock(returncode=0)) as run,
+            patch("huggingface_hub.get_token", return_value="fixture-token"),
+            patch("llm_launchpad.providers.ssh_driver.requests.Session.get", return_value=MagicMock(status_code=200)),
+            patch("llm_launchpad.providers.ssh_driver.requests.Session.post", return_value=MagicMock(status_code=200)),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "anonymous inference"):
+                deploy_local_host(
+                    spec=spec, inspection=inspection, compute=compute,
+                    state_path=Path(tmp) / "state.json", logs_dir=Path(tmp) / "logs",
+                )
+            launch = next(call for call in run.call_args_list if call.args[0][1] == "run")
+            self.assertEqual(launch.kwargs["env"]["HF_TOKEN"], "fixture-token")
+            self.assertNotIn("fixture-token", " ".join(launch.args[0]))
+            self.assertNotIn(launch.kwargs["env"]["VLLM_API_KEY"], " ".join(launch.args[0]))
+            self.assertNotIn("--env-file", launch.args[0])
+            self.assertFalse((Path(tmp) / "local_env").exists())
+            self.assertEqual(run.call_args.args[0][1:3], ["rm", "-f"])
+
     def test_probe_local_compute_detects_nvidia_and_apple_silicon(self) -> None:
         fake_nvidia = "0, NVIDIA GeForce RTX 4090, 24576, 512, 24064, 0000:01:00.0\n"
         with (
@@ -143,8 +172,8 @@ class LocalProviderTests(unittest.TestCase):
             self.assertEqual(ep.hourly_cost_usd, 0.0)
             self.assertEqual(captured_env.get("CUDA_VISIBLE_DEVICES"), "0")
             # Secret API key must pass via env, never argv
-            self.assertTrue(captured_env.get("LLAMA_ARG_API_KEY"))
-            self.assertNotIn(captured_env["LLAMA_ARG_API_KEY"], " ".join(captured_cmd))
+            self.assertTrue(captured_env.get("LLAMA_API_KEY"))
+            self.assertNotIn(captured_env["LLAMA_API_KEY"], " ".join(captured_cmd))
             self.assertEqual(len(list_local_deployments(state_path)), 1)
             self.assertIn("llama-server ready", logs_local_deployment("local-qwen", state_path=state_path))
 

@@ -245,11 +245,8 @@ class ModalBackend:
                 env["LLAMACPP_SERVE_PORT"] = str(config.port)
             endpoint_key = (config.endpoint_api_key or "").strip()
             if endpoint_key:
-                # llama.cpp reads LLAMA_ARG_API_KEY natively, the same
-                # convention Prime's env-file uses. The local entrypoint also
-                # persists it into the volume config, so the deployed web
-                # server enforces it even though `modal deploy` runs without
-                # this env. Keeping it in env, not argv, keeps it out of `ps`.
+                # The Modal entrypoint persists this legacy setting and maps
+                # it to LLAMA_API_KEY when starting llama-server.
                 env["LLAMA_ARG_API_KEY"] = endpoint_key
             return env
         if config.backend != BackendType.VLLM:

@@ -53,8 +53,7 @@ class BackendEnvTests(unittest.TestCase):
         self.assertEqual(env["VLLM_API_KEY"], "minted-endpoint-key")
 
     def test_llamacpp_endpoint_key_is_passed_by_environment(self) -> None:
-        """llama.cpp reads LLAMA_ARG_API_KEY itself; the local entrypoint
-        persists it into the volume config for the deployed web server."""
+        """The local Modal entrypoint persists the key for the deployed web server."""
         env = ModalBackend.env_for_backend(
             DeploymentConfig(
                 backend=BackendType.LLAMACPP,

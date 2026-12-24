@@ -239,15 +239,15 @@ class GatewayServer:
 
     def _is_authorized(self, request: web.Request) -> bool:
         expected = self.config.api_key
-        if not expected:
-            return True
+        if not expected.strip() or not expected.isascii():
+            return False
         auth = request.headers.get("Authorization", "")
         if auth.lower().startswith("bearer "):
             token = auth[7:].strip()
-            if hmac.compare_digest(token, expected):
+            if token.isascii() and hmac.compare_digest(token, expected):
                 return True
         x_api_key = request.headers.get("x-api-key", "").strip()
-        return bool(x_api_key and hmac.compare_digest(x_api_key, expected))
+        return bool(x_api_key and x_api_key.isascii() and hmac.compare_digest(x_api_key, expected))
 
     @web.middleware
     async def _auth_middleware(
@@ -454,7 +454,7 @@ class GatewayServer:
         failed_url = route.upstream_url.rstrip("/")
         target_url = f"{failed_url}{path}"
         try:
-            resp = await self._session.post(target_url, json=payload, headers=headers)
+            resp = await self._session.post(target_url, json=payload, headers=headers, allow_redirects=False)
             return resp, route
         except aiohttp.ClientConnectorError:
             lock = self._heal_locks.setdefault(route.alias, asyncio.Lock())
@@ -469,7 +469,10 @@ class GatewayServer:
                     self.store.update_upstream_url(latest.alias, healed_url)
                     refreshed = self.store.get_route(latest.alias) or latest
             retry_url = f"{refreshed.upstream_url.rstrip('/')}{path}"
-            resp = await self._session.post(retry_url, json=payload, headers=headers)
+            headers.pop("Authorization", None)
+            if refreshed.upstream_api_key:
+                headers["Authorization"] = f"Bearer {refreshed.upstream_api_key}"
+            resp = await self._session.post(retry_url, json=payload, headers=headers, allow_redirects=False)
             return resp, refreshed
 
     async def _resolve_chain_or_wake(

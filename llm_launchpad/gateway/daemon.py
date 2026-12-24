@@ -23,6 +23,7 @@ from .config import (
     ensure_gateway_config,
     load_gateway_config,
     record_gateway_process,
+    validate_bind_host,
 )
 from .server import GatewayServer
 from .store import GatewayStore
@@ -33,7 +34,7 @@ GATEWAY_LOG_PATH = SETTINGS_DIR / "logs" / "gateway.log"
 def probe_gateway_health(config: GatewayConfig, *, timeout: float = 1.5) -> dict[str, Any] | None:
     """Return health JSON if the gateway is responding on its configured port."""
     try:
-        response = requests.get(f"{config.base_url}/_launchpad/health", timeout=timeout)
+        response = requests.get(f"{config.base_url}/_launchpad/health", timeout=timeout, allow_redirects=False)
         if response.status_code == 200:
             data = response.json()
             if isinstance(data, dict) and data.get("status") == "ok":
@@ -47,7 +48,7 @@ def fetch_gateway_status(config: GatewayConfig, *, timeout: float = 2.0) -> dict
     """Fetch full route & telemetry status from a running local gateway."""
     try:
         headers = {"Authorization": f"Bearer {config.api_key}"} if config.api_key else {}
-        response = requests.get(f"{config.base_url}/_launchpad/status", headers=headers, timeout=timeout)
+        response = requests.get(f"{config.base_url}/_launchpad/status", headers=headers, timeout=timeout, allow_redirects=False)
         if response.status_code == 200:
             data = response.json()
             if isinstance(data, dict):
@@ -74,9 +75,13 @@ def start_gateway_daemon(
     config_path: Path | None = None,
     db_path: Path | None = None,
     wait_seconds: float = 5.0,
+    allow_remote: bool = False,
 ) -> GatewayConfig:
     """Start the local gateway in a detached session if not already healthy."""
+    if host is not None:
+        validate_bind_host(host, allow_remote=allow_remote)
     cfg = ensure_gateway_config(host=host, port=port, path=config_path)
+    validate_bind_host(cfg.host, allow_remote=allow_remote)
     if probe_gateway_health(cfg) is not None:
         return cfg
 
@@ -90,6 +95,8 @@ def start_gateway_daemon(
         "--port",
         str(cfg.port),
     ]
+    if allow_remote:
+        cmd.append("--allow-remote")
     if config_path is not None:
         cmd.extend(["--config", str(config_path)])
     if db_path is not None:
@@ -141,6 +148,7 @@ def stop_gateway_daemon(*, config_path: Path | None = None, wait_seconds: float 
 
 def render_systemd_service(config: GatewayConfig) -> str:
     """Render a user-level systemd unit for running the gateway permanently."""
+    validate_bind_host(config.host)
     return (
         "[Unit]\n"
         "Description=LLM-Launchpad Local OpenAI & Anthropic Token Gateway\n"
@@ -156,6 +164,7 @@ def render_systemd_service(config: GatewayConfig) -> str:
 
 def render_launchd_plist(config: GatewayConfig) -> str:
     """Render a macOS LaunchAgent plist for running the gateway permanently."""
+    validate_bind_host(config.host)
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
@@ -184,8 +193,10 @@ async def run_gateway_foreground(
     port: int = DEFAULT_GATEWAY_PORT,
     config_path: Path | None = None,
     db_path: Path | None = None,
+    allow_remote: bool = False,
 ) -> None:
     """Run the local gateway in the current process until SIGINT/SIGTERM."""
+    validate_bind_host(host, allow_remote=allow_remote)
     cfg = ensure_gateway_config(host=host, port=port, path=config_path)
     cfg = record_gateway_process(cfg, pid=os.getpid(), path=config_path)
     store = GatewayStore(path=db_path)
@@ -220,6 +231,7 @@ async def run_gateway_foreground(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the llm-launchpad local token gateway.")
     parser.add_argument("--host", default=DEFAULT_GATEWAY_HOST)
+    parser.add_argument("--allow-remote", action="store_true")
     parser.add_argument("--port", type=int, default=DEFAULT_GATEWAY_PORT)
     parser.add_argument("--config", type=Path, default=None)
     parser.add_argument("--db", type=Path, default=None)
@@ -227,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     asyncio.run(
         run_gateway_foreground(
             host=args.host,
+            allow_remote=args.allow_remote,
             port=args.port,
             config_path=args.config,
             db_path=args.db,

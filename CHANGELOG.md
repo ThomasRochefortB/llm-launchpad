@@ -7,6 +7,12 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+- Project manifests now require `--manifest` or an explicit SDK path. On first use, the gateway disables older manifest upstreams and clears their keys. Sync trusted configurations again and review saved aliases. Wake-on-request uses global profiles only.
+- The gateway rejects protected requests when its key is empty. Non-loopback HTTP requires `proxy start --allow-remote`; service templates require loopback.
+- Local and SSH Docker launches no longer write credential files. Redeploy existing endpoints to use the corrected llama.cpp authentication variable and remove obsolete `local_env/*.env` and remote `runtime/<alias>/runtime.env` files after verifying they are unused. Docker administrators can still read container environments.
+- Updated vLLM to 0.35.0 (Vast requires CUDA 13.2), patched the prebuilt images and added repository and pre-publication vulnerability checks.
+
 ## [1.3.0] - 2026-12-19
 
 ### Security

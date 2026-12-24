@@ -490,6 +490,20 @@ class PrimeScriptExecutionTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_failed_bootstrap_removes_both_credential_files(self) -> None:
+        self.host.recorder("docker")
+        self.host.recorder("nvidia-smi", exit_code=3)
+        config = _prime_llamacpp()
+        script = PrimeBackend._bootstrap_script(config, resolve_prime_launch_spec(config)).replace(
+            PRIME_RUNTIME_ROOT, str(self.runtime_root)
+        )
+        files = [self.runtime_root / filename for filename in ("runtime.env", "probe.curl")]
+        for file in files:
+            file.write_text("fixture")
+        completed = self.host.run("bash", script)
+        self.assertEqual(completed.returncode, 3)
+        self.assertFalse(any(file.exists() for file in files))
+
     def _bootstrap(self, config: DeploymentConfig) -> tuple[list[str], dict[str, str]]:
         """Run the bootstrap script; return the `docker run` argv and its env file."""
 
@@ -500,7 +514,10 @@ class PrimeScriptExecutionTests(unittest.TestCase):
             PRIME_RUNTIME_ROOT, str(self.runtime_root)
         )
 
+        env_path = self.runtime_root / "runtime.env"
+        env_path.write_text(PrimeBackend._docker_env_file(config))
         completed = self.host.run("bash", script)
+        self.assertFalse(env_path.exists())
 
         self.assertEqual(completed.returncode, 0, completed.stderr[-800:])
         self.assertEqual(
@@ -531,7 +548,7 @@ class PrimeScriptExecutionTests(unittest.TestCase):
         run, env = self._bootstrap(_prime_llamacpp())
         # The endpoint key is in the env file, never in the uploaded script.
         self.assertNotIn(ENDPOINT_KEY, run)
-        self.assertEqual(env["LLAMA_ARG_API_KEY"], ENDPOINT_KEY)
+        self.assertEqual(env["LLAMA_API_KEY"], ENDPOINT_KEY)
 
         completed = self._container(run, env)
 
@@ -543,7 +560,8 @@ class PrimeScriptExecutionTests(unittest.TestCase):
         argv = server["argv"]
         self.assertEqual(_flag(argv, "--hf-repo"), f"{REPO}:{QUANT}")
         self.assertEqual(_flag(argv, "--hf-file"), SHARD)
-        self.assertEqual(_flag(argv, "--api-key"), ENDPOINT_KEY)
+        self.assertNotIn(ENDPOINT_KEY, argv)
+        self.assertEqual(server["env"]["LLAMA_API_KEY"], ENDPOINT_KEY)
         self.assertEqual(_flag(argv, "--alias"), "acme-model")
         self.assertIn("--metrics", argv)
 
@@ -603,7 +621,8 @@ class PrimeScriptExecutionTests(unittest.TestCase):
         self.assertEqual(self.host.calls("llama-fit-params"), [])
         (server,) = self.host.calls("llama-server")
         self.assertNotIn("--hf-file", server["argv"])
-        self.assertEqual(_flag(server["argv"], "--api-key"), ENDPOINT_KEY)
+        self.assertNotIn(ENDPOINT_KEY, server["argv"])
+        self.assertEqual(server["env"]["LLAMA_API_KEY"], ENDPOINT_KEY)
 
     def test_vllm_container_serves_with_stated_limits_and_the_endpoint_key(self) -> None:
         self.host.recorder("vllm")
@@ -618,7 +637,8 @@ class PrimeScriptExecutionTests(unittest.TestCase):
         self.assertEqual(argv[:2], ["serve", "acme/model"])
         self.assertEqual(_flag(argv, "--max-num-seqs"), "16")
         self.assertNotIn("--max-model-len", argv)
-        self.assertEqual(_flag(argv, "--api-key"), ENDPOINT_KEY)
+        self.assertNotIn(ENDPOINT_KEY, argv)
+        self.assertEqual(call["env"]["VLLM_API_KEY"], ENDPOINT_KEY)
 
 
 if __name__ == "__main__":

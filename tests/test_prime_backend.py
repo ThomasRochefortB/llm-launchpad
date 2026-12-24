@@ -969,7 +969,7 @@ class PrimeBackendTests(unittest.TestCase):
         self.assertIn("HF_TOKEN=hf-secret", env_file)
         self.assertNotIn("endpoint-secret", script)
         self.assertNotIn("hf-secret", script)
-        self.assertIn('$VLLM_API_KEY', script)
+        self.assertNotIn("--api-key", script)
         self.assertIn(launch.container_image, script)
         self.assertIn("127.0.0.1:8000:8000", script)
         self.assertIn("Waiting for the Prime image to finish installing Docker", script)
@@ -1098,9 +1098,9 @@ class PrimeBackendTests(unittest.TestCase):
         env_file = PrimeBackend._docker_env_file(config)
         script = PrimeBackend._bootstrap_script(config, launch)
 
-        self.assertIn("LLAMA_ARG_API_KEY=endpoint-secret", env_file)
+        self.assertIn("LLAMA_API_KEY=endpoint-secret", env_file)
         self.assertNotIn("endpoint-secret", script)
-        self.assertIn('--api-key "$LLAMA_ARG_API_KEY"', script)
+        self.assertNotIn("--api-key", script)
         self.assertIn("--entrypoint /bin/sh", script)
 
     def test_llamacpp_portable_disk_uses_only_persistent_cache(self) -> None:
@@ -1206,6 +1206,19 @@ class PrimeBackendTests(unittest.TestCase):
                 preferred_prime_offer_image(BackendType.VLLM),
                 "registry.example/llp-base:2",
             )
+
+    def test_portable_runtime_removes_secrets_on_launch_error(self) -> None:
+        backend = PrimeBackend(PrimeConfig(api_key="secret"))
+        config = DeploymentConfig(backend=BackendType.VLLM, model_name="test/model", endpoint_api_key="fixture")
+        with (
+            patch.object(backend, "_write_remote_runtime_file"),
+            patch.object(backend, "_run_privileged_ssh", return_value=subprocess.CompletedProcess([], 1, "", "failed")) as run,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "Could not start"):
+                backend.start_bootstrap_runtime(config, {"id": "pod-1"})
+            self.assertIn("rm -f", run.call_args.args[1])
+            self.assertIn("runtime.env", run.call_args.args[1])
+            self.assertIn("probe.curl", run.call_args.args[1])
 
     def test_portable_runtime_status_detects_restart_loop(self) -> None:
         backend = PrimeBackend(PrimeConfig(api_key="secret"))

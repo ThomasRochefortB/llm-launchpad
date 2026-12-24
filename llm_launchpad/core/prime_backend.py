@@ -366,6 +366,7 @@ class PrimeBackend:
                 params=params,
                 json=json_payload,
                 headers={"Authorization": f"Bearer {self.config.api_key}"},
+                allow_redirects=False,
                 timeout=timeout or self.timeout,
             )
         except requests.RequestException as exc:
@@ -895,23 +896,23 @@ class PrimeBackend:
         launch = resolve_prime_launch_spec(config)
         if launch.build_recipe:
             self._write_remote_runtime_file(pod, "runtime.dockerfile", launch.build_recipe, mode="644")
-        self._write_remote_runtime_file(pod, "runtime.env", self._docker_env_file(config), mode="600")
         self._write_remote_runtime_file(pod, "expected-bytes", f"{self._expected_model_bytes(config)}\n", mode="644")
-        self._write_remote_runtime_file(pod, "probe.curl", self._probe_config(config), mode="600")
         self._write_remote_runtime_file(pod, "bootstrap.sh", self._bootstrap_script(config, launch), mode="700")
-        started = self._run_privileged_ssh(
-            pod,
-            (
-                "nohup "
-                f"{PRIME_RUNTIME_ROOT}/bootstrap.sh > {PRIME_RUNTIME_ROOT}/bootstrap.log "
-                "2>&1 </dev/null &"
-            ),
-        )
-        if started.returncode != 0:
-            raise RuntimeError(
-                "Could not start the Prime runtime bootstrap: "
-                f"{(started.stderr or started.stdout).strip()}"
+        try:
+            self._write_remote_runtime_file(pod, "runtime.env", self._docker_env_file(config), mode="600")
+            self._write_remote_runtime_file(pod, "probe.curl", self._probe_config(config), mode="600")
+            started = self._run_privileged_ssh(
+                pod,
+                f"nohup {PRIME_RUNTIME_ROOT}/bootstrap.sh > {PRIME_RUNTIME_ROOT}/bootstrap.log 2>&1 </dev/null &",
             )
+            if started.returncode != 0:
+                raise RuntimeError(
+                    "Could not start the Prime runtime bootstrap: "
+                    f"{(started.stderr or started.stdout).strip()}"
+                )
+        except BaseException:
+            self._run_privileged_ssh(pod, f"rm -f {PRIME_RUNTIME_ROOT}/runtime.env {PRIME_RUNTIME_ROOT}/probe.curl")
+            raise
 
     def start_idle_watchdog(
         self,
@@ -1060,11 +1061,17 @@ class PrimeBackend:
         """Return ``(ready, failed, detail)`` for a portable runtime."""
         probe = self._run_privileged_ssh(
             pod,
-            f"curl --config {PRIME_RUNTIME_ROOT}/probe.curl http://127.0.0.1:8000/v1/models",
+            f"curl --config {PRIME_RUNTIME_ROOT}/probe.curl http://127.0.0.1:8000/v1/models >/dev/null && "
+            "code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 5 -H 'Content-Type: application/json' "
+            "-d '{}' http://127.0.0.1:8000/v1/chat/completions) && "
+            f"rm -f {PRIME_RUNTIME_ROOT}/probe.curl && "
+            'case "$code" in 401|403) exit 0;; *) exit 90;; esac',
             timeout=20,
         )
         if probe.returncode == 0:
             return True, False, "OpenAI-compatible endpoint is ready"
+        if probe.returncode == 90:
+            return False, True, "Runtime did not reject anonymous inference"
 
         state = self._run_privileged_ssh(
             pod,
@@ -1360,6 +1367,7 @@ class PrimeBackend:
             response = requests.get(
                 f"{endpoint.rstrip('/')}/v1/models",
                 headers={"Authorization": f"Bearer {api_key}"},
+                allow_redirects=False,
                 timeout=10,
             )
         except requests.RequestException as exc:

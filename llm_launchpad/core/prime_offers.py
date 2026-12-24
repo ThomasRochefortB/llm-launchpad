@@ -142,7 +142,7 @@ def prime_offer_id(payload: dict[str, Any]) -> str:
         f"{payload.get('socket') or 'N/A'}-{location}-{payload.get('provider') or 'N/A'}-"
         f"{memory.get('defaultCount')}-{vcpu.get('defaultCount')}-{payload.get('gpuCount', '')}"
     )
-    return hashlib.md5(value.encode()).hexdigest()[:6]
+    return hashlib.md5(value.encode(), usedforsecurity=False).hexdigest()[:6]
 
 
 def parse_prime_offer(payload: dict[str, Any]) -> ComputeOffer:

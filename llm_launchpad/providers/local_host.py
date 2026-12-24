@@ -22,8 +22,6 @@ import sys
 import time
 from typing import Any
 
-import requests
-
 from ..core.hf_download import hf_download_env
 from ..core.json_store import write_json_atomic
 from ..core.llamacpp_planner import (
@@ -42,9 +40,9 @@ from ..engines.sizer import ModelInspection
 from ..engines.spec import DeploySpec
 from ..protocol.enums import BackendType, ComputeProvider, SpeculativeDecodingMethod
 from ..protocol.models import DeploymentConfig, EndpointInfo
-from .ssh_driver import pick_free_loopback_port
+from .ssh_driver import authenticated_endpoint_ready, pick_free_loopback_port
 
-DEFAULT_LOCAL_VLLM_IMAGE = "vllm/vllm-openai:v0.19.1"
+DEFAULT_LOCAL_VLLM_IMAGE = "vllm/vllm-openai:v0.35.0"
 APPLE_SILICON_USABLE_MEMORY_FRACTION = 0.70
 
 
@@ -215,18 +213,12 @@ def _wait_local_ready(
     timeout_seconds: int = 600,
     proc: subprocess.Popen[Any] | None = None,
 ) -> bool:
-    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     deadline = time.monotonic() + max(5, timeout_seconds)
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
             return False
-        for path in ("/health", "/v1/models"):
-            try:
-                resp = requests.get(f"{base_url.rstrip('/')}{path}", headers=headers, timeout=2)
-                if 200 <= resp.status_code < 300:
-                    return True
-            except requests.RequestException:
-                pass
+        if authenticated_endpoint_ready(base_url, api_key):
+            return True
         time.sleep(1.0)
     return False
 
@@ -351,7 +343,7 @@ def deploy_local_host(
                 ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(inspection.speculative_decoding.num_speculative_tokens)]
             )
         env = dict(os.environ)
-        env["LLAMA_ARG_API_KEY"] = api_key
+        env["LLAMA_API_KEY"] = api_key
         if hf_token:
             env["HF_TOKEN"] = hf_token
         if spec.gpu_ids:
@@ -370,8 +362,6 @@ def deploy_local_host(
     elif docker_bin and info.has_nvidia:
         runner_used = "docker"
         container_name = f"llm-launchpad-local-{alias}"
-        env_path = settings_dir() / "local_env" / f"{alias}.env"
-        env_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         env_values: dict[str, str] = {}
         if hf_token:
             env_values["HF_TOKEN"] = hf_token
@@ -417,7 +407,7 @@ def deploy_local_host(
                 or os.environ.get("LLAMA_CPP_IMAGE_REF", "").strip()
                 or load_llamacpp_support_manifest(inspection.architecture).image_ref
             )
-            env_values["LLAMA_ARG_API_KEY"] = api_key
+            env_values["LLAMA_API_KEY"] = api_key
             requirements = serving_requirements(inspection.context_tokens)
             base_tuning = inspection.runtime_tuning or tuning_for_architecture(
                 replace(tuning_for_objective(requirements.objective), parallel_slots=max(1, spec.concurrency)),
@@ -449,11 +439,6 @@ def deploy_local_host(
                 (str(cache_root / "huggingface"), "/root/.cache/huggingface"),
             ]
 
-        env_path.write_text(
-            "".join(f"{k}={v}\n" for k, v in env_values.items() if v),
-            encoding="utf-8",
-        )
-        os.chmod(env_path, 0o600)
         subprocess.run([docker_bin, "rm", "-f", container_name], capture_output=True, text=True, timeout=20)
         docker_cmd = [
             docker_bin,
@@ -467,48 +452,21 @@ def deploy_local_host(
             container_name,
             "-p",
             f"127.0.0.1:{port}:8000",
-            "--env-file",
-            str(env_path),
         ]
+        for key in env_values:
+            docker_cmd.extend(["--env", key])
         for host_dir, container_dir in volumes:
             docker_cmd.extend(["-v", f"{host_dir}:{container_dir}"])
         docker_cmd.append(image)
         docker_cmd.extend(tail)
         emit(f"Starting local {inspection.engine.value} container ({image}) on {gpu_summary}...")
-        res = subprocess.run(docker_cmd, capture_output=True, text=True, timeout=180)
+        res = subprocess.run(docker_cmd, env={**os.environ, **env_values}, capture_output=True, text=True, timeout=180)
         if res.returncode != 0:
             raise RuntimeError(f"Local Docker start failed: {(res.stderr or res.stdout).strip()[:300]}")
     else:
         raise RuntimeError(
             f"Engine {inspection.engine.value!r} requires local Docker + NVIDIA GPU (or install `llama-server` for GGUF)."
         )
-
-    emit(f"Waiting for local '{alias}' to become ready at {base_url}...")
-    if not _wait_local_ready(base_url, api_key, timeout_seconds=readiness_timeout_seconds, proc=proc):
-        recent = logs_local_deployment(
-            alias,
-            tail=40,
-            record_override=LocalDeploymentRecord(
-                alias=alias,
-                runner=runner_used,
-                pid=proc.pid if proc else None,
-                container_name=container_name,
-                local_port=port,
-                endpoint_api_key=api_key,
-                model_id=alias,
-                repo_id=inspection.repo_id,
-                backend=inspection.engine.value,
-                gpu_summary=gpu_summary,
-                log_path=str(log_file),
-                started_at=time.time(),
-            ),
-        )
-        raise RuntimeError(f"Local endpoint '{alias}' did not become ready in time. Recent logs:\n{recent}")
-
-    if spec.verify_tools:
-        probe = verify_tool_calling(base_url, alias, api_key)
-        if probe is not None:
-            emit(f"Tool calling check: {probe.status} ({probe.detail})")
 
     record = LocalDeploymentRecord(
         alias=alias,
@@ -524,6 +482,22 @@ def deploy_local_host(
         log_path=str(log_file),
         started_at=time.time(),
     )
+    try:
+        emit(f"Waiting for local '{alias}' to become ready at {base_url}...")
+        if not _wait_local_ready(base_url, api_key, timeout_seconds=readiness_timeout_seconds, proc=proc):
+            recent = logs_local_deployment(alias, tail=40, record_override=record)
+            raise RuntimeError(f"Local endpoint '{alias}' did not become ready in time. Recent logs:\n{recent}")
+    except BaseException:
+        if proc is None:
+            _stop_existing_record(record)
+        elif proc.poll() is None:
+            proc.terminate()
+        raise
+    if spec.verify_tools:
+        probe = verify_tool_calling(base_url, alias, api_key)
+        if probe is not None:
+            emit(f"Tool calling check: {probe.status} ({probe.detail})")
+
     records[alias] = record
     _save_records(records, state_path)
 

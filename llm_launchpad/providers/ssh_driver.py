@@ -8,11 +8,33 @@ import shlex
 import socket
 import subprocess
 
+import requests
+
 from ..core.vast_runtime import GpuDevice, GPU_INVENTORY_COMMAND, parse_gpu_inventory
 
 
 class SshDriverError(RuntimeError):
     """Raised when an SSH or remote Docker command fails."""
+
+
+def authenticated_endpoint_ready(base_url: str, key: str) -> bool:
+    """Require both authenticated model discovery and rejection of anonymous chat."""
+    if not key:
+        return False
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            models = session.get(
+                f"{base_url}/v1/models", headers={"Authorization": f"Bearer {key}"}, timeout=3, allow_redirects=False,
+            )
+            if models.status_code != 200:
+                return False
+            anonymous = session.post(f"{base_url}/v1/chat/completions", json={}, timeout=3, allow_redirects=False)
+    except requests.RequestException:
+        return False
+    if anonymous.status_code not in (401, 403):
+        raise RuntimeError("Runtime did not reject anonymous inference. Check the runtime's API key support.")
+    return True
 
 
 @dataclass(frozen=True)
@@ -97,26 +119,12 @@ class SshContainerDriver:
         output = self.run(GPU_INVENTORY_COMMAND, timeout=20)
         return parse_gpu_inventory(output)
 
-    def write_secret_env_file(self, remote_path: str, values: dict[str, str]) -> None:
-        """Write an owner-only Docker --env-file over stdin so secrets never hit argv."""
-        for key, value in values.items():
-            if "\n" in value or "\r" in value:
-                raise ValueError(f"Environment value for {key} cannot contain newlines.")
-        body = "".join(f"{key}={value}\n" for key, value in values.items() if value)
-        parent = shlex.quote(str(Path(remote_path).parent))
-        quoted = shlex.quote(remote_path)
-        self.run(
-            f"umask 077 && mkdir -p {parent} && cat > {quoted} && chmod 600 {quoted}",
-            input_text=body,
-            timeout=30,
-        )
-
     def start_container(
         self,
         *,
         container_name: str,
         image: str,
-        env_file: str,
+        environment: dict[str, str],
         volumes: list[tuple[str, str]],
         remote_bind_port: int,
         container_port: int = 8000,
@@ -125,6 +133,10 @@ class SshContainerDriver:
         gpu_ids: str | None = None,
     ) -> str:
         """Replace any prior container of the same name and launch the GPU serving runtime."""
+        for key, value in environment.items():
+            if not key.isidentifier() or not key.isascii() or "\n" in value or "\r" in value:
+                raise ValueError("Invalid container environment entry.")
+        body = "".join(f"{value}\n" for value in environment.values())
         docker = shlex.quote(self.target.docker_bin)
         name_q = shlex.quote(container_name)
         gpu_spec = f"device={gpu_ids.strip()}" if gpu_ids and gpu_ids.strip() else "all"
@@ -140,9 +152,13 @@ class SshContainerDriver:
             container_name,
             "-p",
             f"127.0.0.1:{remote_bind_port}:{container_port}",
-            "--env-file",
-            env_file,
         ]
+        # SSH stdin can be a socket, which Docker cannot reopen via /dev/stdin.
+        # Read each value literally and fail before replacement on a short read.
+        reads = ""
+        for key in environment:
+            reads += f"IFS= read -r {key} && export {key} || exit 1; "
+            args.extend(["--env", key])
         for host_path, container_path in volumes:
             args.extend(["-v", f"{host_path}:{container_path}"])
         if entrypoint:
@@ -150,11 +166,8 @@ class SshContainerDriver:
         args.append(image)
         if command:
             args.extend(command)
-        launch_cmd = (
-            f"{docker} rm -f {name_q} >/dev/null 2>&1 || true; "
-            + shlex.join(args)
-        )
-        return self.run(launch_cmd, timeout=180).strip()
+        launch_cmd = reads + f"{docker} rm -f {name_q} </dev/null >/dev/null 2>&1 || true; " + shlex.join(args)
+        return self.run(launch_cmd, input_text=body, timeout=180).strip()
 
     def stop_container(self, container_name: str) -> None:
         docker = shlex.quote(self.target.docker_bin)
