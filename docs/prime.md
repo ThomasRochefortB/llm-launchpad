@@ -1,136 +1,159 @@
-# Prime Intellect provider
+# Prime Intellect
 
-Prime Intellect support uses the REST API and the credentials written by
-`llm-launchpad prime-auth login` (`PRIME_API_KEY` takes precedence). Launchpad resolves the Prime
-runtime behind the provider adapter. Its default path provisions Prime's
-`ubuntu_22_cuda_12` image, creates and registers a dedicated Launchpad SSH key,
-and starts the configured upstream vLLM or llama.cpp container over SSH. The
-key is reused from `~/.llm_launchpad/prime/bootstrap_ed25519`; users only need
-their normal Prime login.
+Use `--provider prime` to run a Hugging Face model with llama.cpp or vLLM in
+a [GPU Sandbox](https://docs.primeintellect.ai/sandboxes/gpus.md). Use
+[`--provider prime-inference`](#dedicated-inference) for a model in Prime's
+managed catalog. The two services have different permissions and billing.
 
-## Networking and security
+## Check access and capacity
 
-The runtime is bound only to the pod's loopback interface. Launchpad registers
-a Prime Tunnel locally, sends only its ephemeral tunnel credentials to the pod,
-and returns the generated HTTPS URL. The Prime account API key never needs to
-be stored on rented compute. Standard OpenAI-compatible bearer authentication
-remains enabled behind the tunnel. `--allow-insecure-http` explicitly bypasses
-the tunnel and publishes the runtime directly; it is intended only as a
-troubleshooting fallback. Stopping a pod also removes every Launchpad tunnel
-associated with it.
+```bash
+launchpad prime-auth login
+launchpad prime-auth status
+launchpad offers --gpu-count 1 --spot
+launchpad up Qwen/Qwen3-4B --provider prime --spot --dry-run
+```
 
-Prime currently returns tunnel registrations with an expiry timestamp (seven
-days in live validation). Launchpad shows that timestamp in deploy logs;
-redeploy before it expires if the serving session needs to continue.
+`PRIME_API_KEY` overrides the key in `~/.prime/config.json`. Set `PRIME_TEAM_ID`
+to use a team workspace. Enable sandbox read and write permissions for deployment.
+The commands above do not rent a GPU. A successful status check verifies
+credentials; it cannot establish GPU quota or on-demand eligibility.
 
-The generated endpoint bearer key is stored with mode `0600` in
-`~/.llm_launchpad/deployment_connection_summaries.json` and is reused by
-status, warmup, benchmark, and OpenCode sync. Prime Tunnel's public URL is
-HTTPS, but the URL itself is not an access-control mechanism; vLLM or
-llama.cpp validates the stored bearer key on every inference request.
+- **On-demand** is the default and requires Prime beta access. Fast Deploy
+  considers on-demand capacity only.
+- **Spot** is available to all accounts. Pass `--spot` or select **Spot
+  sandbox (interruptible)** in the manual TUI deploy form. Prime can reclaim
+  capacity with five minutes' notice. An interrupted startup reports
+  `PREEMPTED`. For an active endpoint, configure `--fallback other-alias` to
+  route failed requests to an existing endpoint. Replacing a lost sandbox
+  requires a new deployment.
 
-## Models and quants
+Availability is a snapshot. Launchpad checks 1, 2, 4 and 8 GPUs by default;
+use `--gpu-count` for a particular count from 1 to 8. The default account
+quota is two active GPUs. Key limits, CPU, RAM and storage can also constrain
+allocation. Launchpad checks capacity again before creating the sandbox.
 
-Prime llama.cpp uses the default Hugging Face revision and accepts a quant
-label such as `Q4_K_M`.
+## Deploy and stop
 
-Launchpad repeats the llama.cpp architecture preflight before allocating Prime
-compute and blocks known-incompatible models with the architecture and pinned
-runtime build in the error. Run `llm-launchpad llamacpp-support` to list every
-supported GGUF architecture.
+The following examples **rent GPUs**. Choose one, and run `down` when finished.
+
+```bash
+launchpad up Qwen/Qwen3-4B --alias qwen --provider prime --spot \
+  --engine vllm --gpu-count 1 --max-hourly 3.10 --max-spend 2
+launchpad smoke qwen
+launchpad down qwen
+```
+
+```bash
+launchpad up unsloth/Qwen3-4B-GGUF --alias gguf --provider prime --spot \
+  --engine llamacpp --quant Q4_K_M --max-spend 2
+launchpad logs gguf
+launchpad down gguf
+```
+
+The Python SDK accepts `providers="prime"`, `spot=True` and
+`prime_volume="models"` in `Launchpad.plan`, `up` and `serve`. Manifest model
+entries use `providers = ["prime"]`, `spot = true` and `prime_volume = "models"`.
+Omit the volume option for temporary storage.
+
+### Price estimates and lifetime
+
+Launchpad estimates GPU, CPU, memory and root disk costs from Prime's
+[published rates](https://docs.primeintellect.ai/sandboxes/overview.md#pricing).
+For example, one spot H100 with 8 vCPUs, 32 GiB RAM and 160 GiB disk is
+estimated at $2.737/hour. Persistent storage is separate. Check Prime's
+dashboard for current charges.
+
+Prime enforces a **60-minute lifetime by default**, including model loading.
+`--max-spend` replaces that lifetime with the whole minutes the estimated
+compute budget buys, rounded down. At $2.737/hour, $2 buys 43 minutes. A
+larger budget can extend the lifetime beyond an hour. The timer applies even
+if your computer sleeps, requests are active or `--idle off` is set. It
+cannot guarantee a particular invoice. An optional local idle watchdog can
+stop the sandbox sooner while your computer is awake.
+
+### Networking and credentials
+
+Launchpad exposes only port 8000 through a
+[Prime HTTPS network](https://docs.primeintellect.ai/sandboxes/networks.md).
+Anyone with the URL can reach the runtime. Launchpad generates a bearer key,
+checks authenticated model discovery and verifies that anonymous chat is
+rejected. Treat the URL and key as sensitive. Runtime health or metrics
+paths may be public. The local gateway uses the saved inference credentials.
+
+Launchpad passes the inference key and any available Hugging Face token as
+Prime sandbox secrets. The Prime account key stays off the sandbox. Only use
+trusted runtime images and model code. The outbound allowlist covers Hugging
+Face and the dependencies used by the default bootstrap.
+
+### Runtime images
+
+vLLM uses its upstream Docker Hub image. By default, llama.cpp installs the
+checksum-verified b13501 CUDA release in an NVIDIA runtime image during startup.
+This works without access to the project's container registry.
+
+To skip installation, use `launchpad up --runtime-image` with a trusted
+public Docker Hub image or an accessible `prime/` image. To reuse it across
+launches, set `LLM_LAUNCHPAD_PRIME_LLAMACPP_CONTAINER_IMAGE`. Prime cannot
+pull a `ghcr.io/` reference directly. See [runtime images](runtime-images.md)
+for build instructions and the optional Docker Hub mirror.
+
+The prebuilt image includes `/app/llama-server`, `/app/llama-fit-params`,
+curl and Hugging Face Xet. Weights still download at launch unless cached.
+Architectures requiring a custom llama.cpp build need a compatible image.
 
 ## Persistent cache disks
 
-Prime deploys create or reuse a 100 GB persistent cache disk by default. The
-disk stores Hugging Face and llama.cpp caches so later pods can reuse
-downloaded model weights. Use `--no-prime-disk` to opt out, or provide
-`--prime-disk-id` to attach an existing disk. Persistent disks remain billable
-after a pod stops; remove an unused Launchpad cache disk from the Prime
-dashboard. Launchpad also caches its pinned, checksum-verified Prime Tunnel
-client locally and on the persistent disk, so pods do not repeatedly download
-it from GitHub.
+Sandbox root disks disappear at termination. To retain weights, pass
+`--prime-volume models` with the name of an **existing private**
+[Prime volume](https://docs.primeintellect.ai/sandboxes/volumes.md). Launchpad
+mounts it at `/data`, publishes the cache after the runtime is ready, and
+waits for the checkpoint to become `DURABLE`. Each attachment works on a
+private copy. Avoid concurrent publishers to the same volume. Stopping a
+sandbox leaves the named volume intact and separately billable. Manage
+volume creation and deletion through Prime.
 
-## Idle shutdown
+## Dedicated inference
 
-Pods bill until deleted, so Launchpad deletes one after an hour without
-requests. By default that is watched from this computer and only happens while
-it is awake. Settings -> "Let Prime pods stop themselves" moves the watchdog
-onto the pod so it also works while this computer sleeps, at the cost of
-storing your Prime API key on the pod (root-only, mode 600): Prime has no key
-scoped to a single pod. See
-[idle shutdown](storage-and-costs.md#idle-shutdown-for-rentals).
-
-## Headless examples
-
-Deploy vLLM on Prime Intellect using the cheapest matching fixed-price,
-secure on-demand offer:
+The managed service needs `factory:read` and `factory:write` for management
+and Inference permission for model requests. Use the same Prime credentials
+and team in the gateway daemon and CLI. Choose a catalog ID:
 
 ```bash
-llm-launchpad offers --gpu-type H100_80GB --gpu-count 1
-llm-launchpad deploy \
-  --provider prime \
-  --backend vllm \
-  --model-name Qwen/Qwen3-4B \
-  --gpu-type H100_80GB \
-  --gpu-count 1 \
-  --do-warmup
+launchpad prime-inference catalog
+launchpad up <catalog-id> --provider prime-inference --alias hosted --dry-run
 ```
 
-Deploy a llama.cpp GGUF endpoint on Prime with the same offer selection:
+Removing `--dry-run` reserves one replica. **Dedicated replicas keep billing
+while idle until deleted.** The catalog supplies no hourly quote, so Launchpad
+excludes this service from automatic placement and refuses spend caps. Use
+the local gateway: it sends Prime's returned model alias and loads the Prime
+key locally for requests to `https://api.pinference.ai/api/v1`.
 
 ```bash
-llm-launchpad llamacpp-support --repo-id unsloth/Qwen3-4B-GGUF
-llm-launchpad deploy \
-  --provider prime \
-  --backend llamacpp \
-  --repo-id unsloth/Qwen3-4B-GGUF \
-  --quant Q4_K_M \
-  --gpu-type H100_80GB \
-  --gpu-count 1 \
-  --do-warmup
+launchpad prime-inference list
+launchpad prime-inference scale <deployment-id> 2
+launchpad down hosted
 ```
 
-```bash
-llm-launchpad list --provider prime
-llm-launchpad logs --provider prime --backend llamacpp --instance-name qwen3
-llm-launchpad stop --provider prime --backend llamacpp --instance-name qwen3 --yes
-```
+Scaling up adds GPU charges. If the local alias is lost, use
+`launchpad prime-inference delete <deployment-id>`. See
+[Prime's deployment API](https://docs.primeintellect.ai/api-reference/inference-deployments.md).
 
-## Maintainer certification suite
+## Legacy pods and recovery
 
-Maintainers can run the Prime certification suite against the same portable
-Ubuntu path used by every deployment. It drives the real Textual deploy form,
-verifies HTTPS and bearer authentication, enforces a spend cutoff, removes test
-pods and tunnels, and writes a redacted JSON report:
+`launchpad list --provider prime` includes Launchpad sandboxes and existing
+pods. Sandbox IDs have the `sandbox:` prefix locally. Use `launchpad stop
+--provider prime --backend vllm --instance-name NAME` to stop a deployment
+without a gateway alias. If creation or teardown is interrupted, check the
+Prime dashboard for remaining compute and networks.
 
-```bash
-uv run python scripts/validate_prime_live.py \
-  --confirm-live \
-  --budget-usd 3 \
-  --stage portable_vllm_and_auth
-```
+Compatible private API bases retain pod discovery, SSH bootstrap, Prime Tunnel
+and cache disks. The pod self-termination setting places a Prime account key
+on the pod when explicitly enabled. Use `launchpad prime-disks list` and
+`launchpad prime-disks delete ID` for retained pod disks. `down --delete-disk`
+only attempts to remove managed disks attached to that pod.
 
-The idle-shutdown watchdogs have their own stages, `llamacpp_idle_on_pod` and
-`llamacpp_idle_local`. Each deploys the smallest llama.cpp model with a 120s
-window, serves the harness's requests, then leaves the pod alone until its
-watchdog deletes it; a tunnel left behind fails the stage.
-
-**`llamacpp_idle_local` (the default) is certified**: 2026-09-24, commit
-`8804b39`, A6000 at $0.54/hr, $0.07. The pod and its tunnel were gone 184s after
-the last request (the 120s window plus the watchdog's polling), and no watchdog
-process was left on this computer.
-
-`llamacpp_idle_on_pod` is not certified. Two earlier attempts (2026-09-23, $0.96
-together) each found a bug before the watchdog could act: the summary log hid
-the "Idle shutdown" line, and planned deploys dropped `idle_shutdown_seconds` so
-the 1h Settings window applied. Both are fixed. A unit test checks that the
-on-pod curl targets the same URL and auth as `delete_pod`. One suspected gap:
-the on-pod watchdog deletes only the pod, while `delete_pod` removes the pod's
-Prime tunnel first. Unless Prime removes a pod's tunnels with it, this stage will
-fail on a leftover tunnel. The spend cutoff is the budget less a $0.30 cleanup reserve and
-counts what earlier stages spent, so both stages need about $1:
-
-```bash
-uv run python scripts/validate_prime_live.py --confirm-live --budget-usd 1.00 \
-  --stage llamacpp_idle_local --stage llamacpp_idle_on_pod
-```
+The historical `scripts/validate_prime_live.py` stages exercise legacy pods.
+The sandbox and dedicated paths have offline API tests in
+`tests/test_prime_sandbox.py`; live validation requires a funded account.

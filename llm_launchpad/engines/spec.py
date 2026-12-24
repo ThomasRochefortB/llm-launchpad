@@ -111,6 +111,8 @@ class DeploySpec:
     verify_tools: bool = True
     fallback_aliases: tuple[str, ...] = ()
     gpu_ids: str | None = None
+    spot: bool = False
+    prime_volume: str | None = None
 
     def resolved_alias(self) -> str:
         if self.alias.strip():
@@ -252,6 +254,8 @@ def _merge_manifest_dict(base: LaunchpadManifest, data: dict[str, Any], path: Pa
             providers=_parse_providers(entry.get("provider") or entry.get("providers"), default_providers),
             gpu_type=str(entry["gpu"]).strip() if entry.get("gpu") else None,
             gpu_count=int(entry["gpu_count"]) if isinstance(entry.get("gpu_count"), int) else None,
+            spot=entry.get("spot") is True,
+            prime_volume=entry.get("prime_volume"),
             max_hourly_usd=float(entry["max_hourly_usd"]) if isinstance(entry.get("max_hourly_usd"), (int, float)) else default_hourly,
             max_spend_usd=float(entry["max_spend_usd"]) if isinstance(entry.get("max_spend_usd"), (int, float)) else default_spend,
             idle_shutdown_seconds=parse_duration_seconds(entry.get("idle_shutdown"), default=default_idle),
@@ -350,4 +354,7 @@ def resolve_spec_target(
         )
 
     valid_overrides = {key: value for key, value in overrides.items() if value is not None}
-    return replace(base, **valid_overrides)
+    spec = replace(base, **valid_overrides)
+    if (spec.spot or spec.prime_volume) and spec.providers != ("prime",):
+        raise ValueError("Spot capacity and sandbox volumes require --provider prime.")
+    return spec

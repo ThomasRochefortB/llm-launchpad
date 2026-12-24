@@ -156,7 +156,15 @@ def main(argv: list[str] | None = None) -> int:
             return exc.status_code != 404
         except Exception:
             return True
-        return str(pod.get("status") or "").upper() not in {"TERMINATED", "TERMINATING"}
+        state = str(pod.get("status") or "").upper()
+        if args.pod_id.startswith("sandbox:") and state in {"TERMINATED", "TIMEOUT", "ERROR"}:
+            if prime.sandboxes:
+                try:
+                    prime.sandboxes.remove_network(args.pod_id)
+                except Exception as exc:
+                    print(f"Prime network cleanup failed for {args.pod_id}: {exc}", flush=True)
+            return False
+        return state not in {"TERMINATED", "TERMINATING"}
 
     def stop() -> bool:
         from ..protocol.enums import OperationType

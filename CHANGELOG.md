@@ -13,6 +13,24 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Local and SSH Docker launches no longer write credential files. Redeploy existing endpoints to use the corrected llama.cpp authentication variable and remove obsolete `local_env/*.env` and remote `runtime/<alias>/runtime.env` files after verifying they are unused. Docker administrators can still read container environments.
 - Updated vLLM to 0.35.0 (Vast requires CUDA 13.2), patched the prebuilt images and added repository and pre-publication vulnerability checks.
 
+### Added
+
+- Restored Prime GPU discovery and deployment through GPU Sandboxes, with
+  opt-in spot capacity, authenticated HTTPS, estimated prices, a provider-side
+  lifetime and optional private cache volumes. Existing pods remain manageable.
+- Added `launchpad up --provider prime-inference` and commands for catalog
+  discovery, listing, scaling and deleting dedicated Prime endpoints.
+- Added a prebuilt Prime llama.cpp CUDA image with Hugging Face Xet and
+  optional Docker Hub mirroring. The default sandbox still installs llama.cpp
+  at startup.
+
+### Fixed
+
+- `--delete-disk` now targets only Launchpad-managed cache disks verified as
+  attached to the legacy Prime pod being stopped.
+- Fixed GHCR publishing for mixed-case GitHub owners. Runtime builds now
+  smoke-test each image and remove SSH host keys before publication.
+
 ## [1.3.0] - 2026-12-19
 
 ### Security

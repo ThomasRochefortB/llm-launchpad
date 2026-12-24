@@ -320,6 +320,8 @@ def is_prime_offer_unavailable(stock_status: str | None) -> bool:
 def supports_prime_image(offer: ComputeOffer, image: str) -> bool:
     """Return whether an availability row advertises one Prime image type."""
 
+    if offer.id.startswith("sandbox-"):
+        return True
     wanted = image.strip().casefold()
     return bool(wanted) and any(candidate.strip().casefold() == wanted for candidate in offer.images)
 
@@ -357,20 +359,27 @@ def prime_offer_satisfies_vram(
     return available_vram >= required_vram_gb * PRIME_VRAM_HEADROOM_FACTOR
 
 
+def prime_offer_is_isolated(offer: ComputeOffer) -> bool:
+    if offer.cloud_id == "sandbox" and offer.id.startswith("sandbox-"):
+        return offer.security == "microVM"
+    return (offer.security or "").casefold() == "secure_cloud"
+
+
 def is_compatible_prime_offer(
     offer: ComputeOffer,
     required_vram_gb: float | None = None,
     *,
     required_image: str = PRIME_DEFAULT_BOOTSTRAP_IMAGE,
+    spot: bool = False,
 ) -> bool:
     """Return whether a Prime row is a deployable secure inference option."""
 
     return (
         prime_offer_satisfies_vram(offer, required_vram_gb)
         and supports_prime_image(offer, required_image)
-        and not offer.is_spot
+        and offer.is_spot == spot
         and not offer.is_variable_price
-        and (offer.security or "").casefold() == "secure_cloud"
+        and prime_offer_is_isolated(offer)
         and not is_prime_offer_unavailable(offer.stock_status)
     )
 
@@ -386,6 +395,7 @@ def select_prime_offer(
     per_device_required_gib: float | None = None,
     max_hourly_cost_usd: float | None = None,
     required_image: str = PRIME_DEFAULT_BOOTSTRAP_IMAGE,
+    spot: bool = False,
 ) -> ComputeOffer:
     """Select an exact offer or the cheapest secure on-demand matching offer."""
 
@@ -412,11 +422,13 @@ def select_prime_offer(
             )
         if not supports_prime_image(match, required_image):
             raise ValueError(f"Prime offer {offer_id} does not support runtime image {required_image}.")
-        if match.is_spot:
+        if match.is_spot and not spot:
             raise ValueError(f"Prime offer {offer_id} is a spot instance.")
+        if spot and not match.is_spot:
+            raise ValueError(f"Prime offer {offer_id} is not a spot instance.")
         if match.is_variable_price:
             raise ValueError(f"Prime offer {offer_id} has variable pricing.")
-        if (match.security or "").casefold() != "secure_cloud":
+        if not prime_offer_is_isolated(match):
             raise ValueError(f"Prime offer {offer_id} is not secure_cloud.")
         if is_prime_offer_unavailable(match.stock_status):
             raise ValueError(f"Prime offer {offer_id} is unavailable.")
@@ -431,8 +443,8 @@ def select_prime_offer(
         and supports_prime_image(row, required_image)
         and price_cap_finding(max_hourly_cost_usd, row.price_per_hour) is None
     ]
-    matches = [row for row in matches if not row.is_spot and not row.is_variable_price]
-    matches = [row for row in matches if (row.security or "").casefold() == "secure_cloud"]
+    matches = [row for row in matches if row.is_spot == spot and not row.is_variable_price]
+    matches = [row for row in matches if prime_offer_is_isolated(row)]
     if gpu_type:
         matches = [row for row in matches if row.gpu_type.casefold() == gpu_type.casefold()]
     if gpu_count is not None:
@@ -446,6 +458,8 @@ def select_prime_offer(
     ]
     matches = [row for row in matches if not is_prime_offer_unavailable(row.stock_status)]
     if not matches:
+        if spot:
+            raise ValueError("No available Prime spot sandbox matches the requested filters.")
         raise ValueError(
             f"No secure on-demand Prime GPU offer supporting {required_image} "
             "matches the requested filters."

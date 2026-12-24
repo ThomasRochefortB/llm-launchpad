@@ -650,6 +650,32 @@ class LlamaCppDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_spot_sandbox_and_volume_submit_together(self) -> None:
+        from llm_launchpad.core.prime_sandbox import sandbox_offer
+
+        app = _TestApp()
+        offer = sandbox_offer("H100_80GB", 1, True)
+        async with app.run_test() as pilot:
+            app.push_screen(LlamaCppDeployScreen())
+            await pilot.pause()
+            screen = app.screen
+            assert isinstance(screen, LlamaCppDeployScreen)
+            screen._provider = ComputeProvider.PRIME
+            screen._sync_prime_visibility()
+            with patch.object(screen, "_refresh_prime_offers"):
+                screen.query_one("#prime-spot", Switch).value = True
+                await pilot.pause()
+            screen.on_prime_offers_loaded(PrimeOffersLoaded([offer], spot=True))
+            screen.on_prime_offers_loaded(PrimeOffersLoaded([]))
+            screen.query_one("#prime-volume", Input).value = "models"
+            screen.query_one("#repo-id", Input).value = "org/Model-GGUF"
+            screen.query_one("#quant", Input).value = "Q4_K_M"
+            screen._do_deploy()
+        assert app.deployed_config is not None
+        self.assertEqual(app.deployed_config.provider_options, PrimeProviderOptions(
+            offer_id=offer.id, spot=True, volume="models", max_hourly_cost_usd=offer.price_per_hour,
+        ))
+
     async def test_prime_disk_submits_through_real_form_buttons(self) -> None:
         app = _TestApp()
         async with app.run_test() as pilot:

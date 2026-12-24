@@ -48,6 +48,9 @@ class PrimeProviderOptions:
     allow_insecure_http: bool = False
     auto_disk: bool = True
     max_hourly_cost_usd: float | None = None
+    spot: bool = False
+    volume: str | None = None
+    runtime_image: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1308,6 +1311,8 @@ class NormalizedOffer:
     compute_capability: float | None = None
     cuda_max_good: float | None = None
     inet_down_mbps: float | None = None
+    is_spot: bool = False
+    root_disk_gib: int | None = None
 
     @classmethod
     def from_vast_offer(cls, offer: VastOffer) -> NormalizedOffer:
@@ -1337,6 +1342,8 @@ class NormalizedOffer:
             hourly_cost_usd=offer.price_per_hour,
             reliability=0.98,
             region=offer.region or offer.country or None,
+            is_spot=offer.is_spot,
+            root_disk_gib=offer.disk_default_gb,
         )
 
 

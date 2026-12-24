@@ -12,7 +12,7 @@ from ..protocol.enums import ComputeProvider
 from ..protocol.models import StopEffect
 
 
-def stop_effect_for_provider(provider: ComputeProvider) -> StopEffect:
+def stop_effect_for_provider(provider: ComputeProvider, resource_id: str | None = None) -> StopEffect:
     """Return what stopping compute does on one provider."""
     if provider == ComputeProvider.MODAL:
         return StopEffect(
@@ -23,6 +23,16 @@ def stop_effect_for_provider(provider: ComputeProvider) -> StopEffect:
             destructive=False,
             detail="Stopping a Modal app stops compute billing. Cached weights stay in the shared volume for faster redeploys.",
             recovery_hint="Delete cached weights from the Storage screen when they are no longer needed.",
+        )
+    if provider == ComputeProvider.PRIME and (resource_id or "").startswith("sandbox:"):
+        return StopEffect(
+            provider=provider,
+            compute_action="Terminate GPU sandbox",
+            storage_consequence="Root disk and unpublished changes are deleted",
+            remains_billable=False,
+            destructive=True,
+            detail="Any attached named volume survives and can still incur storage charges.",
+            recovery_hint="Manage persistent sandbox volumes in Prime.",
         )
     if provider == ComputeProvider.PRIME:
         return StopEffect(
@@ -54,9 +64,9 @@ def stop_effect_for_provider(provider: ComputeProvider) -> StopEffect:
     )
 
 
-def format_stop_preview(provider: ComputeProvider, app_name: str) -> str:
+def format_stop_preview(provider: ComputeProvider, app_name: str, resource_id: str | None = None) -> str:
     """Confirmation text that names what survives a stop."""
-    effect = stop_effect_for_provider(provider)
+    effect = stop_effect_for_provider(provider, resource_id)
     name = (app_name or "").strip() or "(unknown deployment)"
     lines = [
         f"Stop {name} on {provider.display_name}?",

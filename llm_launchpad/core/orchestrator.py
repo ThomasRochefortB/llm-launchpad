@@ -981,7 +981,7 @@ class Orchestrator:
                 if provider == ComputeProvider.PRIME and pod_id:
                     pod = self.prime_backend.get_pod(pod_id)
                     pod_state = str(pod.get("status") or "unknown").upper()
-                    if pod_state in {"ERROR", "TERMINATED"}:
+                    if pod_state in {"ERROR", "TERMINATED", "TIMEOUT"}:
                         last_err = f"Prime pod state: {pod_state}"
                         raise RuntimeError(last_err)
                 resp = probe.send(requests, 10)
@@ -1413,6 +1413,8 @@ class Orchestrator:
         app_name: str | None = None,
         app_id: str | None = None,
         provider: ComputeProvider = ComputeProvider.MODAL,
+        *,
+        delete_disk: bool = False,
     ) -> EventStream:
         """Stop a deployed app via its provider adapter.
 
@@ -1441,30 +1443,49 @@ class Orchestrator:
                 message = "Prime termination requires a pod ID."
                 yield from fail_operation(OperationType.STOP, message, exit_code=2)
                 return
-            attached_disk_id: str | None = None
-            try:
-                pod = self.prime_backend.get_pod(pod_id)
-                disk_ids = _prime_pod_disk_ids(pod)
-                attached_disk_id = disk_ids[0] if disk_ids else None
-            except Exception:
-                attached_disk_id = None
+            disk_ids: list[str] = []
+            if not pod_id.startswith("sandbox:"):
+                try:
+                    disk_ids = _prime_pod_disk_ids(self.prime_backend.get_pod(pod_id))
+                except Exception:
+                    if delete_disk:
+                        yield LogEvent(
+                            line="Could not verify attached Prime disks. Retaining all persistent disks.",
+                            operation=OperationType.STOP,
+                        )
             yield StateChangeEvent(
                 current=DeploymentState.RUNNING,
                 operation=OperationType.STOP,
-                detail=f"Terminating Prime pod {pod_id}",
+                detail=f"Terminating Prime {pod_id}" if pod_id.startswith("sandbox:") else f"Terminating Prime pod {pod_id}",
             )
             try:
                 self.prime_backend.delete_pod(pod_id)
             except Exception as exc:
                 yield from fail_operation(OperationType.STOP, str(exc) or "Stop did not confirm.")
                 return
+            if pod_id.startswith("sandbox:"):
+                yield LogEvent(line=f"Deleted Prime {pod_id} and root disk. Named volumes are retained.", operation=OperationType.STOP)
+                yield StateChangeEvent(current=DeploymentState.STOPPED, operation=OperationType.STOP)
+                yield OperationCompleteEvent(operation=OperationType.STOP, success=True)
+                return
             yield LogEvent(line=f"Terminated Prime pod: {pod_id}", operation=OperationType.STOP)
+            if delete_disk:
+                from .prime_disks import delete_retained_prime_disk, load_stored_prime_disks
+
+                try:
+                    managed = {disk.id for disk in load_stored_prime_disks()}
+                    for disk_id in disk_ids:
+                        if disk_id in managed:
+                            line = delete_retained_prime_disk(self.prime_backend, disk_id)
+                            yield LogEvent(line=line, operation=OperationType.STOP)
+                except Exception as exc:
+                    yield LogEvent(line=f"Warning: Prime cache disk cleanup incomplete: {exc}", operation=OperationType.STOP)
             # The pod is the only thing this deletes. The cache disk it had
             # attached is deliberately kept so the next deploy does not
             # re-download the weights -- but it goes on billing with no pod to
             # show for it. Name this deployment's disk first so unrelated
             # account disks are not mistaken for its leftovers.
-            for disk in _retained_prime_disks(attached_disk_id):
+            for disk in _retained_prime_disks(disk_ids[0] if disk_ids else None):
                 yield LogEvent(line=f"Kept Prime cache disk {disk}", operation=OperationType.STOP)
             yield StateChangeEvent(current=DeploymentState.STOPPED, operation=OperationType.STOP)
             yield OperationCompleteEvent(operation=OperationType.STOP, success=True)

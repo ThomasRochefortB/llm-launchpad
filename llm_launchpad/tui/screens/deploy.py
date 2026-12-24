@@ -176,6 +176,7 @@ class PrimeOffersLoaded(Message):
     """Prime availability was fetched successfully."""
 
     offers: list[ComputeOffer]
+    spot: bool = False
 
 
 @dataclass(eq=False, repr=False)
@@ -183,6 +184,7 @@ class PrimeOffersFailed(Message):
     """Prime availability fetch failed."""
 
     error: str
+    spot: bool = False
 
 
 @dataclass(eq=False, repr=False)
@@ -294,14 +296,15 @@ def _format_quant_with_vram(quant: str, vram_gb_by_quant: dict[str, float]) -> s
 
 
 def _compatible_prime_offers(
-    offers: list[ComputeOffer], required_vram_gb: float | None, backend: BackendType = BackendType.LLAMACPP
+    offers: list[ComputeOffer], required_vram_gb: float | None, backend: BackendType = BackendType.LLAMACPP,
+    *, spot: bool = False,
 ) -> list[ComputeOffer]:
     """Return fixed-price GPU offers that fit one model requirement."""
 
     required_image = preferred_prime_offer_image(backend)
     compatible = [
         offer for offer in offers
-        if is_compatible_prime_offer(offer, required_vram_gb, required_image=required_image)
+        if is_compatible_prime_offer(offer, required_vram_gb, required_image=required_image, spot=spot)
     ]
     compatible.sort(
         key=lambda offer: (
@@ -320,6 +323,10 @@ def _prime_offer_options(offers: list[ComputeOffer]) -> list[tuple[str, str]]:
         location = offer.country or offer.region or offer.data_center or "unknown location"
         price = f"${offer.price_per_hour:.3f}/hr" if offer.price_per_hour is not None else "price n/a"
         memory = f" · {offer.gpu_memory_gb:.0f} GB VRAM" if offer.gpu_memory_gb is not None else ""
+        if offer.id.startswith("sandbox-"):
+            options.append((f"~{price} · {offer.gpu_count}x {offer.gpu_type}{memory} · "
+                            f"{'Spot (interruptible)' if offer.is_spot else 'On-demand beta'}", offer.id))
+            continue
         # Price leads because that is what these rows are compared on; the
         # opaque offer id is last and labelled, so it reads as a reference
         # rather than as the name of the thing being chosen.
@@ -778,6 +785,7 @@ class _BaseDeployScreen(
             value=ComputeProvider.MODAL.value, allow_blank=False, id=self.PROVIDER_ID,
         )
         yield Static("Prime GPU offer", classes="form-label prime-only")
+        yield ToggleField("Spot sandbox (interruptible)", "prime-spot", classes="prime-only")
         yield Select(
             options=[], prompt="Select an exact live Prime offer",
             id=self.PRIME_OFFER_ID, classes="prime-only",
@@ -813,13 +821,15 @@ class _BaseDeployScreen(
 
     def _provider_fields(self) -> ComposeResult:
         prime = f"{self.ADVANCED_CLASS} prime-only"
-        yield ToggleField("Attach persistent cache disk", self.PRIME_AUTO_DISK_ID, default=True, classes=prime)
+        yield ToggleField("Attach persistent cache disk", self.PRIME_AUTO_DISK_ID, default=True, classes=prime + " legacy-pod")
         yield FormField(
             "Prime disk ID (optional)", self.PRIME_DISK_ID,
-            hint="Leave blank to auto-attach a persistent cache disk", classes=prime,
+            hint="Leave blank to auto-attach a persistent cache disk", classes=prime + " legacy-pod",
         )
-        yield ToggleField("Use direct HTTP fallback (insecure)", self.PRIME_INSECURE_HTTP_ID, classes=prime)
-        yield ToggleField("Keep failed Prime pod (billing may continue)", self.PRIME_KEEP_FAILED_ID, classes=prime)
+        yield ToggleField("Use direct HTTP fallback (insecure)", self.PRIME_INSECURE_HTTP_ID, classes=prime + " legacy-pod")
+        yield FormField("Private sandbox cache volume (optional)", "prime-volume",
+                        hint="Use an existing private volume. Storage bills separately.", classes=prime + " sandbox-only")
+        yield ToggleField("Keep failed Prime compute (billing may continue)", self.PRIME_KEEP_FAILED_ID, classes=prime)
         yield FormField(
             "Vast disk size (GB)", self.VAST_DISK_ID, default=self.VAST_DISK_DEFAULT,
             input_type="integer", hint=self.VAST_DISK_HINT, classes=f"{self.ADVANCED_CLASS} vast-only",
@@ -1060,10 +1070,13 @@ class _BaseDeployScreen(
         _disable_with_reason(self, f"#{self.REVISION_ID}", refuse_deployment_revision(self._provider, self.BACKEND))
 
         advanced_visible = not self.query_one(f"#{self.ADVANCED_MARKER_ID}").has_class("hidden")
+        sandbox = any(key.startswith("sandbox-") for key in self._prime_offers)
         for provider in ComputeProvider:
             for widget in self.query(f".{provider.value}-only"):
                 hide = self._provider != provider
                 if widget.has_class(self.ADVANCED_CLASS) and not advanced_visible:
+                    hide = True
+                if widget.has_class("legacy-pod" if sandbox else "sandbox-only"):
                     hide = True
                 widget.set_class(hide, "hidden")
 
@@ -1075,21 +1088,33 @@ class _BaseDeployScreen(
 
     def _refresh_prime_offers(self) -> None:
         self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update("[dim]Loading Prime offers...[/dim]")
-        self.run_worker(self._run_fetch_prime_offers, name=f"{self.WORKER_PREFIX}-fetch-prime-offers", thread=True)
+        spot = self.query_one("#prime-spot", Switch).value
+        self.run_worker(lambda: self._run_fetch_prime_offers(spot), name=f"{self.WORKER_PREFIX}-fetch-prime-offers", thread=True)
 
-    def _run_fetch_prime_offers(self) -> None:
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        if event.switch.id == "prime-spot" and self._provider == ComputeProvider.PRIME:
+            self._prime_offers.clear()
+            self._refresh_offer_options(ComputeProvider.PRIME)
+            self._refresh_prime_offers()
+
+    def _run_fetch_prime_offers(self, spot: bool = False) -> None:
         try:
-            offers = PrimeBackend().list_offers()
+            offers = PrimeBackend().list_offers(spot=True) if spot else PrimeBackend().list_offers()
         except Exception as exc:
-            self.post_message(PrimeOffersFailed(str(exc)))
+            self.post_message(PrimeOffersFailed(str(exc), spot=spot))
             return
-        self.post_message(PrimeOffersLoaded(offers))
+        self.post_message(PrimeOffersLoaded(offers, spot=spot))
 
     def on_prime_offers_loaded(self, message: PrimeOffersLoaded) -> None:
+        if message.spot != self.query_one("#prime-spot", Switch).value:
+            return
         self._prime_offers = {offer.id: offer for offer in message.offers}
+        self._sync_prime_visibility()
         self._refresh_offer_options(ComputeProvider.PRIME)
 
     def on_prime_offers_failed(self, message: PrimeOffersFailed) -> None:
+        if message.spot != self.query_one("#prime-spot", Switch).value:
+            return
         self.query_one(f"#{self.PRIME_STATUS_ID}", Static).update(
             f"[$error]Could not load Prime offers:[/$error] {escape(message.error)}"
         )
@@ -1125,9 +1150,14 @@ class _BaseDeployScreen(
     def _refresh_offer_options(self, provider: ComputeProvider) -> None:
         required_vram_gb = self._required_vram_gb()
         if provider == ComputeProvider.PRIME:
-            prime_offers = _compatible_prime_offers(list(self._prime_offers.values()), required_vram_gb, self.BACKEND)
+            spot = self.query_one("#prime-spot", Switch).value
+            prime_offers = _compatible_prime_offers(list(self._prime_offers.values()), required_vram_gb, self.BACKEND, spot=spot)
             options = _prime_offer_options(prime_offers)
             status = _prime_offer_status(len(options), required_vram_gb)
+            if spot:
+                status = f"[dim]{len(options)} interruptible spot offers · lifetime 60 min[/dim]"
+            elif any(offer.id.startswith("sandbox-") for offer in prime_offers):
+                status = "[dim]Prime GPU Sandbox · lifetime 60 min · on-demand requires beta access.[/dim]"
             selector_id, status_id = self.PRIME_OFFER_ID, self.PRIME_STATUS_ID
         else:
             vast_offers = _compatible_vast_offers(list(self._vast_offers.values()), required_vram_gb)
@@ -1306,7 +1336,7 @@ class _BaseDeployScreen(
         config.gpu_count = gpu_count
         if self._provider == ComputeProvider.PRIME:
             offer = self._prime_offers.get(self._selected_prime_offer_id or "")
-            if offer is None:
+            if offer is None or offer.is_spot != self.query_one("#prime-spot", Switch).value:
                 self._reject("Select a live Prime GPU offer.", f"#{self.PRIME_OFFER_ID}")
                 return False
             if config.backend == BackendType.LLAMACPP and config.revision:
@@ -1316,6 +1346,9 @@ class _BaseDeployScreen(
             config.gpu_count = offer.gpu_count
             config.provider_options = PrimeProviderOptions(
                 offer_id=offer.id,
+                volume=self.query_one("#prime-volume", Input).value.strip() or None,
+                max_hourly_cost_usd=offer.price_per_hour if offer.id.startswith("sandbox-") else None,
+                spot=offer.is_spot,
                 disk_id=self.query_one(f"#{self.PRIME_DISK_ID}", Input).value.strip() or None,
                 allow_insecure_http=self.query_one(f"#{self.PRIME_INSECURE_HTTP_ID}", Switch).value,
                 keep_failed_resource=self.query_one(f"#{self.PRIME_KEEP_FAILED_ID}", Switch).value,

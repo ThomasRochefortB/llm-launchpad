@@ -18,6 +18,7 @@ from .prime_backend import (
     PrimeDiskOffer,
     select_prime_offer,
 )
+from .prime_sandbox import PrimeSandboxes
 from .provider_options import prime_provider_options
 
 PRIME_CACHE_DISKS_PATH = SETTINGS_DIR / "prime" / "disks.json"
@@ -438,6 +439,18 @@ def resolve_prime_offer_and_disk(
     messages: list[str] = []
     explicit_disk = (options.disk_id or "").strip() or None
     select_kw = _select_kwargs(config, options, required_image)
+    if isinstance(getattr(backend, "sandboxes", None), PrimeSandboxes):
+        if options.allow_insecure_http or explicit_disk or options.region:
+            raise ValueError("Prime GPU sandboxes require HTTPS and do not use pod disks or region filters.")
+        offers = backend.list_offers(
+            gpu_type=config.gpu_type, gpu_count=config.gpu_count, spot=options.spot, force_refresh=True,
+        )
+        # Availability accepts aliases; selection sees only canonical types already filtered above.
+        select_kw["gpu_type"] = None
+        offer = select_prime_offer(offers, spot=options.spot, **select_kw)
+        return offer, None, []
+    if options.spot or options.volume:
+        raise ValueError("Spot capacity and sandbox volumes require the public Prime API.")
 
     if explicit_disk:
         offers = backend.list_offers(

@@ -95,17 +95,17 @@ class ComputeAvailabilityTests(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_public_prime_skips_retired_endpoint(self) -> None:
+    def test_public_prime_discovers_sandbox_offers(self) -> None:
         module = "llm_launchpad.core.compute_availability"
         with (
             patch(f"{module}.load_prime_config", return_value=PrimeConfig(api_key="test")),
             patch(f"{module}.resolve_modal_cli_path", return_value=None),
-            patch.object(PrimeBackend, "list_offers") as offers,
+            patch.object(PrimeBackend, "list_offers", return_value=[_prime_offer()]) as offers,
         ):
             snapshot = load_compute_availability()
-        offers.assert_not_called()
-        self.assertFalse(snapshot.providers)
-        self.assertIn("Prime no longer offers new GPU pods", snapshot.errors[0])
+        offers.assert_called_once()
+        self.assertIn(ComputeProvider.PRIME, snapshot.providers)
+        self.assertFalse(snapshot.errors)
 
     def test_load_records_authenticated_provider_when_fetch_fails(self) -> None:
         with patch(
@@ -130,7 +130,7 @@ class ComputeAvailabilityTests(unittest.TestCase):
             return_value="/usr/bin/modal",
         ), patch(
             "llm_launchpad.core.compute_availability.load_prime_config",
-            return_value=PrimeConfig(api_key="test"),
+            return_value=PrimeConfig(),
         ), patch(
             "llm_launchpad.core.compute_availability.fetch_modal_gpu_catalog",
             return_value=[ModalGpuSpec("H100", price_per_hour_usd=3.95)],
@@ -182,7 +182,7 @@ class ComputeAvailabilityTests(unittest.TestCase):
         release = threading.Event()
         self.addCleanup(release.set)
 
-        def never_answers() -> list[ComputeOffer]:
+        def never_answers(**_kwargs: object) -> list[ComputeOffer]:
             release.wait(30)
             raise AssertionError("cancelled fetch should not decide the snapshot")
 

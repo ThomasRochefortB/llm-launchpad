@@ -129,9 +129,11 @@ def _probe_live_provider_supply(
     if allow_all or "prime" in wanted:
         try:
             prime_cfg = load_prime_config()
-            if prime_cfg.api_key and prime_cfg.supports_pod_creation:
-                prime_offers = PrimeBackend(prime_cfg).list_offers()
-        except Exception:
+            if prime_cfg.api_key or wanted == {"prime"}:
+                prime_offers = PrimeBackend(prime_cfg).list_offers(gpu_count=spec.gpu_count, spot=spec.spot)
+        except Exception as exc:
+            if wanted == {"prime"}:
+                raise typer.BadParameter(str(exc), param_hint="--provider") from exc
             prime_offers = []
 
     modal_prices: dict[str, float] | None = None
@@ -167,6 +169,8 @@ def _build_deployment_config_for_placement(
         provider_options = PrimeProviderOptions(
             offer_id=placement.offer_id,
             region=placement.region,
+            spot=spec.spot, volume=spec.prime_volume, runtime_image=spec.runtime_image,
+            max_hourly_cost_usd=spec.max_hourly_usd,
         )
     else:
         provider_options = ModalProviderOptions(max_hourly_cost_usd=spec.max_hourly_usd)
@@ -269,6 +273,61 @@ def _print_placement_table(inspection: ModelInspection, placements: list[Placeme
         )
 
 
+def _up_prime_inference(spec: DeploySpec, *, dry_run: bool, as_json: bool, yes: bool) -> None:
+    from ..core.prime_inference import PrimeInference
+
+    if spec.max_hourly_usd is not None or spec.max_spend_usd is not None:
+        raise typer.BadParameter("Prime dedicated inference has no price quote for spend limits. Use --provider prime.")
+    if (
+        spec.gpu_count or spec.gpu_type or spec.quant or spec.revision or spec.runtime_image or spec.engine != "auto"
+        or spec.server_args or spec.trust_remote_code or spec.tool_call_parser or spec.reasoning_parser or spec.gpu_ids
+    ):
+        raise typer.BadParameter("Dedicated inference uses the catalog's GPU, quantization and runtime.")
+    client = PrimeInference()
+    alias = spec.resolved_alias()
+    try:
+        model = client.resolve(spec.repo_id)
+        if dry_run:
+            typer.echo(json.dumps({"alias": alias, "model": model, "hourly_cost_usd": None}, indent=2))
+            return
+        store = GatewayStore()
+        store.sync_from_connection_store()
+        existing = store.get_route(alias)
+        if existing and existing.active:
+            raise typer.BadParameter(f"Alias {alias} is active. Stop it or choose another alias.")
+        if not yes:
+            typer.confirm(
+                f"Reserve one {model['id']} replica on Prime? Hourly rate unknown. "
+                "Billing continues while idle until you run launchpad down.", abort=True,
+            )
+        gateway = start_gateway_daemon()
+        deployment_id = client.create(model["id"])
+        try:
+            typer.echo(f"Waiting for dedicated Prime deployment {deployment_id}…", err=True)
+            row = client.wait(deployment_id, lambda line: typer.echo(line, err=True))
+            store.upsert_route(GatewayRoute(
+                alias=alias, provider="prime-inference", backend="managed", resource_id=deployment_id,
+                upstream_url=row["endpointUrl"], model_id=row["servedModelAlias"], display_name=spec.repo_id,
+                context_limit=model.get("maxSeqLen"), fallback_aliases=spec.fallback_aliases,
+            ))
+        except BaseException:
+            try:
+                client.delete(deployment_id)
+            except Exception as exc:
+                typer.echo(f"Cleanup unconfirmed for {deployment_id}; billing may continue: {exc}", err=True)
+            raise
+        _emit_ready_summary(spec, row["endpointUrl"], gateway, as_json=as_json)
+    except (ValueError, RuntimeError) as exc:
+        raise typer.BadParameter(str(exc), param_hint="prime-inference") from exc
+
+
+def _resolve_up_spec(target: str, manifest: LaunchpadManifest, **kwargs: Any) -> DeploySpec:
+    try:
+        return resolve_spec_target(target, manifest, **kwargs)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
 def run_up_command(
     target: str,
     *,
@@ -282,6 +341,8 @@ def run_up_command(
     provider: str | None = None,
     gpu_type: str | None = None,
     gpu_count: int | None = None,
+    spot: bool | None = None,
+    prime_volume: str | None = None,
     max_hourly_usd: float | None = None,
     max_spend_usd: float | None = None,
     idle_shutdown: str | None = None,
@@ -309,7 +370,7 @@ def run_up_command(
         else None
     )
     idle_override = parse_duration_seconds(idle_shutdown) if idle_shutdown is not None else None
-    spec = resolve_spec_target(
+    spec = _resolve_up_spec(
         target,
         manifest,
         alias=alias,
@@ -322,6 +383,7 @@ def run_up_command(
         providers=providers_override,
         gpu_type=gpu_type,
         gpu_count=gpu_count,
+        spot=spot, prime_volume=prime_volume,
         max_hourly_usd=max_hourly_usd,
         max_spend_usd=max_spend_usd,
         idle_shutdown_seconds=idle_override,
@@ -330,6 +392,15 @@ def run_up_command(
         gpu_ids=gpu_ids,
         fallback_aliases=fallbacks_override,
     )
+
+    if "prime-inference" in spec.providers:
+        if (
+            spec.providers != ("prime-inference",) or no_proxy or idle_shutdown is not None
+            or context_tokens or concurrency or gpu_ids or vision or strict_arch
+        ):
+            raise typer.BadParameter("Use prime-inference alone with the gateway and catalog runtime defaults.")
+        _up_prime_inference(spec, dry_run=dry_run, as_json=as_json, yes=yes)
+        return
 
     try:
         inspection = inspect_model(spec)
@@ -378,6 +449,7 @@ def run_up_command(
                                 "hourly_cost_usd": p.hourly_cost_usd,
                                 "first_hour_cost_usd": p.first_hour_cost_usd,
                                 "offer_id": p.offer_id,
+                                "notes": p.notes,
                                 "region": p.region,
                             }
                             for p in placements[:10]
@@ -395,6 +467,14 @@ def run_up_command(
         _print_placement_table(inspection, placements[:5])
         typer.echo("")
         spend_note = f", hard cap ${spec.max_spend_usd:.2f}" if spec.max_spend_usd else ""
+        if (chosen.offer_id or "").startswith("sandbox-") and chosen.hourly_cost_usd:
+            from ..core.prime_sandbox import sandbox_minutes
+
+            try:
+                minutes = sandbox_minutes(chosen.hourly_cost_usd, spec.max_spend_usd)
+            except ValueError as exc:
+                raise typer.BadParameter(str(exc), param_hint="--max-spend") from exc
+            spend_note = f", estimated compute cost, lifetime {minutes} min"
         typer.echo(
             f"Selected #1: {chosen.provider} ({chosen.gpu_count}x {chosen.gpu_type}, "
             f"${chosen.hourly_cost_usd or 0.0:.2f}/hr{spend_note}) -> alias '{spec.resolved_alias()}'"
@@ -496,6 +576,8 @@ def run_up_command(
 
     # Cloud placements: build failover ladder across top 3 cloud placements
     cloud_placements = [p for p in placements if p.provider != "local" and not p.provider.startswith("ssh://")][:3]
+    if spec.max_spend_usd is not None and any(p.provider == "prime" for p in cloud_placements):
+        cloud_placements = cloud_placements[:1]
     attempts = [
         LifecycleAttempt(
             config=_build_deployment_config_for_placement(spec, inspection, p),
@@ -656,6 +738,13 @@ def run_down_command(
         store.remove_route(route.alias)
         typer.echo(f"Removed external upstream route '{route.alias}'.")
         return
+    elif route.provider == "prime-inference":
+        from ..core.prime_inference import PrimeInference
+
+        try:
+            PrimeInference().delete(route.resource_id)
+        except (ValueError, RuntimeError) as exc:
+            raise typer.BadParameter(str(exc)) from exc
     else:
         provider = ComputeProvider(route.provider)
         backend = BackendType(route.backend)
@@ -664,6 +753,7 @@ def run_down_command(
             app_name=route.app_name or route.alias,
             app_id=route.resource_id or None,
             provider=provider,
+            delete_disk=delete_disk,
         ):
             if isinstance(event, LogEvent):
                 typer.echo(event.line)
@@ -671,17 +761,6 @@ def run_down_command(
                 typer.echo(f"Error: {event.message}", err=True)
             elif isinstance(event, OperationCompleteEvent) and not event.success:
                 raise typer.Exit(code=event.exit_code or 1)
-
-        if provider == ComputeProvider.PRIME and delete_disk:
-            from ..core.prime_disks import load_stored_prime_disks
-
-            pb = PrimeBackend()
-            for disk in load_stored_prime_disks():
-                try:
-                    pb.delete_disk(disk.id)
-                    typer.echo(f"Deleted Prime cache disk {disk.id}.")
-                except Exception as exc:
-                    typer.echo(f"Warning: could not delete Prime disk {disk.id}: {exc}", err=True)
 
     store.mark_stopped(route.alias)
     if route.app_name:
@@ -745,6 +824,8 @@ def resolve_gateway_target(target: str) -> tuple[GatewayRoute, str, str | None, 
     cfg = load_gateway_config()
     if cfg is not None and probe_gateway_health(cfg) is not None:
         return route, cfg.base_url, cfg.api_key, route.alias, True
+    if route.provider == "prime-inference":
+        raise typer.BadParameter("Dedicated Prime inference requires a running Launchpad gateway.")
     return route, route.upstream_url, route.upstream_api_key or None, route.model_id, False
 
 
@@ -756,6 +837,8 @@ def run_exec_command(
     engine: str | None = None,
     quant: str | None = None,
     provider: str | None = None,
+    spot: bool | None = None,
+    prime_volume: str | None = None,
     max_hourly_usd: float | None = None,
     max_spend_usd: float | None = None,
     keep: bool = False,
@@ -777,6 +860,7 @@ def run_exec_command(
             engine=engine,
             quant=quant,
             providers=provider,
+            spot=spot, prime_volume=prime_volume,
             max_hourly_usd=max_hourly_usd,
             max_spend_usd=max_spend_usd,
             manifest_path=manifest_path,

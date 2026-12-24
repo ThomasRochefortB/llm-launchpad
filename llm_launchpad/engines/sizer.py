@@ -548,6 +548,10 @@ def rank_placements(
                 if isinstance(raw_prime, NormalizedOffer)
                 else NormalizedOffer.from_compute_offer(raw_prime)
             )
+            if prime.is_spot != spec.spot:
+                continue
+            if prime.offer_id.startswith("sandbox-") and not spec.prime_volume and inspection.disk_gib + 16 > (prime.root_disk_gib or 0):
+                continue
             gpu_name = prime.gpu_type
             gpu_count = prime.gpu_count
             raw_gib = prime.per_gpu_vram_gib
@@ -555,6 +559,8 @@ def rank_placements(
             if prime.hourly_cost_usd is None:
                 continue
             hourly_f = prime.hourly_cost_usd
+            if prime.offer_id.startswith("sandbox-") and spec.max_spend_usd is not None and spec.max_spend_usd < hourly_f / 60:
+                continue
             if spec.max_hourly_usd is not None and hourly_f > spec.max_hourly_usd:
                 continue
             if not _matches_gpu(gpu_name, gpu_count):
@@ -573,7 +579,11 @@ def rank_placements(
                     reliability_score=prime.reliability,
                     offer_id=prime.offer_id,
                     region=prime.region,
-                    notes="on-demand pod + HTTPS tunnel",
+                    notes=(
+                        "estimated • interruptible spot sandbox" if spec.spot else
+                        "estimated • on-demand sandbox (beta access required)" if prime.offer_id.startswith("sandbox-")
+                        else "on-demand pod + HTTPS tunnel"
+                    ),
                     estimated_output_tokens_per_second=tps,
                     estimated_cost_per_million_output_tokens_usd=ppm,
                 )

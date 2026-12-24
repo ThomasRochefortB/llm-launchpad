@@ -616,6 +616,8 @@ def _render_deployment_status(
         )
 
         resource_label = _PROVIDER_RESOURCE_LABELS.get(row.provider, f"{row.provider.display_name} deployment")
+        if row.provider == ComputeProvider.PRIME and (row.app_id or "").startswith("sandbox:"):
+            resource_label = "Prime GPU sandbox"
         modal_app_line = f"  [dim]{resource_label}:[/dim] {escape(row.name or '')}"
         if (row.app_id or "").strip():
             modal_app_line += f" [dim]({escape(row.app_id)})[/dim]"

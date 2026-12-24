@@ -70,7 +70,7 @@ from ..protocol.events import (
 from ..protocol.models import DeploymentConfig, EndpointInfo, PrimeProviderOptions, VastProviderOptions
 from .connect import run_chat_command, run_connect_command, run_env_command
 from .jobs import jobs_app
-from .prime import prime_auth_app, prime_disks_app
+from .prime import prime_auth_app, prime_disks_app, prime_inference_app
 from .proxy import proxy_app, proxy_status
 from .up import (
     alias_app,
@@ -91,6 +91,7 @@ app.add_typer(vast_auth_app, name="vast-auth")
 app.add_typer(vast_app, name="vast")
 app.add_typer(prime_auth_app, name="prime-auth")
 app.add_typer(prime_disks_app, name="prime-disks")
+app.add_typer(prime_inference_app, name="prime-inference")
 app.add_typer(jobs_app, name="jobs")
 app.add_typer(proxy_app, name="proxy")
 app.add_typer(alias_app, name="alias")
@@ -756,6 +757,7 @@ def offers(
     disk_id: str | None = typer.Option(None, help="Only offers compatible with a Prime disk"),
     secure_only: bool | None = typer.Option(None, help="Datacenter offers only. Default: on for Prime, off for Vast."),
     on_demand_only: bool = typer.Option(True, help="Hide spot offers"),
+    spot: bool = typer.Option(False, "--spot", help="Show only interruptible Prime GPU sandboxes."),
     output_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON"),
     provider: OfferProvider = typer.Option(OfferProvider.PRIME, help="Marketplace: prime or vast."),
     disk_gb: int | None = typer.Option(None, min=1, help="Vast disk allocation for pricing in GiB (default 100)."),
@@ -766,7 +768,7 @@ def offers(
     if provider == OfferProvider.VAST:
         from ..protocol.models import VastOfferQuery
 
-        if disk_id is not None or not on_demand_only:
+        if disk_id is not None or not on_demand_only or spot:
             raise typer.BadParameter("Vast supports on-demand instances without a Prime disk ID.")
         print_vast_offers(VastOfferQuery(
             gpu_type=gpu_type, gpu_count=gpu_count or 1, country=region,
@@ -781,13 +783,18 @@ def offers(
         raise typer.BadParameter("--disk-gb, --min-reliability, and --limit require --provider vast.")
     orch, _ = _preflight(ComputeProvider.PRIME)
     try:
-        rows = orch.prime_backend.list_offers(gpu_type=gpu_type, gpu_count=gpu_count, region=region, disk_id=disk_id)
+        filters: dict[str, Any] = {"gpu_type": gpu_type, "gpu_count": gpu_count, "region": region, "disk_id": disk_id}
+        rows = [] if spot else orch.prime_backend.list_offers(**filters)
+        if spot or (not on_demand_only and orch.prime_backend.sandboxes):
+            rows.extend(orch.prime_backend.list_offers(**filters, spot=True))
     except Exception as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
     if secure_only is not False:
-        rows = [row for row in rows if (row.security or "").casefold() == "secure_cloud"]
-    if on_demand_only:
+        from ..core.prime_offers import prime_offer_is_isolated
+
+        rows = [row for row in rows if prime_offer_is_isolated(row)]
+    if on_demand_only and not spot:
         rows = [row for row in rows if not row.is_spot]
     rows.sort(
         key=lambda row: (
@@ -802,6 +809,8 @@ def offers(
     if not rows:
         typer.echo("No Prime GPU offers matched the requested filters.")
         return
+    if any(row.id.startswith("sandbox-") for row in rows):
+        typer.echo("Sandbox estimates include CPU, RAM and root disk. Spot is interruptible; on-demand requires beta access.")
     typer.echo("ID      GPU                 Location              Security       Price/hr")
     for row in rows:
         gpu = f"{row.gpu_count}x {row.gpu_type}"
@@ -863,6 +872,8 @@ def _build_cli_deployment_config(
     app_name: str | None = None,
     idle_shutdown_seconds: int | None = None,
     prime_offer_id: str | None = None,
+    spot: bool = False,
+    prime_volume: str | None = None,
     prime_region: str | None = None,
     prime_disk_id: str | None = None,
     prime_disk: bool = True,
@@ -882,6 +893,8 @@ def _build_cli_deployment_config(
         provider=provider,
     )
     provider_options: PrimeProviderOptions | VastProviderOptions | None = None
+    if (spot or prime_volume) and provider != ComputeProvider.PRIME:
+        raise typer.BadParameter("--spot and --prime-volume require --provider prime.")
     if provider == ComputeProvider.PRIME:
         provider_options = PrimeProviderOptions(
             offer_id=prime_offer_id,
@@ -890,6 +903,7 @@ def _build_cli_deployment_config(
             keep_failed_resource=keep_failed_pod,
             allow_insecure_http=allow_insecure_http,
             auto_disk=prime_disk,
+            spot=spot, volume=prime_volume, max_hourly_cost_usd=max_hourly_cost,
         )
     elif provider == ComputeProvider.VAST:
         provider_options = VastProviderOptions(vast_offer_id or "", vast_disk_gb, max_hourly_cost or 0)
@@ -944,7 +958,7 @@ _ProbeModelOption = Annotated[str | None, typer.Option(help="Served model name f
 _ProbeFunctionSlugOption = Annotated[str | None, typer.Option(help="Modal function slug suffix used in endpoint URL")]
 
 _MtpOption = Annotated[bool, typer.Option("--mtp/--no-mtp", help=("Use native MTP speculative decoding when the GGUF carries NextN " "heads and the pinned llama.cpp runtime supports the architecture"))]
-_PrimeDiskOption = Annotated[bool, typer.Option("--prime-disk/--no-prime-disk", help="Auto-attach a persistent Prime disk so model weights survive redeploys")]
+_PrimeDiskOption = Annotated[bool, typer.Option("--prime-disk/--no-prime-disk", help="Auto-attach a persistent cache disk on legacy Prime pods only.")]
 _MaxNumSeqsOption = Annotated[int | None, typer.Option("--max-num-seqs", help=("vLLM concurrent sequences; omitted, every provider serves the " "same portable default instead of its image's"))]
 _MaxModelLenOption = Annotated[int | None, typer.Option("--max-model-len", help=("vLLM served context length; omitted, vLLM serves the model's own " "maximum and refuses to start when that KV cache does not fit"))]
 _TrustRemoteCodeOption = Annotated[bool | None, typer.Option(help="vLLM TRUST_REMOTE_CODE (allow model custom code from Hugging Face)")]
@@ -957,7 +971,7 @@ _ChatTemplateOption = Annotated[str | None, typer.Option(help=("vLLM default cha
 def deploy(
     vast_offer_id: str | None = typer.Option(None, help="Exact Vast offer to rent."),
     vast_disk_gb: int = typer.Option(100, min=1, help="Vast disk allocation in GB."),
-    max_hourly_cost: float | None = typer.Option(None, min=0.001, help="Maximum Vast hourly total including disk; required for Vast."),
+    max_hourly_cost: float | None = typer.Option(None, min=0.001, help="Maximum Prime or Vast hourly total including root disk; required for Vast."),
     idle_shutdown: str | None = typer.Option(None, help="Delete a Vast rental or Prime pod after this long without requests (e.g. 1h, 30m, off). Defaults to the Settings value."),
     vision: VisionMode = typer.Option(VisionMode.AUTO, help="Image input: auto, on, or off"),
     projector_repo: str | None = typer.Option(None, help="llama.cpp projector HF repository override"),
@@ -985,12 +999,14 @@ def deploy(
     n_gpu: int | None = typer.Option(None, help="vLLM N_GPU"),
     gpu_type: str | None = typer.Option(None, help="Prime GPU type filter"),
     gpu_count: int | None = typer.Option(None, min=1, help="Prime GPU count filter"),
-    prime_offer_id: str | None = typer.Option(None, help="Exact six-character Prime availability offer ID"),
-    prime_region: str | None = typer.Option(None, help="Prime region or country filter"),
-    prime_disk_id: str | None = typer.Option(None, help="Existing Prime disk ID to attach"),
+    prime_offer_id: str | None = typer.Option(None, help="Exact Prime availability offer ID"),
+    spot: bool = typer.Option(False, "--spot", help="Use interruptible Prime GPU sandboxes."),
+    prime_volume: str | None = typer.Option(None, help="Existing private Prime sandbox volume for model caching."),
+    prime_region: str | None = typer.Option(None, help="Legacy Prime pod region or country filter"),
+    prime_disk_id: str | None = typer.Option(None, help="Existing disk ID for a legacy Prime pod"),
     prime_disk: _PrimeDiskOption = True,
-    keep_failed_pod: bool = typer.Option(False, help="Keep a failed Prime pod instead of terminating it"),
-    allow_insecure_http: bool = typer.Option(False, help="Bypass Prime Tunnel and use a direct HTTP endpoint"),
+    keep_failed_pod: bool = typer.Option(False, help="Retain failed Prime compute for inspection. Billing may continue."),
+    allow_insecure_http: bool = typer.Option(False, help="Use direct HTTP on legacy Prime pods only."),
     max_num_seqs: _MaxNumSeqsOption = None,
     max_model_len: _MaxModelLenOption = None,
     trust_remote_code: _TrustRemoteCodeOption = None,
@@ -1053,6 +1069,7 @@ def deploy(
         app_name=app_name,
         idle_shutdown_seconds=idle_shutdown_seconds,
         prime_offer_id=prime_offer_id,
+        spot=spot, prime_volume=prime_volume,
         prime_region=prime_region,
         prime_disk_id=prime_disk_id,
         prime_disk=prime_disk,
@@ -1158,13 +1175,15 @@ def up_command(
     ctx: int | None = typer.Option(None, "--ctx", min=1024, help="Served context length in tokens (default: 65536)."),
     concurrency: int | None = typer.Option(None, "--concurrency", min=1, help="Target concurrent request slots (default: 4)."),
     vision: VisionMode | None = typer.Option(None, "--vision", help="Image input: auto, on, or off."),
-    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference: any, local, ssh://host, vast, prime, modal (comma-separated)."),
+    provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference: any, local, ssh://host, vast, prime, modal (comma-separated), or prime-inference alone."),
     gpu: str | None = typer.Option(None, "--gpu", help="Optional GPU type filter (e.g. H100, RTX_4090, A100)."),
     gpu_count: int | None = typer.Option(None, "--gpu-count", min=1, help="Optional GPU count filter."),
+    spot: bool | None = typer.Option(None, "--spot", help="Use interruptible GPU sandboxes with --provider prime."),
+    prime_volume: str | None = typer.Option(None, help="Existing private Prime sandbox volume for model caching."),
     gpu_ids: str | None = typer.Option(None, "--gpu-ids", help="Comma-separated GPU device indices for local/BYO-SSH hosts (e.g. 0,1)."),
     fallback: str | None = typer.Option(None, "--fallback", help="Comma-separated fallback aliases if this route fails or hits max-spend."),
     max_hourly: float | None = typer.Option(None, "--max-hourly", min=0.01, help="Maximum hourly compute rate (USD)."),
-    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard total spend cap (USD); auto-stops deployment when reached."),
+    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Auto-stop at the compute budget (USD). Prime sandbox lifetime uses estimated rates."),
     idle_shutdown: str | None = typer.Option(None, "--idle", help="Idle shutdown window (e.g. 45m, 1h, off)."),
     runtime_image: str | None = typer.Option(None, "--runtime-image", help="Custom container image or :latest tag for day-0 models."),
     strict_arch: bool = typer.Option(False, "--strict-arch", help="Refuse GGUF architectures outside the bundled manifest."),
@@ -1191,6 +1210,7 @@ def up_command(
         gpu_type=gpu,
         gpu_count=gpu_count,
         gpu_ids=gpu_ids,
+        spot=spot, prime_volume=prime_volume,
         fallback=fallback,
         max_hourly_usd=max_hourly,
         max_spend_usd=max_spend,
@@ -1214,10 +1234,12 @@ def run_command(
     engine: str | None = typer.Option(None, "--engine", "-e", help="Serving engine: auto, llamacpp, or vllm."),
     quant: str | None = typer.Option(None, "--quant", "-q", help="Optional GGUF quantization."),
     provider: str | None = typer.Option(None, "--provider", "-p", help="Provider preference (local, ssh://host, vast, prime, modal)."),
+    spot: bool | None = typer.Option(None, "--spot", help="Use interruptible GPU sandboxes with --provider prime."),
+    prime_volume: str | None = typer.Option(None, help="Existing private Prime sandbox volume for model caching."),
     max_hourly: float | None = typer.Option(None, "--max-hourly", min=0.01, help="Maximum hourly rate (USD)."),
-    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Hard spend cap (USD)."),
+    max_spend: float | None = typer.Option(None, "--max-spend", min=0.05, help="Compute budget (USD). Prime sandbox lifetime uses estimated rates."),
     keep: bool = typer.Option(False, "--keep", help="Leave a newly provisioned model running after the command exits."),
-    delete_disk: bool = typer.Option(False, "--delete-disk", help="Delete Prime cache disks on teardown."),
+    delete_disk: bool = typer.Option(False, "--delete-disk", help="Delete managed cache disks attached to this legacy Prime pod."),
     manifest: str | None = typer.Option(None, "--manifest", "-f", help="Load a trusted project manifest. May use environment credentials."),
 ) -> None:
     """Run a command against a model (reusing active or ephemeral deploy with guaranteed teardown)."""
@@ -1230,6 +1252,7 @@ def run_command(
         engine=engine,
         quant=quant,
         provider=provider,
+        spot=spot, prime_volume=prime_volume,
         max_hourly_usd=max_hourly,
         max_spend_usd=max_spend,
         keep=keep,
@@ -1268,7 +1291,7 @@ def compare_command(
 @app.command("down")
 def down_command(
     alias: str = typer.Argument(..., help="Gateway model alias or app name to stop."),
-    delete_disk: bool = typer.Option(False, "--delete-disk", help="Also delete attached Prime persistent cache disks."),
+    delete_disk: bool = typer.Option(False, "--delete-disk", help="Delete managed cache disks attached to this legacy Prime pod."),
     yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation prompt."),
 ) -> None:
     """Stop a deployment by alias, report session spend, and optionally delete storage."""
@@ -1593,6 +1616,11 @@ def logs(
             text = logs_ssh_host_deployment(route.alias, tail=tail)
             typer.echo(text or "(no SSH container logs available)")
             return
+        if route.provider == "prime-inference":
+            from ..core.prime_inference import PrimeInference
+
+            typer.echo(json.dumps(PrimeInference().get(route.resource_id), indent=2))
+            return
         if route.provider == "external":
             typer.echo(f"'{route.alias}' is an external upstream ({route.upstream_url}); logs are managed by that server.")
             return
@@ -1648,7 +1676,7 @@ def stop(
     target = _resolve_manage_target(bt, compute_provider, app_name, instance_name)
     target_app_name = target.name
     if not yes:
-        typer.echo(format_stop_preview(compute_provider, target_app_name))
+        typer.echo(format_stop_preview(compute_provider, target_app_name, target.app_id))
         confirmed = typer.confirm("Proceed?")
         if not confirmed:
             typer.echo("Aborted.")
@@ -1812,11 +1840,13 @@ def switch(
     gpu_type: str | None = typer.Option(None, help="Prime GPU type filter"),
     gpu_count: int | None = typer.Option(None, min=1, help="Prime GPU count filter"),
     prime_offer_id: str | None = typer.Option(None, help="Exact Prime availability offer ID"),
-    prime_region: str | None = typer.Option(None, help="Prime region or country filter"),
-    prime_disk_id: str | None = typer.Option(None, help="Existing Prime disk ID to attach"),
+    spot: bool = typer.Option(False, "--spot", help="Use interruptible Prime GPU sandboxes."),
+    prime_volume: str | None = typer.Option(None, help="Existing private Prime sandbox volume for model caching."),
+    prime_region: str | None = typer.Option(None, help="Legacy Prime pod region or country filter"),
+    prime_disk_id: str | None = typer.Option(None, help="Existing disk ID for a legacy Prime pod"),
     prime_disk: _PrimeDiskOption = True,
-    keep_failed_pod: bool = typer.Option(False, help="Keep a failed Prime pod"),
-    allow_insecure_http: bool = typer.Option(False, help="Bypass Prime Tunnel and use a direct HTTP endpoint"),
+    keep_failed_pod: bool = typer.Option(False, help="Retain failed Prime compute for inspection. Billing may continue."),
+    allow_insecure_http: bool = typer.Option(False, help="Use direct HTTP on legacy Prime pods only."),
     max_num_seqs: _MaxNumSeqsOption = None,
     max_model_len: _MaxModelLenOption = None,
     trust_remote_code: _TrustRemoteCodeOption = None,
@@ -1872,6 +1902,7 @@ def switch(
         instance_name=instance_name,
         app_name=app_name,
         prime_offer_id=prime_offer_id,
+        spot=spot, prime_volume=prime_volume,
         prime_region=prime_region,
         prime_disk_id=prime_disk_id,
         prime_disk=prime_disk,

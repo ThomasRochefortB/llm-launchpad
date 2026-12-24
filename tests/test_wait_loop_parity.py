@@ -27,6 +27,8 @@ from llm_launchpad.protocol.events import LogEvent
 # progress on an interval, or is short enough that silence is defensible -- and
 # the bound that makes it defensible is written down.
 REPORTS_PROGRESS = {
+    ("prime_inference.py", "wait"),
+    ("prime_deployment.py", "deploy"),
     ("prime_deployment.py", "await_pod_active"),
     ("prime_deployment.py", "establish_endpoint"),
     ("vast_deployment.py", "_wait_for_ssh"),

@@ -328,9 +328,11 @@ def _probe_cloud_and_ssh_supply(
     if allow_all or "prime" in wanted:
         try:
             prime_cfg = load_prime_config()
-            if prime_cfg.api_key and prime_cfg.supports_pod_creation:
-                prime_offers = PrimeBackend(prime_cfg).list_offers()
+            if prime_cfg.api_key or wanted == {"prime"}:
+                prime_offers = PrimeBackend(prime_cfg).list_offers(gpu_count=spec.gpu_count, spot=spec.spot)
         except Exception:
+            if wanted == {"prime"}:
+                raise
             prime_offers = []
 
     modal_prices: dict[str, float] | None = None
@@ -366,6 +368,8 @@ def _build_cloud_deployment_config(
         provider_options = PrimeProviderOptions(
             offer_id=placement.offer_id,
             region=placement.region,
+            spot=spec.spot, volume=spec.prime_volume, runtime_image=spec.runtime_image,
+            max_hourly_cost_usd=spec.max_hourly_usd,
         )
     else:
         provider_options = ModalProviderOptions(max_hourly_cost_usd=spec.max_hourly_usd)
@@ -464,6 +468,8 @@ class Launchpad:
         providers: Sequence[str] | str | None = None,
         gpu_type: str | None = None,
         gpu_count: int | None = None,
+        spot: bool | None = None,
+        prime_volume: str | None = None,
         max_hourly_usd: float | None = None,
         max_spend_usd: float | None = None,
         idle_shutdown: str | int | None = None,
@@ -494,6 +500,7 @@ class Launchpad:
             providers=providers_override,
             gpu_type=gpu_type,
             gpu_count=gpu_count,
+            spot=spot, prime_volume=prime_volume,
             max_hourly_usd=max_hourly_usd,
             max_spend_usd=max_spend_usd,
             idle_shutdown_seconds=idle_override,
@@ -530,6 +537,8 @@ class Launchpad:
         providers: Sequence[str] | str | None = None,
         gpu_type: str | None = None,
         gpu_count: int | None = None,
+        spot: bool | None = None,
+        prime_volume: str | None = None,
         max_hourly_usd: float | None = None,
         max_spend_usd: float | None = None,
         idle_shutdown: str | int | None = None,
@@ -554,6 +563,7 @@ class Launchpad:
             providers=providers,
             gpu_type=gpu_type,
             gpu_count=gpu_count,
+            spot=spot, prime_volume=prime_volume,
             max_hourly_usd=max_hourly_usd,
             max_spend_usd=max_spend_usd,
             idle_shutdown=idle_shutdown,
@@ -647,6 +657,8 @@ class Launchpad:
         cloud_placements = [
             p for p in deployment_plan.placements if p.provider != "local" and not p.provider.startswith("ssh://")
         ][:3]
+        if spec.max_spend_usd is not None and any(p.provider == "prime" for p in cloud_placements):
+            cloud_placements = cloud_placements[:1]
         attempts = [
             LifecycleAttempt(
                 config=_build_cloud_deployment_config(spec, inspection, p),
@@ -749,6 +761,11 @@ class Launchpad:
         if reuse_existing:
             existing = self.endpoint(lookup)
             if existing is not None:
+                if up_kwargs.get("spot") or up_kwargs.get("prime_volume"):
+                    raise ValueError(
+                        f"Cannot verify spot capacity or cache volume for active alias {existing.alias!r}. "
+                        "Stop it or choose another alias."
+                    )
                 yield existing
                 return
 
@@ -775,6 +792,10 @@ class Launchpad:
             from .providers.ssh_host import stop_ssh_host_deployment
 
             stop_ssh_host_deployment(route.alias)
+        elif route.provider == "prime-inference":
+            from .core.prime_inference import PrimeInference
+
+            PrimeInference().delete(route.resource_id)
         elif route.provider != "external":
             provider = ComputeProvider(route.provider)
             backend = BackendType(route.backend)
@@ -783,18 +804,10 @@ class Launchpad:
                 app_name=route.app_name or route.alias,
                 app_id=route.resource_id or None,
                 provider=provider,
+                delete_disk=delete_disk,
             ):
                 if isinstance(ev, OperationCompleteEvent) and not ev.success:
                     raise RuntimeError(ev.detail or f"Failed to stop {route.alias}")
-            if provider == ComputeProvider.PRIME and delete_disk:
-                from .core.prime_disks import load_stored_prime_disks
-
-                pb = PrimeBackend()
-                for disk in load_stored_prime_disks():
-                    try:
-                        pb.delete_disk(disk.id)
-                    except Exception:
-                        pass
 
         store.mark_stopped(route.alias)
         if route.app_name:

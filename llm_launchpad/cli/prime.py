@@ -9,6 +9,7 @@ existed on the backend, and no command reached it.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from typing import TYPE_CHECKING
@@ -20,6 +21,65 @@ if TYPE_CHECKING:
 
 prime_auth_app = typer.Typer(help="Manage Prime Intellect credentials.")
 prime_disks_app = typer.Typer(help="Inspect and remove persistent Prime cache disks.")
+prime_inference_app = typer.Typer(help="Manage dedicated Prime inference endpoints.")
+
+
+@prime_inference_app.command("catalog")
+def inference_catalog() -> None:
+    """List models available for dedicated on-demand inference."""
+    from ..core.prime_inference import PrimeInference
+
+    try:
+        typer.echo(json.dumps(PrimeInference().catalog(), indent=2))
+    except RuntimeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@prime_inference_app.command("list")
+def inference_list() -> None:
+    """List dedicated deployments and their current states."""
+    from ..core.prime_inference import PrimeInference
+
+    try:
+        typer.echo(json.dumps(PrimeInference().deployments(), indent=2))
+    except RuntimeError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@prime_inference_app.command("scale")
+def inference_scale(
+    deployment_id: str,
+    replicas: int = typer.Argument(..., min=1, max=32),
+    yes: bool = typer.Option(False, "--yes", "-y"),
+) -> None:
+    """Request a replica count change. More replicas reserve additional GPUs."""
+    from ..core.prime_inference import PrimeInference
+
+    if not yes:
+        typer.confirm(f"Set {deployment_id} to {replicas} replicas? GPU charges may increase.", abort=True)
+    try:
+        typer.echo(json.dumps(PrimeInference().scale(deployment_id, replicas), indent=2))
+    except (RuntimeError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+@prime_inference_app.command("delete")
+def inference_delete(deployment_id: str, yes: bool = typer.Option(False, "--yes", "-y")) -> None:
+    """Stop a dedicated endpoint by ID, including endpoints without a local alias."""
+    from ..core.prime_inference import PrimeInference
+    from ..gateway.store import GatewayStore
+
+    if not yes:
+        typer.confirm(f"Delete Prime inference deployment {deployment_id}?", abort=True)
+    try:
+        PrimeInference().delete(deployment_id)
+    except (RuntimeError, ValueError) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    store = GatewayStore()
+    for route in store.list_routes():
+        if route.provider == "prime-inference" and route.resource_id == deployment_id:
+            store.mark_stopped(route.alias)
+    typer.echo(f"Deleted {deployment_id}.")
 
 
 @prime_auth_app.command("login")

@@ -57,7 +57,6 @@ from .modal_gpu import (
 from .provider_readiness import check_modal_readiness
 from .prime_auth import PrimeConfig, load_prime_config
 from .prime_backend import (
-    PRIME_PODS_RETIRED,
     PrimeBackend,
     prime_stock_availability,
     is_prime_gpu_offer,
@@ -65,7 +64,7 @@ from .prime_backend import (
     prime_offer_gpu_memory_gb,
     supports_prime_image,
 )
-from .prime_offers import prime_gpu_capacity_gib
+from .prime_offers import prime_gpu_capacity_gib, prime_offer_is_isolated
 from .quick_deploy import QuickDeployProfile, quick_deploy_recipe
 from .vast_auth import VastCredentials, resolve_vast_credentials
 from .vast_backend import VastBackend
@@ -87,7 +86,7 @@ def load_compute_availability(
     except Exception as exc:
         prime = PrimeConfig()
         errors.append(f"Prime authentication check failed: {exc}")
-    include_prime = bool(prime.api_key) and prime.supports_pod_creation
+    include_prime = bool(prime.api_key)
     vast_credentials = VastCredentials()
     try:
         vast_credentials = resolve_vast_credentials()
@@ -104,7 +103,9 @@ def load_compute_availability(
             ComputeProvider.MODAL, lambda: check_modal_readiness(refresh=force_refresh)
         )
     if include_prime:
-        requests["Prime availability"] = (ComputeProvider.PRIME, PrimeBackend(prime).list_offers)
+        requests["Prime availability"] = (
+            ComputeProvider.PRIME, lambda: PrimeBackend(prime).list_offers(force_refresh=force_refresh),
+        )
     if include_vast:
         requests["Vast availability"] = (
             ComputeProvider.VAST,
@@ -134,11 +135,8 @@ def load_compute_availability(
             oldest = min(spec.stale_since for spec in modal_catalog if spec.stale_since is not None)
             age_minutes = max(0, int(time.monotonic() - oldest)) // 60
             notes.append(f"Modal pricing refresh failed. Cached rates are {age_minutes} min old.")
-        if final and not modal_ready and not include_prime and not include_vast:
-            if prime.api_key:
-                notes.append(PRIME_PODS_RETIRED)
-            elif not notes:
-                notes.append("Connect a compute provider to load availability.")
+        if final and not modal_ready and not include_prime and not include_vast and not notes:
+            notes.append("Connect a compute provider to load availability.")
         providers = tuple(
             provider
             for provider, included in (
@@ -508,7 +506,7 @@ def _prime_placements(offers: Sequence[ComputeOffer]) -> list[ComputePlacement]:
             or memory_gb is None
             or availability == QuoteAvailability.UNAVAILABLE
             or offer.is_variable_price
-            or (offer.security or "").casefold() != "secure_cloud"
+            or not prime_offer_is_isolated(offer)
             or not backends
         ):
             continue
@@ -528,6 +526,7 @@ def _prime_placements(offers: Sequence[ComputeOffer]) -> list[ComputePlacement]:
                 region=offer.country or offer.region or offer.data_center,
                 security=offer.security,
                 is_spot=offer.is_spot,
+                is_estimate=offer.id.startswith("sandbox-"),
                 provider_options=PrimeProviderOptions(offer_id=offer.id),
             )
         )
