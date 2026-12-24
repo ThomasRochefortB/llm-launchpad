@@ -210,7 +210,6 @@ except Exception:
 @modal.concurrent(max_inputs=32)
 @modal.web_server(port=VLLM_PORT, startup_timeout=10 * MINUTES)
 def serve() -> None:
-    import shlex
     import subprocess
 
     model_name = os.environ.get("MODEL_NAME", DEPLOY_MODEL_NAME).strip() or DEPLOY_MODEL_NAME
@@ -290,7 +289,6 @@ def serve() -> None:
     cmd += ["--enforce-eager" if fast_boot else "--no-enforce-eager"]
 
     print("Starting vLLM command:")
-    print(" ", shlex.join(cmd))
     subprocess.Popen(cmd)
 
 

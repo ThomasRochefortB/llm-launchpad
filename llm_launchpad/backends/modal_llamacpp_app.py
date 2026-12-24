@@ -1770,7 +1770,6 @@ def serve():
         # planner's header/sizing pass), so run them together instead of paying
         # both latencies back to back before the server can bind.
         print("🧭 verifying full-context device fit (in parallel with volume warm):")
-        print(" ", " ".join(fit_command))
         fit_error: list[BaseException | None] = [None]
 
         active_fit_command = fit_command
@@ -1797,7 +1796,6 @@ def serve():
         assert fit_binary is not None
         assert fit_command is not None
         print("🧭 verifying full-context device fit:")
-        print(" ", " ".join(fit_command))
         _run_fit_command(fit_command)
     elif serving_fingerprint and not fit_binary and not artifact:
         print(
@@ -1831,7 +1829,6 @@ def serve():
     command += server_args
 
     print("🦙 starting llama-server:")
-    print(" ", " ".join(command))
     if serving_fingerprint:
         requested_context = None
         for index, argument in enumerate(command[:-1]):

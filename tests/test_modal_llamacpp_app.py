@@ -120,11 +120,12 @@ class ModalLlamaCppAppTests(unittest.TestCase):
 
     def test_serve_leaves_caller_supplied_api_key_alone(self) -> None:
         command, env, printed = self._serve_with_key(
-            {"api_key": "minted-secret", "server_args": ["--ctx-size", "131072", "--api-key=caller-secret"]},
+            {"api_key": "minted-secret", "server_args": ["--ctx-size", "131072", "--api-key=caller-secret", "--hf-token", "private-token"]},
         )
 
         self.assertNotIn("caller-secret", " ".join(command))
         self.assertNotIn("caller-secret", printed)
+        self.assertNotIn("private-token", printed)
         self.assertNotIn("minted-secret", command)
         self.assertEqual(env["LLAMA_API_KEY"], "caller-secret")
 
@@ -165,7 +166,7 @@ class ModalLlamaCppAppTests(unittest.TestCase):
         from llm_launchpad.backends import modal_llamacpp_app
 
         self.assertEqual(
-            modal_llamacpp_app._config_for_log({"api_key": "secret", "repo_id": "x"}),
+            modal_llamacpp_app._config_for_log({"api_key": "secret", "repo_id": "x", "server_args": ["--api-key=secret"]}),
             {"repo_id": "x"},
         )
         self.assertEqual(modal_llamacpp_app._config_for_log({"api_key": None}), {})
