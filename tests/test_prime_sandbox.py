@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import replace
 import json
 from pathlib import Path
+import re
 import subprocess
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -313,7 +314,10 @@ def test_cli_and_sdk_spot_dry_run() -> None:
 
 def test_spot_requires_prime_and_cannot_silently_reuse_a_route(tmp_path: Path) -> None:
     result = CliRunner().invoke(app, ["up", "example", "--spot", "--dry-run"])
-    assert result.exit_code == 2 and "require --provider prime" in result.output
+    # Rich wraps the error panel at narrow terminal widths, so compare
+    # whitespace-normalized output with panel borders removed.
+    normalized = " ".join(re.sub(r"[│╭╮╰╯─]", " ", result.output).split())
+    assert result.exit_code == 2 and "require --provider prime" in normalized
     store = GatewayStore(tmp_path / "gateway.db")
     store.upsert_route(GatewayRoute(alias="example", upstream_url="http://localhost:8000", model_id="foo"))
     with pytest.raises(ValueError, match="active alias"), Launchpad(gateway_store=store).serve("example", spot=True):
