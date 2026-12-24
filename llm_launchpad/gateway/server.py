@@ -23,13 +23,45 @@ from ..core.diagnostics import log_debug, log_exception
 from .anthropic import (
     AnthropicStreamTranslator,
     anthropic_to_openai_request,
+    estimate_anthropic_input_tokens,
+    extract_cached_tokens,
     openai_to_anthropic_response,
 )
 from .config import GatewayConfig
+from .responses import (
+    ResponsesStreamTranslator,
+    chat_to_responses_response,
+    responses_to_chat_request,
+)
 from .store import GatewayRoute, GatewayStore
 
 TunnelHealer = Callable[[GatewayRoute], Awaitable[str | None]]
 BudgetExceededHandler = Callable[[GatewayRoute], Coroutine[Any, Any, None]]
+RouteWaker = Callable[[str], Awaitable[GatewayRoute | None]]
+
+
+async def default_route_waker(requested_model: str) -> GatewayRoute | None:
+    """Wake a sleeping ``[models.<name>]`` profile from ``launchpad.toml`` on demand."""
+    target = requested_model.strip()
+    if not target:
+        return None
+
+    def _wake() -> GatewayRoute | None:
+        from ..engines.spec import load_launchpad_manifest
+
+        manifest = load_launchpad_manifest()
+        if target not in manifest.models:
+            return None
+        from ..api import Launchpad
+
+        ep = Launchpad().up(target, start_gateway=False)
+        return GatewayStore().get_route(ep.alias)
+
+    try:
+        return await asyncio.to_thread(_wake)
+    except Exception as exc:
+        log_debug(f"Gateway wake-on-request failed for {target!r}: {exc}")
+        return None
 
 
 async def default_tunnel_healer(route: GatewayRoute) -> str | None:
@@ -63,6 +95,18 @@ async def default_tunnel_healer(route: GatewayRoute) -> str | None:
 async def default_budget_exceeded_handler(route: GatewayRoute) -> None:
     """Trigger verified teardown when a route hits its hard --max-spend cap."""
     def _stop() -> None:
+        if route.provider == "local":
+            from ..providers.local_host import stop_local_deployment
+
+            stop_local_deployment(route.alias)
+            return
+        if route.provider == "ssh":
+            from ..providers.ssh_host import stop_ssh_host_deployment
+
+            stop_ssh_host_deployment(route.alias)
+            return
+        if route.provider == "external":
+            return
         from ..core.orchestrator import Orchestrator
         from ..protocol.enums import BackendType, ComputeProvider, OperationType
         from ..protocol.events import OperationCompleteEvent
@@ -93,7 +137,7 @@ async def default_budget_exceeded_handler(route: GatewayRoute) -> None:
 
 
 class GatewayServer:
-    """HTTP application serving OpenAI, Anthropic, and Launchpad control APIs."""
+    """HTTP application serving OpenAI, Anthropic, Responses, and Launchpad control APIs."""
 
     def __init__(
         self,
@@ -102,6 +146,7 @@ class GatewayServer:
         *,
         tunnel_healer: TunnelHealer | None = None,
         on_budget_exceeded: BudgetExceededHandler | None = None,
+        route_waker: RouteWaker | None = None,
         upstream_timeout_seconds: int = 600,
         budget_sweep_interval_seconds: float | None = 30.0,
     ) -> None:
@@ -109,12 +154,14 @@ class GatewayServer:
         self.store = store
         self.tunnel_healer = tunnel_healer or default_tunnel_healer
         self.on_budget_exceeded = on_budget_exceeded or default_budget_exceeded_handler
+        self.route_waker = route_waker if route_waker is not None else default_route_waker
         self.upstream_timeout_seconds = upstream_timeout_seconds
         self.budget_sweep_interval_seconds = budget_sweep_interval_seconds
         self._session: aiohttp.ClientSession | None = None
         self._budget_confirmed: set[str] = set()
         self._teardown_tasks: dict[str, asyncio.Task[None]] = {}
         self._heal_locks: dict[str, asyncio.Lock] = {}
+        self._wake_locks: dict[str, asyncio.Lock] = {}
         self._budget_sweeper_task: asyncio.Task[None] | None = None
 
     def build_app(self) -> web.Application:
@@ -127,12 +174,17 @@ class GatewayServer:
         app.router.add_get("/_launchpad/status", self._handle_status)
         app.router.add_post("/_launchpad/routes", self._handle_register_route)
         app.router.add_delete("/_launchpad/routes/{alias}", self._handle_delete_route)
+        app.router.add_get("/_launchpad/aliases", self._handle_list_aliases)
+        app.router.add_post("/_launchpad/aliases", self._handle_set_alias)
+        app.router.add_delete("/_launchpad/aliases/{alias}", self._handle_delete_alias)
 
         app.router.add_get("/v1/models", self._handle_models)
         app.router.add_post("/v1/chat/completions", self._handle_openai_chat)
         app.router.add_post("/v1/completions", self._handle_openai_passthrough)
-        app.router.add_post("/v1/responses", self._handle_openai_passthrough)
+        app.router.add_post("/v1/embeddings", self._handle_openai_embeddings)
+        app.router.add_post("/v1/responses", self._handle_openai_responses)
         app.router.add_post("/v1/messages", self._handle_anthropic_messages)
+        app.router.add_post("/v1/messages/count_tokens", self._handle_anthropic_count_tokens)
         return app
 
     async def _on_startup(self, _app: web.Application) -> None:
@@ -206,7 +258,7 @@ class GatewayServer:
         if request.path in {"/health", "/_launchpad/health"}:
             return await handler(request)
         if not self._is_authorized(request):
-            if request.path == "/v1/messages":
+            if request.path.startswith("/v1/messages"):
                 return web.json_response(
                     {"type": "error", "error": {"type": "authentication_error", "message": "Invalid API key."}},
                     status=401,
@@ -243,6 +295,7 @@ class GatewayServer:
                 "openai_base_url": self.config.openai_base_url,
                 "anthropic_base_url": self.config.anthropic_base_url,
                 "routes": rows,
+                "aliases": [a.to_dict() for a in self.store.list_aliases()],
             }
         )
 
@@ -279,6 +332,11 @@ class GatewayServer:
                 verified_tools=bool(body.get("verified_tools")),
                 verified_vision=bool(body.get("verified_vision")),
                 reasoning_enabled=bool(body.get("reasoning_enabled")),
+                fallback_aliases=tuple(
+                    str(x).strip()
+                    for x in (body.get("fallback_aliases") or ())
+                    if str(x).strip()
+                ),
             )
         )
         self._budget_confirmed.discard(route.alias)
@@ -290,25 +348,77 @@ class GatewayServer:
         self._budget_confirmed.discard(alias)
         return web.json_response({"removed": removed, "alias": alias}, status=200 if removed else 404)
 
+    async def _handle_list_aliases(self, _request: web.Request) -> web.Response:
+        return web.json_response({"aliases": [a.to_dict() for a in self.store.list_aliases()]})
+
+    async def _handle_set_alias(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body."}, status=400)
+        alias = str(body.get("alias") or "").strip()
+        target = str(body.get("target") or "").strip()
+        fallbacks = [str(x).strip() for x in (body.get("fallback_aliases") or []) if str(x).strip()]
+        try:
+            saved = self.store.set_alias(alias, target, fallback_aliases=fallbacks)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response(saved.to_dict(), status=201)
+
+    async def _handle_delete_alias(self, request: web.Request) -> web.Response:
+        alias = request.match_info["alias"]
+        removed = self.store.remove_alias(alias)
+        return web.json_response({"removed": removed, "alias": alias}, status=200 if removed else 404)
+
     async def _handle_models(self, _request: web.Request) -> web.Response:
         routes = self.store.list_routes(active_only=True)
-        data = [
-            {
-                "id": route.alias,
-                "object": "model",
-                "created": int(route.registered_at),
-                "owned_by": f"llm-launchpad:{route.provider}",
-                "launchpad": {
-                    "model_id": route.model_id,
-                    "provider": route.provider,
-                    "backend": route.backend,
-                    "context_limit": route.context_limit,
-                    "verified_tools": route.verified_tools,
-                    "verified_vision": route.verified_vision,
-                },
-            }
-            for route in routes
-        ]
+        seen_ids: set[str] = set()
+        data: list[dict[str, Any]] = []
+        for route in routes:
+            seen_ids.add(route.alias)
+            data.append(
+                {
+                    "id": route.alias,
+                    "object": "model",
+                    "created": int(route.registered_at),
+                    "owned_by": f"llm-launchpad:{route.provider}",
+                    "launchpad": {
+                        "model_id": route.model_id,
+                        "provider": route.provider,
+                        "backend": route.backend,
+                        "context_limit": route.context_limit,
+                        "verified_tools": route.verified_tools,
+                        "verified_vision": route.verified_vision,
+                        "fallback_aliases": list(route.fallback_aliases),
+                    },
+                }
+            )
+        for logical in self.store.list_aliases():
+            if logical.alias in seen_ids:
+                continue
+            resolved = self.store.resolve_route(logical.alias)
+            if resolved is None:
+                continue
+            seen_ids.add(logical.alias)
+            data.append(
+                {
+                    "id": logical.alias,
+                    "object": "model",
+                    "created": int(logical.updated_at),
+                    "owned_by": f"llm-launchpad:alias->{resolved.alias}",
+                    "launchpad": {
+                        "target": logical.target,
+                        "resolved_alias": resolved.alias,
+                        "model_id": resolved.model_id,
+                        "provider": resolved.provider,
+                        "backend": resolved.backend,
+                        "context_limit": resolved.context_limit,
+                        "verified_tools": resolved.verified_tools,
+                        "verified_vision": resolved.verified_vision,
+                        "fallback_aliases": list(logical.fallback_aliases),
+                    },
+                }
+            )
         return web.json_response({"object": "list", "data": data})
 
     async def _check_budget(self, route: GatewayRoute, *, protocol: str) -> web.Response | None:
@@ -362,21 +472,101 @@ class GatewayServer:
             resp = await self._session.post(retry_url, json=payload, headers=headers)
             return resp, refreshed
 
-    def _resolve_or_404(self, model_name: str | None, *, protocol: str) -> tuple[GatewayRoute | None, web.Response | None]:
-        route = self.store.resolve_route(model_name)
-        if route is not None:
-            return route, None
+    async def _resolve_chain_or_wake(
+        self,
+        model_name: str | None,
+        *,
+        protocol: str,
+    ) -> tuple[list[GatewayRoute], web.Response | None]:
+        chain = self.store.resolve_route_chain(model_name)
+        if chain:
+            return chain, None
+        wanted = (model_name or "").strip()
+        if wanted and self.route_waker is not None:
+            lock = self._wake_locks.setdefault(wanted.casefold(), asyncio.Lock())
+            async with lock:
+                chain = self.store.resolve_route_chain(wanted)
+                if not chain:
+                    woken = await self.route_waker(wanted)
+                    if woken is not None:
+                        if self.store.get_route(woken.alias) is None or not (self.store.get_route(woken.alias) or woken).active:
+                            self.store.upsert_route(woken)
+                        chain = self.store.resolve_route_chain(wanted) or [woken]
+        if chain:
+            return chain, None
+
         active = [r.alias for r in self.store.list_routes(active_only=True)]
         hint = f"Active models: {', '.join(active)}." if active else "No models are running; deploy one with `launchpad up`."
         msg = f"Model {model_name!r} is not registered on the local gateway. {hint}"
         if protocol == "anthropic":
-            return None, web.json_response(
+            return [], web.json_response(
                 {"type": "error", "error": {"type": "not_found_error", "message": msg}},
                 status=404,
             )
-        return None, web.json_response(
+        return [], web.json_response(
             {"error": {"message": msg, "type": "invalid_request_error"}},
             status=404,
+        )
+
+    async def _post_chain_with_failover(
+        self,
+        chain: list[GatewayRoute],
+        path: str,
+        build_payload: Callable[[GatewayRoute], dict[str, Any]],
+        *,
+        protocol: str,
+    ) -> tuple[aiohttp.ClientResponse | None, GatewayRoute | None, web.Response | None]:
+        """Try routes in chain order, failing over on budget cap, connection error, or 5xx."""
+        last_exc: Exception | None = None
+        last_budget_resp: web.Response | None = None
+        last_route: GatewayRoute = chain[0]
+        eligible: list[GatewayRoute] = []
+        for candidate in chain:
+            budget_err = await self._check_budget(candidate, protocol=protocol)
+            if budget_err is not None:
+                last_budget_resp = budget_err
+                last_route = candidate
+                continue
+            eligible.append(candidate)
+
+        if not eligible:
+            return None, last_route, last_budget_resp
+
+        for idx, candidate in enumerate(eligible):
+            has_next = idx < len(eligible) - 1
+            payload = build_payload(candidate)
+            try:
+                upstream, used_route = await self._post_upstream_with_heal(candidate, path, payload)
+            except Exception as exc:
+                last_exc = exc
+                last_route = candidate
+                self.store.record_request(alias=candidate.alias, protocol=protocol, status=502, error=str(exc))
+                if has_next:
+                    log_debug(f"Gateway failing over from '{candidate.alias}' after error: {exc}")
+                    continue
+                break
+            if upstream.status >= 500 and has_next:
+                detail = (await upstream.text())[:300]
+                upstream.close()
+                self.store.record_request(
+                    alias=used_route.alias,
+                    protocol=protocol,
+                    status=upstream.status,
+                    error=detail,
+                )
+                log_debug(f"Gateway failing over from '{used_route.alias}' after HTTP {upstream.status}")
+                continue
+            return upstream, used_route, None
+
+        err_msg = f"Upstream unreachable for '{last_route.alias}': {last_exc}"
+        if protocol == "anthropic":
+            return None, last_route, web.json_response(
+                {"type": "error", "error": {"type": "api_error", "message": err_msg}},
+                status=502,
+            )
+        return None, last_route, web.json_response(
+            {"error": {"message": err_msg}},
+            status=502,
         )
 
     async def _handle_openai_chat(self, request: web.Request) -> web.StreamResponse:
@@ -385,46 +575,48 @@ class GatewayServer:
     async def _handle_openai_passthrough(self, request: web.Request) -> web.StreamResponse:
         return await self._forward_openai(request, request.path)
 
+    async def _handle_openai_embeddings(self, request: web.Request) -> web.StreamResponse:
+        return await self._forward_openai(request, "/v1/embeddings")
+
     async def _forward_openai(self, request: web.Request, path: str) -> web.StreamResponse:
         try:
             body = await request.json()
         except Exception:
             return web.json_response({"error": {"message": "Invalid JSON body."}}, status=400)
         requested_model = str(body.get("model") or "")
-        route, err = self._resolve_or_404(requested_model, protocol="openai")
-        if err is not None or route is None:
+        chain, err = await self._resolve_chain_or_wake(requested_model, protocol="openai")
+        if err is not None or not chain:
             return err or web.Response(status=404)
-        budget_err = await self._check_budget(route, protocol="openai")
-        if budget_err is not None:
-            return budget_err
 
-        forwarded = dict(body)
-        forwarded["model"] = route.model_id
-        stream = bool(forwarded.get("stream"))
-        if stream and path == "/v1/chat/completions":
-            forwarded.setdefault("stream_options", {"include_usage": True})
+        stream = bool(body.get("stream"))
+
+        def _build(r: GatewayRoute) -> dict[str, Any]:
+            forwarded = dict(body)
+            forwarded["model"] = r.model_id
+            if stream and path == "/v1/chat/completions":
+                forwarded.setdefault("stream_options", {"include_usage": True})
+            return forwarded
 
         started = time.perf_counter()
-        try:
-            upstream, route = await self._post_upstream_with_heal(route, path, forwarded)
-        except Exception as exc:
-            self.store.record_request(alias=route.alias, protocol="openai", status=502, error=str(exc))
-            return web.json_response(
-                {"error": {"message": f"Upstream unreachable for '{route.alias}': {exc}"}},
-                status=502,
-            )
+        upstream, route, fail_resp = await self._post_chain_with_failover(
+            chain, path, _build, protocol="openai"
+        )
+        if fail_resp is not None or upstream is None or route is None:
+            return fail_resp or web.Response(status=502)
 
         async with upstream:
             if not stream or upstream.status >= 400:
                 raw_bytes = await upstream.read()
                 elapsed_ms = (time.perf_counter() - started) * 1000.0
-                p_tok, c_tok = 0, 0
+                p_tok, c_tok, cached_tok = 0, 0, 0
                 try:
                     parsed = json.loads(raw_bytes)
-                    usage = parsed.get("usage") if isinstance(parsed, dict) else None
-                    if isinstance(usage, dict):
-                        p_tok = int(usage.get("prompt_tokens") or 0)
-                        c_tok = int(usage.get("completion_tokens") or 0)
+                    if isinstance(parsed, dict):
+                        cached_tok = extract_cached_tokens(parsed)
+                        usage = parsed.get("usage")
+                        if isinstance(usage, dict):
+                            p_tok = int(usage.get("prompt_tokens") or 0)
+                            c_tok = int(usage.get("completion_tokens") or 0)
                 except Exception:
                     pass
                 tps = (c_tok / max(1e-6, elapsed_ms / 1000.0)) if c_tok > 0 else None
@@ -434,6 +626,7 @@ class GatewayServer:
                     status=upstream.status,
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
+                    cached_tokens=cached_tok,
                     latency_ms=round(elapsed_ms, 2),
                     tok_per_sec=round(tps, 2) if tps is not None else None,
                     error="" if upstream.status < 400 else raw_bytes.decode("utf-8", errors="replace")[:300],
@@ -450,7 +643,7 @@ class GatewayServer:
             )
             await response.prepare(request)
             first_token_at: float | None = None
-            p_tok, c_tok, est_chunks = 0, 0, 0
+            p_tok, c_tok, cached_tok, est_chunks = 0, 0, 0, 0
             buffer = ""
             async for chunk_bytes in upstream.content.iter_any():
                 await response.write(chunk_bytes)
@@ -469,6 +662,9 @@ class GatewayServer:
                         continue
                     if not isinstance(event, dict):
                         continue
+                    cached = extract_cached_tokens(event)
+                    if cached > 0:
+                        cached_tok = cached
                     usage = event.get("usage")
                     if isinstance(usage, dict):
                         if isinstance(usage.get("prompt_tokens"), int):
@@ -495,11 +691,142 @@ class GatewayServer:
                 status=upstream.status,
                 prompt_tokens=p_tok,
                 completion_tokens=completion_tokens,
+                cached_tokens=cached_tok,
                 ttft_ms=ttft_ms,
                 latency_ms=latency_ms,
                 tok_per_sec=tps,
             )
             return response
+
+    async def _handle_openai_responses(self, request: web.Request) -> web.StreamResponse:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": {"message": "Invalid JSON body."}}, status=400)
+        requested_model = str(body.get("model") or "")
+        chain, err = await self._resolve_chain_or_wake(requested_model, protocol="openai")
+        if err is not None or not chain:
+            return err or web.Response(status=404)
+
+        stream = bool(body.get("stream"))
+        started = time.perf_counter()
+        upstream, route, fail_resp = await self._post_chain_with_failover(
+            chain,
+            "/v1/chat/completions",
+            lambda r: responses_to_chat_request(body, model_id=r.model_id),
+            protocol="responses",
+        )
+        if fail_resp is not None or upstream is None or route is None:
+            return fail_resp or web.Response(status=502)
+
+        async with upstream:
+            if upstream.status >= 400:
+                raw_bytes = await upstream.read()
+                self.store.record_request(
+                    alias=route.alias,
+                    protocol="responses",
+                    status=upstream.status,
+                    error=raw_bytes.decode("utf-8", errors="replace")[:300],
+                )
+                return web.Response(
+                    status=upstream.status,
+                    body=raw_bytes,
+                    content_type=upstream.content_type or "application/json",
+                )
+
+            if not stream:
+                raw = await upstream.json()
+                translated = chat_to_responses_response(raw, requested_model=requested_model or route.alias)
+                elapsed_ms = (time.perf_counter() - started) * 1000.0
+                usage = translated.get("usage", {})
+                p_tok = int(usage.get("input_tokens") or 0)
+                c_tok = int(usage.get("output_tokens") or 0)
+                cached_tok = extract_cached_tokens(raw) if isinstance(raw, dict) else 0
+                tps = round(c_tok / max(1e-6, elapsed_ms / 1000.0), 2) if c_tok > 0 else None
+                self.store.record_request(
+                    alias=route.alias,
+                    protocol="responses",
+                    status=200,
+                    prompt_tokens=p_tok,
+                    completion_tokens=c_tok,
+                    cached_tokens=cached_tok,
+                    latency_ms=round(elapsed_ms, 2),
+                    tok_per_sec=tps,
+                )
+                return web.json_response(translated)
+
+            response = web.StreamResponse(
+                status=200,
+                headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"},
+            )
+            await response.prepare(request)
+            translator = ResponsesStreamTranslator(requested_model=requested_model or route.alias)
+            for frame in translator.start_events():
+                await response.write(frame)
+            first_token_at: float | None = None
+            est_chunks = 0
+            buffer = ""
+            async for chunk_bytes in upstream.content.iter_any():
+                buffer += chunk_bytes.decode("utf-8", errors="replace")
+                while "\n" in buffer:
+                    line, buffer = buffer.split("\n", 1)
+                    stripped = line.strip()
+                    if not stripped.startswith("data:"):
+                        continue
+                    data_str = stripped[5:].strip()
+                    if data_str == "[DONE]":
+                        continue
+                    try:
+                        chunk_obj = json.loads(data_str)
+                    except ValueError:
+                        continue
+                    if not isinstance(chunk_obj, dict):
+                        continue
+                    frames = translator.feed_openai_chunk(chunk_obj)
+                    if frames and first_token_at is None:
+                        first_token_at = time.perf_counter()
+                    if frames:
+                        est_chunks += 1
+                    for frame in frames:
+                        await response.write(frame)
+            for frame in translator.finish_events():
+                await response.write(frame)
+            await response.write_eof()
+
+            ended = time.perf_counter()
+            completion_tokens = translator.output_tokens if translator.output_tokens > 0 else est_chunks
+            ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
+            latency_ms = round((ended - started) * 1000.0, 2)
+            decode_s = max(1e-6, ended - (first_token_at or started))
+            tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
+            self.store.record_request(
+                alias=route.alias,
+                protocol="responses",
+                status=200,
+                prompt_tokens=translator.input_tokens,
+                completion_tokens=completion_tokens,
+                cached_tokens=translator.cached_tokens,
+                ttft_ms=ttft_ms,
+                latency_ms=latency_ms,
+                tok_per_sec=tps,
+            )
+            return response
+
+    async def _handle_anthropic_count_tokens(self, request: web.Request) -> web.Response:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response(
+                {"type": "error", "error": {"type": "invalid_request_error", "message": "Invalid JSON body."}},
+                status=400,
+            )
+        if not isinstance(body, dict):
+            return web.json_response(
+                {"type": "error", "error": {"type": "invalid_request_error", "message": "Request body must be a JSON object."}},
+                status=400,
+            )
+        tokens = estimate_anthropic_input_tokens(body)
+        return web.json_response({"input_tokens": tokens})
 
     async def _handle_anthropic_messages(self, request: web.Request) -> web.StreamResponse:
         try:
@@ -510,24 +837,20 @@ class GatewayServer:
                 status=400,
             )
         requested_model = str(body.get("model") or "")
-        route, err = self._resolve_or_404(requested_model, protocol="anthropic")
-        if err is not None or route is None:
+        chain, err = await self._resolve_chain_or_wake(requested_model, protocol="anthropic")
+        if err is not None or not chain:
             return err or web.Response(status=404)
-        budget_err = await self._check_budget(route, protocol="anthropic")
-        if budget_err is not None:
-            return budget_err
 
-        openai_payload = anthropic_to_openai_request(body, model_id=route.model_id)
-        stream = bool(openai_payload.get("stream"))
+        stream = bool(body.get("stream"))
         started = time.perf_counter()
-        try:
-            upstream, route = await self._post_upstream_with_heal(route, "/v1/chat/completions", openai_payload)
-        except Exception as exc:
-            self.store.record_request(alias=route.alias, protocol="anthropic", status=502, error=str(exc))
-            return web.json_response(
-                {"type": "error", "error": {"type": "api_error", "message": f"Upstream unreachable: {exc}"}},
-                status=502,
-            )
+        upstream, route, fail_resp = await self._post_chain_with_failover(
+            chain,
+            "/v1/chat/completions",
+            lambda r: anthropic_to_openai_request(body, model_id=r.model_id),
+            protocol="anthropic",
+        )
+        if fail_resp is not None or upstream is None or route is None:
+            return fail_resp or web.Response(status=502)
 
         async with upstream:
             if upstream.status >= 400:
@@ -545,6 +868,7 @@ class GatewayServer:
                 usage = translated.get("usage", {})
                 p_tok = int(usage.get("input_tokens") or 0)
                 c_tok = int(usage.get("output_tokens") or 0)
+                cached_tok = extract_cached_tokens(raw) if isinstance(raw, dict) else 0
                 tps = round(c_tok / max(1e-6, elapsed_ms / 1000.0), 2) if c_tok > 0 else None
                 self.store.record_request(
                     alias=route.alias,
@@ -552,6 +876,7 @@ class GatewayServer:
                     status=200,
                     prompt_tokens=p_tok,
                     completion_tokens=c_tok,
+                    cached_tokens=cached_tok,
                     latency_ms=round(elapsed_ms, 2),
                     tok_per_sec=tps,
                 )
@@ -607,6 +932,7 @@ class GatewayServer:
                 status=200,
                 prompt_tokens=translator.input_tokens,
                 completion_tokens=completion_tokens,
+                cached_tokens=translator.cached_tokens,
                 ttft_ms=ttft_ms,
                 latency_ms=latency_ms,
                 tok_per_sec=tps,

@@ -18,7 +18,7 @@ from .daemon import (
     stop_gateway_daemon,
 )
 from .server import GatewayServer
-from .store import GatewayRoute, GatewayStore, RouteTelemetry
+from .store import GatewayRoute, GatewayStore, LogicalAlias, RouteTelemetry
 
 __all__ = [
     "DEFAULT_GATEWAY_HOST",
@@ -27,6 +27,7 @@ __all__ = [
     "GatewayRoute",
     "GatewayServer",
     "GatewayStore",
+    "LogicalAlias",
     "RouteTelemetry",
     "ensure_gateway_config",
     "fetch_gateway_status",

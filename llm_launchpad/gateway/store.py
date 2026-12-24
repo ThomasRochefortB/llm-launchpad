@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
+import json
 import os
 from pathlib import Path
 import sqlite3
 import threading
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from . import config as gateway_config
 from ..core.connection_store import load_connection_entries
+
+if TYPE_CHECKING:
+    from ..engines.spec import LaunchpadManifest
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS routes (
@@ -33,9 +38,17 @@ CREATE TABLE IF NOT EXISTS routes (
     verified_tools INTEGER NOT NULL DEFAULT 0,
     verified_vision INTEGER NOT NULL DEFAULT 0,
     reasoning_enabled INTEGER NOT NULL DEFAULT 0,
+    fallback_aliases TEXT NOT NULL DEFAULT '[]',
     registered_at REAL NOT NULL,
     last_request_at REAL,
     stopped_at REAL
+);
+
+CREATE TABLE IF NOT EXISTS aliases (
+    alias TEXT PRIMARY KEY,
+    target TEXT NOT NULL,
+    fallback_aliases TEXT NOT NULL DEFAULT '[]',
+    updated_at REAL NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS request_ledger (
@@ -46,6 +59,7 @@ CREATE TABLE IF NOT EXISTS request_ledger (
     status INTEGER NOT NULL,
     prompt_tokens INTEGER NOT NULL DEFAULT 0,
     completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
     ttft_ms REAL,
     latency_ms REAL,
     tok_per_sec REAL,
@@ -78,6 +92,7 @@ class GatewayRoute:
     verified_tools: bool = False
     verified_vision: bool = False
     reasoning_enabled: bool = False
+    fallback_aliases: tuple[str, ...] = ()
     registered_at: float = 0.0
     last_request_at: float | None = None
     stopped_at: float | None = None
@@ -121,14 +136,34 @@ class GatewayRoute:
 
 
 @dataclass(frozen=True)
+class LogicalAlias:
+    """Mutable pointer from a role name (e.g. 'coder') to a target alias + fallbacks."""
+
+    alias: str
+    target: str
+    fallback_aliases: tuple[str, ...] = ()
+    updated_at: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "alias": self.alias,
+            "target": self.target,
+            "fallback_aliases": list(self.fallback_aliases),
+            "updated_at": self.updated_at,
+        }
+
+
+@dataclass(frozen=True)
 class RouteTelemetry:
-    """Aggregated request, throughput, and cost efficiency metrics for one alias."""
+    """Aggregated request, throughput, cache-hit, and cost efficiency metrics for one alias."""
 
     alias: str
     requests_total: int = 0
     requests_failed: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    cached_tokens: int = 0
+    cache_hit_rate: float | None = None
     avg_ttft_ms: float | None = None
     avg_tok_per_sec: float | None = None
     accrued_usd: float | None = None
@@ -138,7 +173,23 @@ class RouteTelemetry:
         return asdict(self)
 
 
+def _decode_str_tuple(raw: Any) -> tuple[str, ...]:
+    if not raw:
+        return ()
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(x).strip() for x in raw if str(x).strip())
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return tuple(str(x).strip() for x in parsed if str(x).strip())
+        except ValueError:
+            pass
+    return ()
+
+
 def _route_from_row(row: sqlite3.Row) -> GatewayRoute:
+    keys = set(row.keys())
     return GatewayRoute(
         alias=str(row["alias"]),
         app_name=str(row["app_name"] or ""),
@@ -158,6 +209,7 @@ def _route_from_row(row: sqlite3.Row) -> GatewayRoute:
         verified_tools=bool(row["verified_tools"]),
         verified_vision=bool(row["verified_vision"]),
         reasoning_enabled=bool(row["reasoning_enabled"]),
+        fallback_aliases=_decode_str_tuple(row["fallback_aliases"]) if "fallback_aliases" in keys else (),
         registered_at=float(row["registered_at"]),
         last_request_at=float(row["last_request_at"]) if row["last_request_at"] is not None else None,
         stopped_at=float(row["stopped_at"]) if row["stopped_at"] is not None else None,
@@ -173,10 +225,20 @@ class GatewayStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
+            self._migrate_schema(conn)
         try:
             os.chmod(self.path, 0o600)
         except OSError:
             pass
+
+    @staticmethod
+    def _migrate_schema(conn: sqlite3.Connection) -> None:
+        route_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(routes)").fetchall()}
+        if "fallback_aliases" not in route_cols:
+            conn.execute("ALTER TABLE routes ADD COLUMN fallback_aliases TEXT NOT NULL DEFAULT '[]'")
+        ledger_cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(request_ledger)").fetchall()}
+        if "cached_tokens" not in ledger_cols:
+            conn.execute("ALTER TABLE request_ledger ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.path), timeout=10.0)
@@ -208,6 +270,7 @@ class GatewayStore:
             verified_tools=route.verified_tools,
             verified_vision=route.verified_vision,
             reasoning_enabled=route.reasoning_enabled,
+            fallback_aliases=tuple(a.strip() for a in route.fallback_aliases if a.strip()),
             registered_at=now,
             last_request_at=route.last_request_at,
             stopped_at=route.stopped_at,
@@ -221,8 +284,8 @@ class GatewayStore:
                     context_limit, output_limit, hourly_cost_usd, one_time_cost_usd,
                     max_spend_usd, idle_shutdown_seconds,
                     verified_tools, verified_vision, reasoning_enabled,
-                    registered_at, last_request_at, stopped_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fallback_aliases, registered_at, last_request_at, stopped_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(alias) DO UPDATE SET
                     app_name=excluded.app_name,
                     provider=excluded.provider,
@@ -241,6 +304,7 @@ class GatewayStore:
                     verified_tools=excluded.verified_tools,
                     verified_vision=excluded.verified_vision,
                     reasoning_enabled=excluded.reasoning_enabled,
+                    fallback_aliases=excluded.fallback_aliases,
                     registered_at=excluded.registered_at,
                     stopped_at=excluded.stopped_at
                 """,
@@ -263,6 +327,7 @@ class GatewayStore:
                     1 if stored.verified_tools else 0,
                     1 if stored.verified_vision else 0,
                     1 if stored.reasoning_enabled else 0,
+                    json.dumps(list(stored.fallback_aliases)),
                     stored.registered_at,
                     stored.last_request_at,
                     stored.stopped_at,
@@ -311,12 +376,69 @@ class GatewayStore:
             rows = conn.execute(query).fetchall()
             return [_route_from_row(row) for row in rows]
 
-    def resolve_route(self, requested_model: str | None) -> GatewayRoute | None:
-        """Resolve an incoming OpenAI/Anthropic model name to an active route."""
-        active = self.list_routes(active_only=True)
-        if not active:
-            return None
-        wanted = (requested_model or "").strip()
+    def set_alias(
+        self,
+        alias: str,
+        target: str,
+        *,
+        fallback_aliases: Sequence[str] = (),
+    ) -> LogicalAlias:
+        clean_alias = alias.strip()
+        clean_target = target.strip()
+        if not clean_alias or not clean_target:
+            raise ValueError("Both alias and target must be non-empty.")
+        if clean_alias.casefold() == clean_target.casefold():
+            raise ValueError(f"Alias {clean_alias!r} cannot point to itself.")
+        fallbacks = tuple(f.strip() for f in fallback_aliases if f.strip() and f.strip().casefold() != clean_alias.casefold())
+        now = time.time()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO aliases (alias, target, fallback_aliases, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(alias) DO UPDATE SET
+                    target=excluded.target,
+                    fallback_aliases=excluded.fallback_aliases,
+                    updated_at=excluded.updated_at
+                """,
+                (clean_alias, clean_target, json.dumps(list(fallbacks)), now),
+            )
+        return LogicalAlias(alias=clean_alias, target=clean_target, fallback_aliases=fallbacks, updated_at=now)
+
+    def remove_alias(self, alias: str) -> bool:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM aliases WHERE alias = ?", (alias.strip(),))
+            return cur.rowcount > 0
+
+    def get_alias(self, alias: str) -> LogicalAlias | None:
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM aliases WHERE LOWER(alias) = LOWER(?)",
+                (alias.strip(),),
+            ).fetchone()
+            if row is None:
+                return None
+            return LogicalAlias(
+                alias=str(row["alias"]),
+                target=str(row["target"]),
+                fallback_aliases=_decode_str_tuple(row["fallback_aliases"]),
+                updated_at=float(row["updated_at"]),
+            )
+
+    def list_aliases(self) -> list[LogicalAlias]:
+        with self._lock, self._connect() as conn:
+            rows = conn.execute("SELECT * FROM aliases ORDER BY alias ASC").fetchall()
+            return [
+                LogicalAlias(
+                    alias=str(row["alias"]),
+                    target=str(row["target"]),
+                    fallback_aliases=_decode_str_tuple(row["fallback_aliases"]),
+                    updated_at=float(row["updated_at"]),
+                )
+                for row in rows
+            ]
+
+    def _match_direct_route(self, wanted: str, active: list[GatewayRoute]) -> GatewayRoute | None:
         if not wanted or wanted.casefold() in {"default", "auto"}:
             return active[0] if len(active) == 1 else None
         lowered = wanted.casefold()
@@ -326,13 +448,70 @@ class GatewayStore:
         for route in active:
             if route.model_id.casefold() == lowered or route.app_name.casefold() == lowered:
                 return route
-        # Allow stripping provider prefix such as "llm-launchpad/coder".
         if "/" in wanted:
             suffix = wanted.rsplit("/", 1)[-1].casefold()
             for route in active:
                 if route.alias.casefold() == suffix or route.model_id.casefold() == suffix:
                     return route
         return None
+
+    def resolve_route_chain(self, requested_model: str | None) -> list[GatewayRoute]:
+        """Resolve an incoming model name to an ordered primary + fallback route list.
+
+        Follows logical aliases (with cycle protection) and expands fallback
+        chains declared on either the alias or the resolved primary route.
+        """
+        active = self.list_routes(active_only=True)
+        if not active:
+            return []
+        wanted = (requested_model or "").strip()
+        if "/" in wanted:
+            suffix = wanted.rsplit("/", 1)[-1]
+            if self.get_alias(wanted) is None and self.get_alias(suffix) is not None:
+                wanted = suffix
+
+        alias_fallbacks: list[str] = []
+        visited_aliases: set[str] = set()
+        current = wanted
+        while current:
+            key = current.casefold()
+            if key in visited_aliases:
+                break
+            visited_aliases.add(key)
+            logical = self.get_alias(current)
+            if logical is None:
+                break
+            alias_fallbacks.extend(logical.fallback_aliases)
+            current = logical.target
+
+        ordered: list[GatewayRoute] = []
+        seen_route_aliases: set[str] = set()
+
+        def _append_candidate(name: str) -> None:
+            resolved = self._match_direct_route(name, active)
+            if resolved is None:
+                # One level of logical alias expansion for fallbacks
+                fb_alias = self.get_alias(name)
+                if fb_alias is not None:
+                    resolved = self._match_direct_route(fb_alias.target, active)
+            if resolved is not None and resolved.alias not in seen_route_aliases:
+                seen_route_aliases.add(resolved.alias)
+                ordered.append(resolved)
+
+        primary = self._match_direct_route(current, active)
+        if primary is not None:
+            seen_route_aliases.add(primary.alias)
+            ordered.append(primary)
+            for fb in primary.fallback_aliases:
+                _append_candidate(fb)
+        for fb in alias_fallbacks:
+            _append_candidate(fb)
+        return ordered
+
+    def resolve_route(self, requested_model: str | None) -> GatewayRoute | None:
+        """Resolve an incoming OpenAI/Anthropic model name to an active route."""
+        chain = self.resolve_route_chain(requested_model)
+        return chain[0] if chain else None
 
     def record_request(
         self,
@@ -342,6 +521,7 @@ class GatewayStore:
         status: int,
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
+        cached_tokens: int = 0,
         ttft_ms: float | None = None,
         latency_ms: float | None = None,
         tok_per_sec: float | None = None,
@@ -354,9 +534,9 @@ class GatewayStore:
                 """
                 INSERT INTO request_ledger (
                     alias, ts, protocol, status,
-                    prompt_tokens, completion_tokens,
+                    prompt_tokens, completion_tokens, cached_tokens,
                     ttft_ms, latency_ms, tok_per_sec, error
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     alias,
@@ -365,6 +545,7 @@ class GatewayStore:
                     int(status),
                     max(0, int(prompt_tokens)),
                     max(0, int(completion_tokens)),
+                    max(0, int(cached_tokens)),
                     ttft_ms,
                     latency_ms,
                     tok_per_sec,
@@ -386,6 +567,7 @@ class GatewayStore:
                     SUM(CASE WHEN status >= 400 OR error != '' THEN 1 ELSE 0 END) AS failed,
                     COALESCE(SUM(prompt_tokens), 0) AS p_tok,
                     COALESCE(SUM(completion_tokens), 0) AS c_tok,
+                    COALESCE(SUM(cached_tokens), 0) AS cache_tok,
                     AVG(CASE WHEN ttft_ms IS NOT NULL THEN ttft_ms END) AS avg_ttft,
                     AVG(CASE WHEN tok_per_sec IS NOT NULL AND tok_per_sec > 0 THEN tok_per_sec END) AS avg_tps
                 FROM request_ledger
@@ -397,6 +579,8 @@ class GatewayStore:
         failed = int(row["failed"] or 0) if row else 0
         prompt_tokens = int(row["p_tok"] or 0) if row else 0
         completion_tokens = int(row["c_tok"] or 0) if row else 0
+        cached_tokens = int(row["cache_tok"] or 0) if row else 0
+        cache_hit_rate = round(min(1.0, cached_tokens / prompt_tokens), 4) if prompt_tokens > 0 and cached_tokens > 0 else None
         avg_ttft = round(float(row["avg_ttft"]), 2) if row and row["avg_ttft"] is not None else None
         avg_tps = round(float(row["avg_tps"]), 2) if row and row["avg_tps"] is not None else None
         accrued = route.accrued_usd(now) if route is not None else None
@@ -410,11 +594,43 @@ class GatewayStore:
             requests_failed=failed,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            cached_tokens=cached_tokens,
+            cache_hit_rate=cache_hit_rate,
             avg_ttft_ms=avg_ttft,
             avg_tok_per_sec=avg_tps,
             accrued_usd=accrued,
             effective_cost_per_million_tokens=cost_1m,
         )
+
+    def sync_from_manifest(self, manifest: LaunchpadManifest) -> int:
+        """Register external ``[upstreams.*]`` and ``[aliases]`` declared in launchpad.toml."""
+        synced = 0
+        for name, up in manifest.upstreams.items():
+            resolved_key = up.api_key or (os.environ.get(up.api_key_env, "").strip() if up.api_key_env else "")
+            self.upsert_route(
+                GatewayRoute(
+                    alias=name,
+                    app_name=f"external:{name}",
+                    provider="external",
+                    backend="openai",
+                    resource_id=name,
+                    upstream_url=up.base_url,
+                    upstream_api_key=resolved_key,
+                    model_id=up.model,
+                    display_name=up.display_name or up.model,
+                    context_limit=up.context_limit,
+                    hourly_cost_usd=0.0,
+                    verified_tools=up.verified_tools,
+                    verified_vision=up.verified_vision,
+                    reasoning_enabled=up.reasoning_enabled,
+                )
+            )
+            synced += 1
+        for alias_name, alias_cfg in manifest.aliases.items():
+            if self.get_alias(alias_name) is None:
+                self.set_alias(alias_name, alias_cfg.target, fallback_aliases=alias_cfg.fallback_aliases)
+                synced += 1
+        return synced
 
     def sync_from_connection_store(self, path: Path | None = None) -> int:
         """Import saved connection-store endpoints into the gateway registry."""

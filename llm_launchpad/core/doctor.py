@@ -114,14 +114,78 @@ def run_doctor_checks(
             ("Modal", modal_available), ("Prime Intellect", prime_available), ("Vast.ai", vast_ok),
         ) if available
     ]
+
+    ssh_host_names: list[str] = []
+    try:
+        from ..engines.spec import load_launchpad_manifest
+
+        manifest = load_launchpad_manifest()
+        ssh_host_names = sorted(manifest.ssh_hosts)
+    except Exception:
+        ssh_host_names = []
+    if ssh_host_names:
+        configured.append(f"BYO-SSH ({', '.join(ssh_host_names)})")
+        checks.append(
+            DoctorCheck(
+                name="BYO-SSH hosts",
+                ok=True,
+                required=False,
+                detail=", ".join(ssh_host_names),
+            )
+        )
+
     # Credentials that exist but are unverified still let the user into the TUI
     # for an explicit retry; doctor only promises verified access.
     checks.append(DoctorCheck(
         name="Compute provider",
         ok=bool(configured),
         detail=", ".join(configured) if configured else "none verified",
-        hint="authenticate one: modal setup | llm-launchpad prime-auth login | llm-launchpad vast-auth login",
+        hint="authenticate one: modal setup | llm-launchpad prime-auth login | llm-launchpad vast-auth login | configure [providers.ssh.*] in launchpad.toml",
     ))
+
+    try:
+        from ..providers.local_host import probe_local_compute
+
+        local_info = probe_local_compute()
+    except Exception:
+        local_info = None
+    if local_info is not None:
+        local_detail = (
+            f"{local_info.count}x {local_info.accelerator} ({local_info.per_device_vram_gib:.0f} GiB, runner={local_info.runner})"
+            if local_info.runnable
+            else f"{local_info.count}x {local_info.accelerator} detected (install llama-server or Docker to run locally)"
+        )
+        checks.append(
+            DoctorCheck(
+                name="Local compute",
+                ok=True,
+                required=False,
+                detail=local_detail,
+            )
+        )
+
+    try:
+        from ..gateway.config import load_gateway_config
+        from ..gateway.daemon import probe_gateway_health
+
+        gw_cfg = load_gateway_config()
+        if gw_cfg is not None:
+            health = probe_gateway_health(gw_cfg, timeout=0.5)
+            gw_detail = (
+                f"running at {gw_cfg.base_url} ({health.get('active_routes', 0)} active route(s))"
+                if health is not None
+                else f"configured at {gw_cfg.base_url} (stopped; start with `launchpad proxy start`)"
+            )
+            checks.append(
+                DoctorCheck(
+                    name="Local gateway",
+                    ok=True,
+                    required=False,
+                    detail=gw_detail,
+                )
+            )
+    except Exception:
+        pass
 
     hf_status = get_huggingface_auth_status()
     if hf_status.authenticated:

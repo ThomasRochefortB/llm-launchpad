@@ -1356,6 +1356,7 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         Binding("e", "copy_curl_example", "Copy curl", show=True),
         Binding("j", "copy_json_config", "Copy JSON", show=True),
         Binding("a", "copy_claude_code", "Claude Code", show=False),
+        Binding("x", "copy_codex", "Codex", show=False),
         Binding("v", "copy_shell_env", "Copy env", show=False),
     ]
 
@@ -1413,20 +1414,41 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         rows.append(("API key", (payload.get("api_key") or "").strip() or "none"))
         if vision is not None:
             rows.append(("Images", _vision_summary(vision)))
-        gateway_note = ConnectionInfoScreen._gateway_summary()
+        gateway_note = ConnectionInfoScreen._gateway_summary(model_id)
         if gateway_note:
             rows.append(("Gateway", gateway_note))
         return labelled_rows_markup([(label, escape(value)) for label, value in rows])
 
     @staticmethod
-    def _gateway_summary() -> str | None:
+    def _gateway_summary(model_hint: str | None = None) -> str | None:
         try:
             from ...gateway.config import load_gateway_config
 
             cfg = load_gateway_config()
             if cfg is None:
                 return None
-            return f"{cfg.base_url} (OpenAI /v1 + Anthropic /v1/messages)"
+            base = f"{cfg.base_url} (OpenAI /v1 + Anthropic /v1/messages)"
+            if model_hint:
+                try:
+                    from ...gateway.store import GatewayStore
+
+                    store = GatewayStore()
+                    route = store.resolve_route(model_hint)
+                    if route is not None:
+                        tel = store.telemetry(route.alias)
+                        extras: list[str] = []
+                        if tel.avg_tok_per_sec is not None:
+                            extras.append(f"{tel.avg_tok_per_sec:.1f} tok/s")
+                        if tel.cache_hit_rate is not None:
+                            extras.append(f"cache {tel.cache_hit_rate * 100:.0f}%")
+                        if tel.accrued_usd is not None:
+                            cap = f" / ${route.max_spend_usd:.2f}" if route.max_spend_usd else ""
+                            extras.append(f"${tel.accrued_usd:.2f}{cap}")
+                        if extras:
+                            return f"{base} · {' · '.join(extras)}"
+                except Exception:
+                    pass
+            return base
         except Exception:
             return None
 
@@ -1501,6 +1523,15 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         res = connect_client("claude-code", ensure_gateway_config(), [], model=alias)
         self.app.copy_to_clipboard(res.instructions)
         self.notify("Copy requested: Claude Code command", timeout=2)
+
+    def action_copy_codex(self) -> None:
+        from ...clients.connectors import connect_client
+        from ...gateway.config import ensure_gateway_config
+
+        alias = (self.endpoint.instance_name or self.endpoint.served_model_name or self.endpoint.name or "default").strip()
+        res = connect_client("codex", ensure_gateway_config(), [], model=alias)
+        self.app.copy_to_clipboard(res.instructions)
+        self.notify("Copy requested: Codex command", timeout=2)
 
     def action_copy_shell_env(self) -> None:
         from ...clients.connectors import render_shell_env

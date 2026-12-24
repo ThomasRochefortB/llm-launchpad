@@ -222,8 +222,27 @@ def deploy_ssh_host(
     devices = driver.probe_gpus()
     if not devices:
         raise RuntimeError(f"No NVIDIA GPUs detected on {host_cfg.target}.")
-    gpu_summary = f"{len(devices)}x {devices[0].name}"
+    selected_gpu_ids = (spec.gpu_ids or host_cfg.gpu_ids or "").strip() or None
+    active_devices = devices
+    if selected_gpu_ids:
+        wanted_indices = {part.strip() for part in selected_gpu_ids.split(",") if part.strip()}
+        filtered = tuple(d for d in devices if str(d.index) in wanted_indices)
+        if filtered:
+            active_devices = filtered
+    gpu_summary = f"{len(active_devices)}x {active_devices[0].name}"
+    if selected_gpu_ids:
+        gpu_summary += f" (gpus={selected_gpu_ids})"
     emit(f"Detected {gpu_summary} on {host_cfg.target}.")
+
+    existing_records = _load_records(state_path)
+    used_ports_on_host = {
+        rec.remote_port
+        for rec_alias, rec in existing_records.items()
+        if rec.target == host_cfg.target and rec_alias != alias
+    }
+    remote_port = host_cfg.remote_port if host_cfg.remote_port > 0 else 8000
+    while remote_port in used_ports_on_host:
+        remote_port += 1
 
     api_key = secrets.token_urlsafe(32)
     container_name = f"llm-launchpad-{alias}"
@@ -256,8 +275,8 @@ def deploy_ssh_host(
             model_name=inspection.repo_id,
             model_revision=spec.revision,
             served_model_name=alias,
-            n_gpu=len(devices),
-            gpu_count=len(devices),
+            n_gpu=len(active_devices),
+            gpu_count=len(active_devices),
             max_context_tokens=inspection.context_tokens,
             max_concurrent_sequences=spec.concurrency,
             tool_call_parser=inspection.parsers.tool_call_parser,
@@ -283,7 +302,7 @@ def deploy_ssh_host(
         env_values["LLAMA_ARG_API_KEY"] = api_key
         min_gpu_gib = min(
             dev.memory_free_gib if (dev.memory_free_mib or 0) > 0 else dev.memory_total_mib / 1024.0
-            for dev in devices
+            for dev in active_devices
         )
         requirements = serving_requirements(inspection.context_tokens)
         base_tuning = inspection.runtime_tuning or tuning_for_architecture(
@@ -298,7 +317,7 @@ def deploy_ssh_host(
                 requirements,
                 tuning,
                 extra_args=extra_args,
-                gpu_count=len(devices),
+                gpu_count=len(active_devices),
             )
         )
         server_tail = [
@@ -368,21 +387,22 @@ def deploy_ssh_host(
         timeout=20,
     )
     driver.write_secret_env_file(env_file, env_values)
-    emit(f"Starting {inspection.engine.value} container ({image}) on {host_cfg.target}...")
+    emit(f"Starting {inspection.engine.value} container ({image}) on {host_cfg.target} (port {remote_port})...")
     driver.start_container(
         container_name=container_name,
         image=image,
         env_file=env_file,
         volumes=volumes,
-        remote_bind_port=host_cfg.remote_port,
+        remote_bind_port=remote_port,
         container_port=8000,
         entrypoint=entrypoint,
         command=cmd,
+        gpu_ids=selected_gpu_ids,
     )
 
     local_port = pick_free_loopback_port()
-    emit(f"Opening loopback SSH tunnel 127.0.0.1:{local_port} -> {host_cfg.target}:{host_cfg.remote_port}...")
-    driver.open_tunnel(local_port=local_port, remote_port=host_cfg.remote_port)
+    emit(f"Opening loopback SSH tunnel 127.0.0.1:{local_port} -> {host_cfg.target}:{remote_port}...")
+    driver.open_tunnel(local_port=local_port, remote_port=remote_port)
 
     base_url = f"http://127.0.0.1:{local_port}"
     emit(f"Waiting for {alias} to become ready at {base_url}...")
@@ -406,7 +426,7 @@ def deploy_ssh_host(
         docker_bin=host_cfg.docker_bin,
         container_name=container_name,
         local_port=local_port,
-        remote_port=host_cfg.remote_port,
+        remote_port=remote_port,
         endpoint_api_key=api_key,
         model_id=alias,
         repo_id=inspection.repo_id,
@@ -490,3 +510,25 @@ def stop_ssh_host_deployment(
 def list_ssh_host_deployments(state_path: Path | None = None) -> list[SshDeploymentRecord]:
     """Return all recorded BYO-SSH deployments."""
     return list(_load_records(state_path).values())
+
+
+def logs_ssh_host_deployment(
+    alias: str,
+    *,
+    tail: int = 80,
+    state_path: Path | None = None,
+    control_root: Path | None = None,
+) -> str:
+    """Fetch recent remote container logs for one BYO-SSH deployment."""
+    record = _load_records(state_path).get(alias)
+    if record is None:
+        return ""
+    driver = _driver_for(
+        alias=record.alias,
+        target=record.target,
+        port=record.port,
+        identity_file=record.identity_file,
+        docker_bin=record.docker_bin,
+        control_root=control_root,
+    )
+    return driver.container_logs(record.container_name, tail=tail)

@@ -8,9 +8,13 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 ## Commands
 
 - [`llm-launchpad`](#llm-launchpad)
+- [`llm-launchpad alias list`](#llm-launchpad-alias-list)
+- [`llm-launchpad alias rm`](#llm-launchpad-alias-rm)
+- [`llm-launchpad alias set`](#llm-launchpad-alias-set)
 - [`llm-launchpad bench`](#llm-launchpad-bench)
 - [`llm-launchpad benchmark`](#llm-launchpad-benchmark)
 - [`llm-launchpad chat`](#llm-launchpad-chat)
+- [`llm-launchpad compare`](#llm-launchpad-compare)
 - [`llm-launchpad connect`](#llm-launchpad-connect)
 - [`llm-launchpad deploy`](#llm-launchpad-deploy)
 - [`llm-launchpad discover`](#llm-launchpad-discover)
@@ -37,6 +41,8 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 - [`llm-launchpad proxy status`](#llm-launchpad-proxy-status)
 - [`llm-launchpad proxy stop`](#llm-launchpad-proxy-stop)
 - [`llm-launchpad ps`](#llm-launchpad-ps)
+- [`llm-launchpad run`](#llm-launchpad-run)
+- [`llm-launchpad smoke`](#llm-launchpad-smoke)
 - [`llm-launchpad status`](#llm-launchpad-status)
 - [`llm-launchpad stop`](#llm-launchpad-stop)
 - [`llm-launchpad switch`](#llm-launchpad-switch)
@@ -75,6 +81,12 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ deploy             Deploy a server to Modal, Prime Intellect, or Vast.ai.                        │
 │ warmup             Cold start the container by probing the server.                               │
 │ up                 Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway. │
+│ run                Run a command against a model (reusing active or ephemeral deploy with        │
+│                    guaranteed teardown).                                                         │
+│ smoke              Verify chat streaming, Anthropic translation, count_tokens, Responses API,    │
+│                    and tool calling.                                                             │
+│ compare            Compare two or more active gateway models side by side on speed, $/1M, and    │
+│                    output.                                                                       │
 │ down               Stop a deployment by alias, report session spend, and optionally delete       │
 │                    storage.                                                                      │
 │ discover           Browse top open-weight models ranked by the Artificial Analysis Intelligence  │
@@ -100,6 +112,55 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ prime-disks        Inspect and remove persistent Prime cache disks.                              │
 │ jobs               Inspect and control background deployment jobs.                               │
 │ proxy              Manage the local OpenAI & Anthropic token gateway daemon.                     │
+│ alias              Manage logical role aliases (e.g. 'coder' -> target model) and fallbacks.     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad alias list`
+
+```text
+
+ Usage: llm-launchpad alias list [OPTIONS]
+
+ List logical role aliases and their fallback chains.
+
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --json        <bool>  Print JSON output.                                                         │
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad alias rm`
+
+```text
+
+ Usage: llm-launchpad alias rm [OPTIONS] {alias}
+
+ Remove a logical role alias.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    alias      <str>  Logical alias name to remove. [required]                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --help        <bool>  Show this message and exit.                                                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad alias set`
+
+```text
+
+ Usage: llm-launchpad alias set [OPTIONS] {alias} {target}
+
+ Point a logical alias at a running model without reconnecting coding agents.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    alias       <str>  Logical role name (e.g. coder, fast, vision). [required]                 │
+│ *    target      <str>  Target deployed alias or external upstream name. [required]              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --fallback        <str>   Comma-separated fallback aliases.                                      │
+│ --help            <bool>  Show this message and exit.                                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -107,10 +168,14 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 
 ```text
 
- Usage: llm-launchpad bench [OPTIONS]
+ Usage: llm-launchpad bench [OPTIONS] [target_alias]
 
  Run the built-in concurrent streaming benchmark against an endpoint.
 
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   target_alias      <str>  Optional gateway alias to benchmark (resolves URL, key, and hourly    │
+│                            cost automatically).                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --provider                       <modal|prime|vast>  Compute provider: modal, prime, or vast     │
 │                                                      [default: modal]                            │
@@ -148,10 +213,14 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 
 ```text
 
- Usage: llm-launchpad benchmark [OPTIONS]
+ Usage: llm-launchpad benchmark [OPTIONS] [target_alias]
 
  Run the built-in concurrent streaming benchmark against an endpoint.
 
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   target_alias      <str>  Optional gateway alias to benchmark (resolves URL, key, and hourly    │
+│                            cost automatically).                                                  │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --provider                       <modal|prime|vast>  Compute provider: modal, prime, or vast     │
 │                                                      [default: modal]                            │
@@ -210,6 +279,29 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --show-thinking                     <bool>              Display model reasoning_content blocks.  │
 │ --max-tokens                        <int range> [x>=1]  Cap response tokens.                     │
 │ --help                              <bool>              Show this message and exit.              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad compare`
+
+```text
+
+ Usage: llm-launchpad compare [OPTIONS] {models}...
+
+ Compare two or more active gateway models side by side on speed, $/1M, and output.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    models...      <list[str]>  Two or more active gateway aliases to compare side by side.     │
+│                                  [required]                                                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --prompt      -p      <str>               Shared prompt sent to every model.                     │
+│                                           [default: Write a Python function to check if a string │
+│                                           is a palindrome and explain its complexity.]           │
+│ --system      -s      <str>               Optional shared system prompt.                         │
+│ --max-tokens          <int range> [x>=1]  Max completion tokens per model. [default: 256]        │
+│ --json                <bool>              Emit JSON results.                                     │
+│ --help                <bool>              Show this message and exit.                            │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -560,16 +652,23 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 
 ```text
 
- Usage: llm-launchpad logs [OPTIONS]
+ Usage: llm-launchpad logs [OPTIONS] [target_alias]
 
  Show logs for a deployed backend.
 
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   target_alias      <str>  Optional gateway alias to show logs for (local, SSH, Vast, Prime, or  │
+│                            Modal).                                                               │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --provider                        <modal|prime|vast>  Compute provider: modal, prime, or vast    │
 │                                                       [default: modal]                           │
 │ --backend                         <llamacpp|vllm>     Backend: llamacpp or vllm                  │
 │                                                       [default: llamacpp]                        │
 │ --follow           --no-follow    <bool>              Follow log stream [default: follow]        │
+│ --tail                            <int range> [x>=1]  Number of recent lines for local/SSH       │
+│                                                       deployments.                               │
+│                                                       [default: 80]                              │
 │ --instance-name                   <str>               Target instance name                       │
 │ --app-name                        <str>               Target deployment name                     │
 │ --help                            <bool>              Show this message and exit.                │
@@ -773,14 +872,69 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
+## `llm-launchpad run`
+
+```text
+
+ Usage: llm-launchpad run [OPTIONS] {target} {command}...
+
+ Run a command against a model (reusing active or ephemeral deploy with guaranteed teardown).
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│ *    target          <str>        Active alias, launchpad.toml profile, or Hugging Face repo ID. │
+│                                   [required]                                                     │
+│ *    command...      <list[str]>  Command to execute with OPENAI_* & ANTHROPIC_* pointed at the  │
+│                                   model.                                                         │
+│                                   [required]                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --alias        -a      <str>                    Optional gateway alias when provisioning a new   │
+│                                                 model.                                           │
+│ --engine       -e      <str>                    Serving engine: auto, llamacpp, or vllm.         │
+│ --quant        -q      <str>                    Optional GGUF quantization.                      │
+│ --provider     -p      <str>                    Provider preference (local, ssh://host, vast,    │
+│                                                 prime, modal).                                   │
+│ --max-hourly           <float range> [x>=0.01]  Maximum hourly rate (USD).                       │
+│ --max-spend            <float range> [x>=0.05]  Hard spend cap (USD).                            │
+│ --keep                 <bool>                   Leave a newly provisioned model running after    │
+│                                                 the command exits.                               │
+│ --delete-disk          <bool>                   Delete Prime cache disks on teardown.            │
+│ --manifest     -f      <str>                    Explicit path to launchpad.toml.                 │
+│ --help                 <bool>                   Show this message and exit.                      │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+## `llm-launchpad smoke`
+
+```text
+
+ Usage: llm-launchpad smoke [OPTIONS] [model]
+
+ Verify chat streaming, Anthropic translation, count_tokens, Responses API, and tool calling.
+
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   model      <str>  Gateway alias or model ID (defaults to sole active endpoint).                │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
+│ --server-url        <str>               Override gateway or endpoint URL.                        │
+│ --api-key           <str>               Bearer API key when using --server-url.                  │
+│ --timeout           <int range> [x>=5]  Per-check timeout in seconds. [default: 60]              │
+│ --json              <bool>              Print machine-readable JSON results.                     │
+│ --help              <bool>              Show this message and exit.                              │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
 ## `llm-launchpad status`
 
 ```text
 
- Usage: llm-launchpad status [OPTIONS]
+ Usage: llm-launchpad status [OPTIONS] [target_alias]
 
  Check endpoint readiness.
 
+╭─ Arguments ──────────────────────────────────────────────────────────────────────────────────────╮
+│   target_alias      <str>  Optional gateway alias to check readiness for (any provider).         │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Options ────────────────────────────────────────────────────────────────────────────────────────╮
 │ --provider                 <modal|prime|vast>  Compute provider: modal, prime, or vast           │
 │                                                [default: modal]                                  │
@@ -968,11 +1122,15 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │                                                   65536).                                        │
 │ --concurrency            <int range> [x>=1]       Target concurrent request slots (default: 4).  │
 │ --vision                 <auto|on|off>            Image input: auto, on, or off.                 │
-│ --provider       -p      <str>                    Provider preference: any, ssh://host, vast,    │
-│                                                   prime, modal (comma-separated).                │
+│ --provider       -p      <str>                    Provider preference: any, local, ssh://host,   │
+│                                                   vast, prime, modal (comma-separated).          │
 │ --gpu                    <str>                    Optional GPU type filter (e.g. H100, RTX_4090, │
 │                                                   A100).                                         │
 │ --gpu-count              <int range> [x>=1]       Optional GPU count filter.                     │
+│ --gpu-ids                <str>                    Comma-separated GPU device indices for         │
+│                                                   local/BYO-SSH hosts (e.g. 0,1).                │
+│ --fallback               <str>                    Comma-separated fallback aliases if this route │
+│                                                   fails or hits max-spend.                       │
 │ --max-hourly             <float range> [x>=0.01]  Maximum hourly compute rate (USD).             │
 │ --max-spend              <float range> [x>=0.05]  Hard total spend cap (USD); auto-stops         │
 │                                                   deployment when reached.                       │

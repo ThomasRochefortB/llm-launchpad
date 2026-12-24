@@ -394,8 +394,9 @@ def rank_placements(
     vast_offers: Sequence[VastOffer | NormalizedOffer] | None = None,
     prime_offers: Sequence[ComputeOffer | NormalizedOffer] | None = None,
     ssh_host_gpus: dict[str, tuple[str, int, float]] | None = None,
+    local_gpu: tuple[str, int, float] | None = None,
 ) -> list[PlacementCandidate]:
-    """Build and rank fitting GPU placements across BYO-SSH, Vast, Prime, and Modal."""
+    """Build and rank fitting GPU placements across Local, BYO-SSH, Vast, Prime, and Modal."""
     wanted_providers = {p.strip().lower() for p in spec.providers}
     allow_all = "any" in wanted_providers
     candidates: list[PlacementCandidate] = []
@@ -438,6 +439,26 @@ def rank_placements(
             return (round(single, 1) if single > 0 else None, 0.0, agg)
         ppm = round((hourly * 1_000_000.0) / (agg * 3600.0), 4)
         return (round(single, 1) if single > 0 else None, ppm, agg)
+
+    # 0. Local workstation GPU / Apple Silicon (zero-account, $0 incremental)
+    if local_gpu is not None and (allow_all or "local" in wanted_providers):
+        gpu_name, gpu_count, per_gpu_gib = local_gpu
+        if _matches_gpu(gpu_name, gpu_count) and _topology_fits(per_gpu_gib, gpu_count):
+            tps, ppm, _ = _estimate_speed_and_ppm(gpu_name, gpu_count, 0.0)
+            candidates.append(
+                PlacementCandidate(
+                    provider="local",
+                    gpu_type=gpu_name,
+                    gpu_count=gpu_count,
+                    per_gpu_vram_gib=per_gpu_gib,
+                    hourly_cost_usd=0.0,
+                    one_time_cost_usd=0.0,
+                    reliability_score=1.0,
+                    notes="Local machine (zero-account, $0 incremental)",
+                    estimated_output_tokens_per_second=tps,
+                    estimated_cost_per_million_output_tokens_usd=ppm,
+                )
+            )
 
     # 1. BYO-SSH hosts ($0 incremental cost, instant start)
     for host_name, (gpu_name, gpu_count, per_gpu_gib) in (ssh_host_gpus or {}).items():

@@ -56,6 +56,32 @@ class SshHostConfig:
     cache_dir: str = "/var/cache/llm-launchpad"
     docker_bin: str = "docker"
     remote_port: int = 8000
+    gpu_ids: str | None = None
+
+
+@dataclass(frozen=True)
+class ExternalUpstreamConfig:
+    """Existing OpenAI-compatible upstream (Ollama, LAN server, OpenRouter, etc.)."""
+
+    name: str
+    base_url: str
+    model: str
+    api_key: str = ""
+    api_key_env: str | None = None
+    display_name: str = ""
+    context_limit: int | None = None
+    verified_tools: bool = True
+    verified_vision: bool = False
+    reasoning_enabled: bool = False
+
+
+@dataclass(frozen=True)
+class AliasConfig:
+    """Logical gateway alias declared in launchpad.toml (e.g. coder -> target)."""
+
+    name: str
+    target: str
+    fallback_aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,6 +109,8 @@ class DeploySpec:
     server_args: str | None = None
     trust_remote_code: bool = False
     verify_tools: bool = True
+    fallback_aliases: tuple[str, ...] = ()
+    gpu_ids: str | None = None
 
     def resolved_alias(self) -> str:
         if self.alias.strip():
@@ -96,7 +124,7 @@ class DeploySpec:
 
 @dataclass(frozen=True)
 class LaunchpadManifest:
-    """Merged defaults, BYO-SSH hosts, and named model profiles from launchpad.toml."""
+    """Merged defaults, BYO-SSH hosts, external upstreams, aliases, and model profiles."""
 
     default_providers: tuple[str, ...] = ("any",)
     default_idle_shutdown_seconds: int = DEFAULT_IDLE_SHUTDOWN_SECONDS
@@ -105,6 +133,8 @@ class LaunchpadManifest:
     default_context_tokens: int = DEFAULT_CONTEXT_TOKENS
     default_concurrency: int = DEFAULT_CONCURRENCY
     ssh_hosts: dict[str, SshHostConfig] = field(default_factory=dict)
+    upstreams: dict[str, ExternalUpstreamConfig] = field(default_factory=dict)
+    aliases: dict[str, AliasConfig] = field(default_factory=dict)
     models: dict[str, DeploySpec] = field(default_factory=dict)
     source_paths: tuple[Path, ...] = ()
 
@@ -157,7 +187,45 @@ def _merge_manifest_dict(base: LaunchpadManifest, data: dict[str, Any], path: Pa
             cache_dir=str(host_cfg.get("cache_dir") or "/var/cache/llm-launchpad").strip(),
             docker_bin=str(host_cfg.get("docker_bin") or "docker").strip(),
             remote_port=int(host_cfg.get("remote_port") or 8000),
+            gpu_ids=str(host_cfg["gpu_ids"]).strip() if host_cfg.get("gpu_ids") else None,
         )
+
+    upstreams = dict(base.upstreams)
+    raw_upstreams = data.get("upstreams")
+    upstreams_section: dict[str, Any] = raw_upstreams if isinstance(raw_upstreams, dict) else {}
+    for up_name, up_cfg in upstreams_section.items():
+        if not isinstance(up_cfg, dict):
+            continue
+        base_url = str(up_cfg.get("base_url") or up_cfg.get("url") or "").strip()
+        model = str(up_cfg.get("model") or up_name).strip()
+        if not base_url:
+            continue
+        raw_ctx_up = up_cfg.get("context")
+        upstreams[up_name] = ExternalUpstreamConfig(
+            name=up_name,
+            base_url=base_url,
+            model=model,
+            api_key=str(up_cfg.get("api_key") or "").strip(),
+            api_key_env=str(up_cfg["api_key_env"]).strip() if up_cfg.get("api_key_env") else None,
+            display_name=str(up_cfg.get("display_name") or model).strip(),
+            context_limit=int(raw_ctx_up) if isinstance(raw_ctx_up, int) and raw_ctx_up > 0 else None,
+            verified_tools=bool(up_cfg.get("tools", True)),
+            verified_vision=bool(up_cfg.get("vision", False)),
+            reasoning_enabled=bool(up_cfg.get("reasoning", False)),
+        )
+
+    aliases = dict(base.aliases)
+    raw_aliases = data.get("aliases")
+    aliases_section: dict[str, Any] = raw_aliases if isinstance(raw_aliases, dict) else {}
+    for alias_name, alias_val in aliases_section.items():
+        if isinstance(alias_val, str) and alias_val.strip():
+            aliases[alias_name] = AliasConfig(name=alias_name, target=alias_val.strip())
+        elif isinstance(alias_val, dict):
+            target = str(alias_val.get("target") or "").strip()
+            if not target:
+                continue
+            fallbacks = _parse_providers(alias_val.get("fallback") or alias_val.get("fallbacks"), ())
+            aliases[alias_name] = AliasConfig(name=alias_name, target=target, fallback_aliases=fallbacks)
 
     models = dict(base.models)
     raw_models = data.get("models")
@@ -191,6 +259,8 @@ def _merge_manifest_dict(base: LaunchpadManifest, data: dict[str, Any], path: Pa
             strict_arch=bool(entry.get("strict_arch", False)),
             server_args=str(entry["server_args"]).strip() if entry.get("server_args") else None,
             trust_remote_code=bool(entry.get("trust_remote_code", False)),
+            fallback_aliases=_parse_providers(entry.get("fallback") or entry.get("fallbacks"), ()),
+            gpu_ids=str(entry["gpu_ids"]).strip() if entry.get("gpu_ids") else None,
         )
 
     return LaunchpadManifest(
@@ -201,6 +271,8 @@ def _merge_manifest_dict(base: LaunchpadManifest, data: dict[str, Any], path: Pa
         default_context_tokens=default_ctx,
         default_concurrency=default_conc,
         ssh_hosts=ssh_hosts,
+        upstreams=upstreams,
+        aliases=aliases,
         models=models,
         source_paths=(*base.source_paths, path),
     )

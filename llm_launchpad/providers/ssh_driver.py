@@ -122,17 +122,19 @@ class SshContainerDriver:
         container_port: int = 8000,
         entrypoint: str | None = None,
         command: list[str] | None = None,
+        gpu_ids: str | None = None,
     ) -> str:
         """Replace any prior container of the same name and launch the GPU serving runtime."""
         docker = shlex.quote(self.target.docker_bin)
         name_q = shlex.quote(container_name)
+        gpu_spec = f"device={gpu_ids.strip()}" if gpu_ids and gpu_ids.strip() else "all"
         args = [
             self.target.docker_bin,
             "run",
             "-d",
             "--rm",
             "--gpus",
-            "all",
+            gpu_spec,
             "--ipc=host",
             "--name",
             container_name,

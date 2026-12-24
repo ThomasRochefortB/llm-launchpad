@@ -1,39 +1,64 @@
 <h1 align="center">LLM-Launchpad</h1>
 
-<p align="center">Spin up personal LLM endpoints on SSH GPU hosts, Vast.ai, Prime Intellect, or Modal — routed through one local OpenAI &amp; Anthropic gateway</p>
+<p align="center">Spin up personal LLM endpoints locally, on SSH GPU hosts, Vast.ai, Prime Intellect, or Modal — routed through one local OpenAI, Responses &amp; Anthropic gateway</p>
 <p align="center">
   <img src="docs/assets/llm_launchpad_header.png" alt="LLM Launchpad header" width="900" />
 </p>
 
 - Deploy **any** open-source model from Hugging Face (GGUF from any author via llama.cpp, or safetensors/FP8/AWQ/BF16 via vLLM, text or vision).
-- Run on **BYO-SSH GPU boxes** (home rigs, lab servers, cloud VMs), **Vast.ai**, **Prime Intellect**, or **Modal** — ranked automatically by first-hour cost and reliability.
-- Route every deployment through **one permanent local gateway** (`http://127.0.0.1:4100`) speaking both the **OpenAI API (`/v1`)** and the **Anthropic Messages API (`/v1/messages`)**, with auto-healing SSH tunnels, live token/spend telemetry, and hard `--max-spend` kill switches.
-- Connect **Claude Code, OpenCode, Codex, Aider, Cursor, Cline**, or any SDK **once** (`launchpad connect <client>` / `eval "$(launchpad env)"`).
-- Built-in terminal chat (`launchpad chat`) and pure-Python async streaming benchmarks (`launchpad bench`) with `$/1M tokens` reporting.
+- **Local-first, burst to cloud**: run free on your own **local GPU / Apple Silicon Mac** (`--provider local`, zero cloud account needed), **BYO-SSH GPU boxes** (with `--gpu-ids` multi-model sharing), **Vast.ai**, **Prime Intellect**, or **Modal** — ranked automatically by first-hour cost and reliability.
+- Route every deployment (plus external upstreams like Ollama/OpenRouter) through **one permanent local gateway** (`http://127.0.0.1:4100`) speaking the **OpenAI API (`/v1/chat/completions`, `/v1/responses`, `/v1/embeddings`)** and the **Anthropic Messages API (`/v1/messages`, `/v1/messages/count_tokens`)**, with logical hot-swap aliases, failover chains, wake-on-request, auto-healing SSH tunnels, live KV-cache/token/spend telemetry, and hard `--max-spend` kill switches.
+- Connect **Claude Code, OpenCode, Codex, Aider, Cursor, Cline**, or any SDK **once** (`launchpad connect <client> --apply` / `eval "$(launchpad env)"`).
+- Run ephemeral GPU jobs from the CLI (`launchpad run <model> -- pytest`) or Python (`with lp.serve(...) as ep:`), verify end-to-end (`launchpad smoke`), compare models (`launchpad compare`), chat (`launchpad chat`), and benchmark (`launchpad bench <alias>`).
 
 ## Developer quick workflow
 
 ```bash
-# 1. Plan & deploy ANY Hugging Face model (auto-picks engine, parsers, and cheapest GPU)
+# 1. Plan & deploy ANY Hugging Face model (auto-picks local GPU/Mac, SSH, or cheapest cloud GPU)
 launchpad up Qwen/Qwen3-Coder-30B-A3B-Instruct --alias coder --max-spend 5.00
 
-# Or deploy instantly (<15s cached) onto your own SSH GPU machine
-launchpad up unsloth/Qwen3-32B-GGUF --provider ssh://gpu-box --alias coder
+# Zero-account local run on your workstation GPU or Apple Silicon Mac
+launchpad up unsloth/Qwen3-8B-GGUF --provider local --alias fast
+
+# Or pin specific GPUs on your own SSH GPU machine
+launchpad up unsloth/Qwen3-32B-GGUF --provider ssh://gpu-box --gpu-ids 0,1 --alias coder
 
 # 2. Connect your coding agents ONCE to the permanent local gateway (127.0.0.1:4100)
 launchpad connect claude-code --apply
 launchpad connect opencode --apply
 launchpad connect codex --apply
+launchpad connect aider --apply
 eval "$(launchpad env)"
 
-# 3. Inspect live tok/s & spend, chat, benchmark, or tear down cleanly
+# 3. Hot-swap logical aliases, run ephemeral jobs, smoke-test, compare, benchmark, or tear down
+launchpad alias set coder qwen3-32b --fallback fast
 launchpad ps
+launchpad smoke coder
+launchpad compare coder fast --prompt "Write a binary search in Python"
+launchpad run Qwen/Qwen3-Coder-30B --max-spend 2.00 -- pytest tests/evals/
 launchpad chat coder --prompt "Write a quick benchmark in Python"
-launchpad bench --server-url http://127.0.0.1:4100 --model coder
+launchpad bench coder
+launchpad logs coder
 launchpad down coder --delete-disk
 ```
 
-You can also declare recurring profiles and named SSH hosts in `launchpad.toml` (global `~/.config/llm-launchpad/launchpad.toml` or project-local `./launchpad.toml`).
+### Python SDK
+
+```python
+import llm_launchpad as lp
+
+# Zero-GPU sizing & cross-provider cost ranking
+plan = lp.plan("Qwen/Qwen3-Coder-30B-A3B-Instruct")
+print(plan.recommended)
+
+# Ephemeral GPU context manager with guaranteed teardown + hard spend cap
+with lp.serve("Qwen/Qwen3-Coder-30B-A3B-Instruct", max_spend=3.00) as ep:
+    # Works directly with OpenAI(**ep.openai_kwargs()) or Anthropic(**ep.anthropic_kwargs())
+    print(ep.chat("Explain KV prefix caching in two sentences."))
+    print(f"Session spend: ${ep.spend_usd or 0.0:.3f}")
+```
+
+You can also declare recurring profiles, named SSH hosts, external upstreams (`[upstreams.*]`), and logical `[aliases]` in `launchpad.toml` (global `~/.config/llm-launchpad/launchpad.toml` or project-local `./launchpad.toml`). Any model declared under `[models.<name>]` can even wake on demand when a client requests it through the gateway.
 
 ## Prerequisites
 - **uv** for Python, environment, and CLI tool management (install with `curl -LsSf https://astral.sh/uv/install.sh | sh`)

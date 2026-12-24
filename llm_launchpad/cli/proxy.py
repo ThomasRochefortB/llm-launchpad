@@ -77,6 +77,12 @@ def proxy_status(
     if status_payload is None:
         store = GatewayStore()
         store.sync_from_connection_store()
+        try:
+            from ..engines.spec import load_launchpad_manifest
+
+            store.sync_from_manifest(load_launchpad_manifest())
+        except Exception:
+            pass
         routes = [
             {**route.to_public_dict(), "telemetry": store.telemetry(route.alias).to_dict()}
             for route in store.list_routes(active_only=False)
@@ -87,6 +93,7 @@ def proxy_status(
             "openai_base_url": cfg.openai_base_url,
             "anthropic_base_url": cfg.anthropic_base_url,
             "routes": routes,
+            "aliases": [a.to_dict() for a in store.list_aliases()],
         }
     else:
         status_payload["running"] = True
@@ -110,22 +117,36 @@ def proxy_status(
         typer.echo("  Active models: none (deploy one with `launchpad up <model>`)")
         return
     typer.echo("")
-    typer.echo(f"{'ALIAS':<18} {'PROVIDER':<9} {'ENGINE':<9} {'TOK/S':<8} {'TTFT':<9} {'SPENT':<9} {'$/1M TOK':<9} MODEL")
+    typer.echo(
+        f"{'ALIAS':<18} {'PROVIDER':<9} {'ENGINE':<9} {'TOK/S':<8} {'TTFT':<9} {'CACHE':<7} {'SPENT':<9} {'$/1M TOK':<9} MODEL"
+    )
     for row in active:
         raw_tel = row.get("telemetry")
         tel: dict[str, object] = raw_tel if isinstance(raw_tel, dict) else {}
         avg_tps = tel.get("avg_tok_per_sec")
         avg_ttft = tel.get("avg_ttft_ms")
+        cache_rate = tel.get("cache_hit_rate")
         accrued = row.get("accrued_usd")
         cost_1m = tel.get("effective_cost_per_million_tokens")
         tps = f"{avg_tps:.1f}" if isinstance(avg_tps, (int, float)) else "-"
         ttft = f"{avg_ttft:.0f}ms" if isinstance(avg_ttft, (int, float)) else "-"
+        cache_pct = f"{cache_rate * 100:.0f}%" if isinstance(cache_rate, (int, float)) else "-"
         spent = f"${accrued:.2f}" if isinstance(accrued, (int, float)) else "-"
         c1m = f"${cost_1m:.2f}" if isinstance(cost_1m, (int, float)) else "-"
         typer.echo(
             f"{str(row.get('alias') or ''):<18} {str(row.get('provider') or ''):<9} {str(row.get('backend') or ''):<9} "
-            f"{tps:<8} {ttft:<9} {spent:<9} {c1m:<9} {row.get('model_id') or ''}"
+            f"{tps:<8} {ttft:<9} {cache_pct:<7} {spent:<9} {c1m:<9} {row.get('model_id') or ''}"
         )
+    raw_aliases = status_payload.get("aliases")
+    if isinstance(raw_aliases, list) and raw_aliases:
+        pairs = []
+        for entry in raw_aliases:
+            if isinstance(entry, dict) and entry.get("alias") and entry.get("target"):
+                fb = entry.get("fallback_aliases")
+                fb_txt = f" [fallback: {', '.join(fb)}]" if isinstance(fb, list) and fb else ""
+                pairs.append(f"{entry['alias']}->{entry['target']}{fb_txt}")
+        if pairs:
+            typer.echo(f"\nAliases: {', '.join(pairs)}")
 
 
 @proxy_app.command("service")
