@@ -1,4 +1,4 @@
-# Pre-baked llama.cpp server image for Vast.ai, Prime Intellect, and BYO-SSH.
+# Pre-baked llama.cpp server for SSH rentals. Generate host keys on the rental.
 #
 # Adds openssh-server and huggingface_hub[hf_xet] on top of the exact pinned
 # upstream server-cuda digest so marketplace rentals skip the 5-15 minute
@@ -14,6 +14,7 @@ RUN apt-get update \
        ca-certificates \
        python3 \
        python3-pip \
+    && rm -f /etc/ssh/ssh_host_* \
     && mkdir -p /run/sshd \
     && python3 -m pip install --no-cache-dir --break-system-packages "huggingface_hub>=0.26.2" "hf-xet>=1.0.0" \
     && rm -rf /var/lib/apt/lists/*

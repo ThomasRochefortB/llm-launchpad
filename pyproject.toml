@@ -72,7 +72,7 @@ version = { attr = "llm_launchpad._version.__version__" }
 
 [tool.setuptools.package-data]
 "llm_launchpad.tui" = ["theme.tcss"]
-"llm_launchpad.data" = ["*.json", "*.dockerfile"]
+"llm_launchpad.data" = ["*.json", "*.dockerfile", "prime_llamacpp_install.sh"]
 
 [dependency-groups]
 dev = [
