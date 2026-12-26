@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-26
+
 ### Security
 - Project manifests now require `--manifest` or an explicit SDK path. On first use, the gateway disables older manifest upstreams and clears their keys. Sync trusted configurations again and review saved aliases. Wake-on-request uses global profiles only.
 - The gateway rejects protected requests when its key is empty. Non-loopback HTTP requires `proxy start --allow-remote`; service templates require loopback.
@@ -326,7 +328,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Initial packaged release of `llm-launchpad` with the Textual TUI, headless
   CLI management commands, and Modal vLLM / llama.cpp backends.
 
-[Unreleased]: https://github.com/ThomasRochefortB/llm-launchpad/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/ThomasRochefortB/llm-launchpad/compare/v1.4.0...HEAD
 [1.1.1]: https://github.com/ThomasRochefortB/llm-launchpad/releases/tag/v1.1.1
 [1.1.0]: https://github.com/ThomasRochefortB/llm-launchpad/releases/tag/v1.1.0
 [1.0.1]: https://github.com/ThomasRochefortB/llm-launchpad/releases/tag/v1.0.1
