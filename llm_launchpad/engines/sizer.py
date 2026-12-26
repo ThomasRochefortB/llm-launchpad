@@ -289,7 +289,7 @@ def inspect_model(
                 if spec.strict_arch:
                     raise ValueError(decision.message)
                 arch_warning = (
-                    f"Architecture {meta.architecture!r} is not in the bundled b13499 manifest; "
+                    f"Architecture {meta.architecture!r} is not in the bundled b13709 manifest; "
                     "continuing anyway (pass --runtime-image for a newer build if loading fails)."
                 )
 

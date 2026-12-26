@@ -6,7 +6,7 @@ official upstream images pinned by digest in
 
 | Engine | Image | CUDA floor |
 | --- | --- | --- |
-| llama.cpp | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13499` | 12.8 |
+| llama.cpp | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13709` | 12.8 |
 | vLLM | `vllm/vllm-openai:v0.35.0` | 13.2 |
 
 `llm_launchpad/core/runtime_resolver.py` is the single source of truth for

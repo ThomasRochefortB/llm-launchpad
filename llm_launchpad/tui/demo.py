@@ -461,7 +461,7 @@ def build_demo_fast_deploy_catalog_and_snapshot() -> tuple[Any, tuple[Any, ...],
                 quant="Q4_K_M",
                 metadata=meta,
                 modal_gpu_catalog=modal_catalog,
-                llamacpp_runtime_id="llama.cpp-b13499-cuda12",
+                llamacpp_runtime_id="llama.cpp-b13709-cuda12",
             )
         )
     models = tuple(list_quick_deploy_models(all_profiles))
