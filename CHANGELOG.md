@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The llama.cpp runtime pin moves to upstream build b13709, adding GLM Loop (`glm-loop`) and Quark (`quark`, including DFlash drafts) to the bundled support manifest; the weekly drift check is caught up.
 - Restored Prime GPU discovery and deployment through GPU Sandboxes, with
   opt-in spot capacity, authenticated HTTPS, estimated prices, a provider-side
   lifetime and optional private cache volumes. Existing pods remain manageable.
@@ -26,6 +27,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Release publishing keeps its distribution artifact long enough for the pypi environment's required reviewer approval; it previously expired after one day and failed the publish job on delayed approvals.
 - `--delete-disk` now targets only Launchpad-managed cache disks verified as
   attached to the legacy Prime pod being stopped.
 - Fixed GHCR publishing for mixed-case GitHub owners. Runtime builds now

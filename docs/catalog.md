@@ -72,12 +72,13 @@ Catalog discovery and ranking use public requests and require no API keys.
 
 ## llama.cpp runtime support
 
-The default CUDA 12 server is pinned to upstream build **b13499**, which
+The default CUDA 12 server is pinned to upstream build **b13709**, which
 includes NemoChonk (`nemochonk`, Mistral 5) alongside DeepSeek V4.1 Flash
 (`deepseek41`), current GLM-5.3-Flash (`glm5-next`), and Inkling 2
-(`inkling2`). Older GLM files declaring `glm5next` still use their dedicated
-source build. Upgrading the pin rebuilds the cached catalog so its runtime
-IDs and exclusion reasons match the new server.
+(`inkling2`). This build also adds GLM Loop (`glm-loop`) and Quark (`quark`,
+including DFlash drafts). Older GLM files declaring `glm5next` still use their
+dedicated source build. Upgrading the pin rebuilds the cached catalog so its
+runtime IDs and exclusion reasons match the new server.
 
 Launchpad verifies GGUF `general.architecture` compatibility before every
 deploy, on Modal and Prime alike:

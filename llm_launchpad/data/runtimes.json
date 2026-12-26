@@ -2,12 +2,14 @@
   "schema_version": 1,
   "runtimes": {
     "llamacpp": {
-      "runtime_id": "llama.cpp-b13499-cuda12",
-      "runtime_build": "b13499",
+      "runtime_id": "llama.cpp-b13709-cuda12",
+      "runtime_build": "b13709",
       "image_repository": "ghcr.io/ggml-org/llama.cpp",
-      "image_tag": "server-cuda-b13499",
-      "image_digest": "sha256:be3d4d956db624268f4d5cbe265b699a2b24c0c23e3fb24e578dcae5b06c89d5",
-      "compatible_image_tags": ["server-cuda12-b13499"],
+      "image_tag": "server-cuda-b13709",
+      "image_digest": "sha256:c2a5213104868a3620e65d19d7610433783f59bdd08595425d9b7b3f47acf631",
+      "compatible_image_tags": [
+        "server-cuda12-b13709"
+      ],
       "min_cuda_version": 12.8,
       "min_compute_capability": 7.5
     },
