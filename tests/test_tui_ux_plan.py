@@ -242,6 +242,52 @@ class HelpOverlayTests(unittest.IsolatedAsyncioTestCase):
             copy_keys = next(keys for keys, label in rows if label == "Copy")
             self.assertEqual(copy_keys.split(", ")[:2], ["y", "ctrl+shift+c"])
 
+    async def test_tuple_form_bindings_keep_declared_key_order(self) -> None:
+        from textual.screen import Screen
+
+        class _TupleScreen(Screen):
+            BINDINGS = [
+                ("y", "copy_text", "Copy"),
+                ("ctrl+shift+c,super+c", "copy_text", "Copy"),
+            ]
+
+            def action_copy_text(self) -> None:
+                pass
+
+        app = App[None]()
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.push_screen(_TupleScreen())
+            await pilot.pause()
+            rows = _iter_effective_bindings(app.screen)
+            assert rows is not None
+            copy_keys = next(keys for keys, label in rows if label == "Copy")
+            self.assertEqual(copy_keys, "y, ctrl+shift+c, super+c")
+
+    async def test_declared_key_order_normalizes_single_character_keys(self) -> None:
+        from textual.binding import Binding
+        from textual.screen import Screen
+
+        class _FindScreen(Screen):
+            BINDINGS = [
+                Binding("/", "find", "Find"),
+                Binding("f", "find_next", "Find"),
+            ]
+
+            def action_find(self) -> None:
+                pass
+
+            def action_find_next(self) -> None:
+                pass
+
+        app = App[None]()
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.push_screen(_FindScreen())
+            await pilot.pause()
+            rows = _iter_effective_bindings(app.screen)
+            assert rows is not None
+            find_keys = next(keys for keys, label in rows if label == "Find")
+            self.assertEqual(find_keys, "slash, f")
+
 
 class SemanticStyleTests(unittest.TestCase):
     def test_status_markers_are_distinct_without_color(self) -> None:

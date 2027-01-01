@@ -7,6 +7,7 @@ because the responsive checks deliberately exempt scrolling content.
 
 from __future__ import annotations
 
+import asyncio
 import pathlib
 import re
 import unicodedata
@@ -309,11 +310,17 @@ class FooterFitTests(unittest.IsolatedAsyncioTestCase):
     async def test_widening_the_terminal_restores_the_dropped_hints(self) -> None:
         app = _ReviewApp()
         async with app.run_test(size=(40, 24)) as pilot:
-            await self._monitor(pilot, app)
+            screen = await self._monitor(pilot, app)
             self.assertNotIn("v Raw/Summary", "\n".join(_rendered_lines(app)))
 
             await pilot.resize_terminal(200, 30)
-            await pilot.pause(0.05)
+            for _ in range(100):
+                if screen.region.width == 200:
+                    break
+                await asyncio.sleep(0.01)
+                await pilot.pause()
+            else:
+                self.fail("screen did not resize to 200 columns")
             await pilot.pause()
             self.assertIn("v Raw/Summary", "\n".join(_rendered_lines(app)))
 

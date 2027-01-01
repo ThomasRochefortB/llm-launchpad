@@ -90,10 +90,12 @@ def _declared_key_order(*objects: object | None) -> dict[str, int]:
             continue
         for base in type(obj).__mro__:
             for entry in base.__dict__.get("BINDINGS") or ():
-                if not isinstance(entry, Binding):
+                try:
+                    bindings = Binding.make_bindings([entry])
+                except Exception:
                     continue
-                for token in entry.key.split(","):
-                    key = token.strip()
+                for binding in bindings:
+                    key = binding.key.strip()
                     if key and key not in rank:
                         rank[key] = len(rank)
     return rank
