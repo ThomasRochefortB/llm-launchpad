@@ -946,7 +946,7 @@ class LlamaCppDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             )
             await pilot.pause()
 
-            markup = str(preview.renderable)
+            markup = str(preview.content)
             self.assertIn("$2.50/hr", markup)
             self.assertIn("24/7", markup)
 
@@ -969,7 +969,7 @@ class LlamaCppDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             screen.query_one("#gpu-count-llama", Input).value = "8"
             await pilot.pause()
 
-            markup = str(preview.renderable)
+            markup = str(preview.content)
             self.assertIn("$20.00/hr", markup)
             self.assertIn("8 x $2.50/hr/GPU", markup)
 

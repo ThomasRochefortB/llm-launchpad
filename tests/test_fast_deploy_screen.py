@@ -868,7 +868,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
 
                 option_list = screen.query_one("#fast-deploy-list", OptionList)
                 self.assertEqual(option_list.option_count, 1)
-                status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+                status = str(screen.query_one("#fast-deploy-status", Static).content)
                 self.assertIn("refresh offers", status)
                 self.assertIn("No priced placement fits", str(screen.query_one("#fast-deploy-detail", Static).content))
 
@@ -898,7 +898,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
 
                 screen = app.screen
                 assert isinstance(screen, FastDeployScreen)
-                detail = str(screen.query_one("#fast-deploy-detail", Static).renderable)
+                detail = str(screen.query_one("#fast-deploy-detail", Static).content)
                 self.assertIn("2 quant options", detail)
                 self.assertNotIn("ctx context", detail)
                 self.assertNotIn("4 quant", detail)
@@ -1087,7 +1087,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
 
                     self.assertIsInstance(app.screen, FastDeployScreen)
                     self.assertEqual(screen._phase, "models")
-                    status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+                    status = str(screen.query_one("#fast-deploy-status", Static).content)
                     self.assertIn("1 model", status)
 
                     screen.on_fast_deploy_availability_loaded(
@@ -1130,7 +1130,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 # status line counts what is currently listed.
                 self.assertIn(
                     "Bundled catalog",
-                    str(screen.query_one("#fast-deploy-subtitle", Static).renderable),
+                    str(screen.query_one("#fast-deploy-subtitle", Static).content),
                 )
 
                 catalog_models[0] = (first, second)
@@ -1146,7 +1146,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 # The live catalog is the normal case and needs no provenance
                 # line; the subtitle hides rather than restating it.
                 subtitle = screen.query_one("#fast-deploy-subtitle", Static)
-                self.assertNotIn("Live AAI rankings", str(subtitle.renderable))
+                self.assertNotIn("Live AAI rankings", str(subtitle.content))
                 self.assertTrue(subtitle.has_class("hidden"))
 
     async def test_layout_css_gives_the_model_list_flexible_height(self) -> None:
@@ -1226,7 +1226,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(ids, ["small-fit"])
                 self.assertIn("Small", str(option_list.get_option_at_index(0).prompt))
                 self.assertEqual(screen._highlighted_model_id(), "small-fit")
-                status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+                status = str(screen.query_one("#fast-deploy-status", Static).content)
                 self.assertIn(gpu_type, status)
 
                 await pilot.press("/", "h", "u", "g", "e")
@@ -1324,7 +1324,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("H100 80GB", joined)
                 self.assertNotIn("H100!", joined)
                 self.assertNotIn("A6000_48GB", joined)
-                subtitle = str(screen.query_one("#fast-deploy-subtitle", Static).renderable)
+                subtitle = str(screen.query_one("#fast-deploy-subtitle", Static).content)
                 self.assertNotIn("Pick infrastructure", subtitle)
 
     async def test_gpu_filter_without_matching_infra_does_not_show_other_gpus(
@@ -1357,7 +1357,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 prompt = str(option_list.get_option_at_index(0).prompt)
                 self.assertIn("No placements on B200 180GB", prompt)
                 self.assertNotIn("T4", prompt)
-                status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+                status = str(screen.query_one("#fast-deploy-status", Static).content)
                 self.assertIn("No live placements on B200 180GB", status)
 
     async def test_compact_viewport_keeps_model_list_usable(self) -> None:
@@ -1477,7 +1477,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             option_list = screen.query_one("#fast-deploy-list", OptionList)
             prompt = str(option_list.get_option_at_index(0).prompt)
             self.assertIn("Building the live model catalog", prompt)
-            status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+            status = str(screen.query_one("#fast-deploy-status", Static).content)
             self.assertIn("Building the live model catalog", status)
 
     async def test_failed_catalog_renders_unavailable_with_custom_deploy_option(self) -> None:
@@ -1496,7 +1496,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             option_list = screen.query_one("#fast-deploy-list", OptionList)
             prompt = str(option_list.get_option_at_index(0).prompt)
             self.assertIn("Open Advanced deploy", prompt)
-            status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+            status = str(screen.query_one("#fast-deploy-status", Static).content)
             self.assertIn("Live model catalog unavailable", status)
             self.assertIn("Advanced deploy", status)
             self.assertIn("catalog build failed", status)
@@ -1530,7 +1530,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             # assertion on slower/contended runners, so assert against the
             # frame actually on screen instead of assuming index 0.
             initial_index = screen._catalog_spinner_index
-            status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+            status = str(screen.query_one("#fast-deploy-status", Static).content)
             self.assertIn("Building the live model catalog", status)
             self.assertIn(SUMMARY_SPINNER_FRAMES[initial_index], status)
             self.assertIn(
@@ -1541,7 +1541,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             screen._tick_catalog_spinner()
             expected_index = (initial_index + 1) % len(SUMMARY_SPINNER_FRAMES)
             self.assertEqual(screen._catalog_spinner_index, expected_index)
-            status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+            status = str(screen.query_one("#fast-deploy-status", Static).content)
             self.assertIn(SUMMARY_SPINNER_FRAMES[expected_index], status)
             self.assertIn(
                 SUMMARY_SPINNER_FRAMES[expected_index],
@@ -1558,7 +1558,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
             self.assertFalse(screen._catalog_building)
-            status = str(screen.query_one("#fast-deploy-status", Static).renderable)
+            status = str(screen.query_one("#fast-deploy-status", Static).content)
             self.assertNotIn("Building the live model catalog", status)
             self.assertGreaterEqual(option_list.option_count, 1)
             self.assertNotIn(

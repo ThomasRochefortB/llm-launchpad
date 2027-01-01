@@ -75,6 +75,30 @@ def _priority_keys(app: object) -> frozenset[str]:
     return frozenset(entry.key.split(",", 1)[0].strip() for entry in _class_bindings(app) if entry.priority)
 
 
+def _declared_key_order(*objects: object | None) -> dict[str, int]:
+    """Rank keys by how their owners declare them, most-derived class first.
+
+    Textual 8 merges base ``Screen.BINDINGS`` keys ahead of subclass keys, so
+    ``super+c`` (from Screen's copy binding) can appear before the screen's own
+    ``y`` and ``ctrl+shift+c`` bindings in ``active_bindings``. Ranking by the
+    declaration order restores the order the screen author intended while
+    keeping active-only keys in their observed order.
+    """
+    rank: dict[str, int] = {}
+    for obj in objects:
+        if obj is None:
+            continue
+        for base in type(obj).__mro__:
+            for entry in base.__dict__.get("BINDINGS") or ():
+                if not isinstance(entry, Binding):
+                    continue
+                for token in entry.key.split(","):
+                    key = token.strip()
+                    if key and key not in rank:
+                        rank[key] = len(rank)
+    return rank
+
+
 def _iter_effective_bindings(
     screen: object,
 ) -> list[tuple[str, str]] | None:
@@ -121,6 +145,7 @@ def _iter_effective_bindings(
         }
     )
     get_key_display = getattr(app, "get_key_display", None) if app is not None else None
+    key_rank = _declared_key_order(screen, app)
     by_label: dict[str, list[str]] = {}
     order: list[str] = []
     for _key, entry in active.items():
@@ -155,6 +180,8 @@ def _iter_effective_bindings(
             order.append(label)
         if key_token not in by_label[label]:
             by_label[label].append(key_token)
+    for label in order:
+        by_label[label].sort(key=lambda key: key_rank.get(key, len(key_rank)))
     return [(", ".join(by_label[label]), label) for label in order]
 
 

@@ -97,13 +97,18 @@ class FittedFooter(Footer):
         self._fitted_width = 0
         self._rendered_signature: tuple[object, ...] | None = None
 
-    async def bindings_changed(self, screen: Any) -> None:
-        """Recompose only when the visible fitted hints actually change."""
+    def bindings_changed(self, screen: Any) -> None:
+        """Recompose only when the visible fitted hints actually change.
+
+        Textual 8 invokes this synchronously from ``bindings_updated_signal``
+        (matching ``Footer.bindings_changed``); the recomposition is scheduled
+        after refresh so repeated updates deduplicate on the layout signature.
+        """
         self._bindings_ready = True
         if not screen.app.app_focus:
             return
         if self.is_attached and screen is self.screen:
-            await self._recompose_if_changed()
+            self.call_after_refresh(self._recompose_if_changed)
 
     async def on_resize(self) -> None:
         """Re-fit the hints when the terminal width changes.
@@ -124,6 +129,10 @@ class FittedFooter(Footer):
             await self._recompose_if_changed()
 
     async def _recompose_if_changed(self) -> None:
+        # A refresh callback may land after the footer was unmounted (for
+        # example when an overlay closes or the app exits).
+        if not self.is_attached:
+            return
         _, _, _, signature = self._compute_layout()
         if signature == self._rendered_signature:
             return

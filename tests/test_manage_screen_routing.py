@@ -404,7 +404,7 @@ class ManageScreenStoppedFilterTests(unittest.IsolatedAsyncioTestCase):
             assert isinstance(screen, ManageScreen)
 
             self.assertEqual([row.name for row in screen._rows], ["live-app"])
-            status = screen.query_one("#manage-status", Static).renderable
+            status = screen.query_one("#manage-status", Static).content
             self.assertIn("2 stopped hidden", str(status))
 
     async def test_toggle_reveals_and_re_hides_stopped_endpoints(self) -> None:
@@ -467,7 +467,7 @@ class ManageScreenStoppedFilterTests(unittest.IsolatedAsyncioTestCase):
             screen = app.screen
             assert isinstance(screen, ManageScreen)
 
-            status = str(screen.query_one("#manage-status", Static).renderable)
+            status = str(screen.query_one("#manage-status", Static).content)
             self.assertIn("No endpoints running", status)
             self.assertIn("d to deploy", status)
             self.assertTrue(
@@ -487,7 +487,7 @@ class ManageScreenStoppedFilterTests(unittest.IsolatedAsyncioTestCase):
             screen = app.screen
             assert isinstance(screen, ManageScreen)
 
-            status = str(screen.query_one("#manage-status", Static).renderable)
+            status = str(screen.query_one("#manage-status", Static).content)
             self.assertIn("Nothing running", status)
             self.assertIn("a to show", status)
             self.assertNotIn("No endpoints running", status)

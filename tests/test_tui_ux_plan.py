@@ -226,6 +226,22 @@ class HelpOverlayTests(unittest.IsolatedAsyncioTestCase):
         hints = _focused_control_hints(FakeScreen())
         self.assertTrue(hints)
 
+    async def test_textual_default_bindings_do_not_reorder_declared_copy_keys(self) -> None:
+        """Textual 8's Screen copy binding must not hoist super+c over y/ctrl+shift+c."""
+        from llm_launchpad.tui.screens.copy_enabled import CopyEnabledScreen
+
+        class _CopyScreen(CopyEnabledScreen):
+            pass
+
+        app = App[None]()
+        async with app.run_test(size=(120, 40)) as pilot:
+            app.push_screen(_CopyScreen())
+            await pilot.pause()
+            rows = _iter_effective_bindings(app.screen)
+            assert rows is not None
+            copy_keys = next(keys for keys, label in rows if label == "Copy")
+            self.assertEqual(copy_keys.split(", ")[:2], ["y", "ctrl+shift+c"])
+
 
 class SemanticStyleTests(unittest.TestCase):
     def test_status_markers_are_distinct_without_color(self) -> None:

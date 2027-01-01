@@ -337,7 +337,7 @@ class ManageScreenReadsItsOwnTrafficTests(unittest.IsolatedAsyncioTestCase):
                 served = table.get_cell_at(Coordinate(0, table.visible_column_keys.index("served")))
                 self.assertEqual(str(served), "4.6K")
                 detail = screen.query_one("#manage-selection-detail", Static)
-                self.assertIn("4.6K tokens served", str(detail.renderable))
+                self.assertIn("4.6K tokens served", str(detail.content))
 
     async def test_modal_deployed_rows_are_never_probed(self) -> None:
         from textual.app import App

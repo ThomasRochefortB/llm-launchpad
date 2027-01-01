@@ -313,9 +313,25 @@ class FooterFitTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("v Raw/Summary", "\n".join(_rendered_lines(app)))
 
             await pilot.resize_terminal(200, 30)
-            await pilot.pause()
+            await pilot.pause(0.05)
             await pilot.pause()
             self.assertIn("v Raw/Summary", "\n".join(_rendered_lines(app)))
+
+    async def test_bindings_changed_is_synchronous_and_recomposes_once(self) -> None:
+        import inspect
+
+        app = _ReviewApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            screen = await self._menu(pilot, app)
+            footer = screen.query_one(FittedFooter)
+            self.assertFalse(inspect.iscoroutinefunction(FittedFooter.bindings_changed))
+            footer._rendered_signature = None
+            with patch.object(footer, "recompose", wraps=footer.recompose) as recompose:
+                screen.refresh_bindings()
+                screen.refresh_bindings()
+                await pilot.pause()
+                await pilot.pause()
+            self.assertEqual(recompose.call_count, 1)
 
 
 def _quick_deploy_model(*, mtp: bool) -> "QuickDeployModel":
