@@ -273,7 +273,7 @@ class ManageLiveMetricsIntegrationTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNotNone(stored)
                 assert stored is not None
                 self.assertEqual(stored.status, "healthy")
-                detail = str(screen.query_one("#manage-selection-detail", Static).renderable)
+                detail = str(screen.query_one("#manage-selection-detail", Static).content)
                 self.assertIn("Healthy", detail)
                 self.assertIn("2 running", detail)
                 self.assertIn("KV 42%", detail)

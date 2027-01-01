@@ -78,11 +78,11 @@ class StaleRefreshTests(unittest.IsolatedAsyncioTestCase):
             await screen.workers.wait_for_complete()
             await pilot.pause()
             status = screen.query_one("#manage-status", Static)
-            self.assertIn("Refreshing", str(status.renderable))
-            self.assertIn("cached", str(status.renderable))
+            self.assertIn("Refreshing", str(status.content))
+            self.assertIn("cached", str(status.content))
             next_index = (screen._refresh_spinner_index + 1) % len(SUMMARY_SPINNER_FRAMES)
             screen._tick_refresh_spinner()
-            self.assertIn(SUMMARY_SPINNER_FRAMES[next_index], str(status.renderable))
+            self.assertIn(SUMMARY_SPINNER_FRAMES[next_index], str(status.content))
 
             # The live pass clears the refreshing state.
             screen.post_message(EndpointsLoaded(rows=[row], is_stale=False))
@@ -90,8 +90,8 @@ class StaleRefreshTests(unittest.IsolatedAsyncioTestCase):
             await screen.workers.wait_for_complete()
             await pilot.pause()
             status = screen.query_one("#manage-status", Static)
-            self.assertNotIn("Refreshing", str(status.renderable))
-            self.assertIn("1 endpoint", str(status.renderable))
+            self.assertNotIn("Refreshing", str(status.content))
+            self.assertIn("1 endpoint", str(status.content))
             final_index = screen._refresh_spinner_index
             screen._tick_refresh_spinner()
             self.assertEqual(screen._refresh_spinner_index, final_index)
@@ -124,7 +124,7 @@ class StaleRefreshTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             self.assertFalse(screen._refresh_inflight)
             status = screen.query_one("#manage-status", Static)
-            self.assertIn("failed", str(status.renderable).lower())
+            self.assertIn("failed", str(status.content).lower())
 
 
 class PassiveLabelTests(unittest.TestCase):
@@ -236,7 +236,7 @@ class ExplicitLiveFetchTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(cached.serving.total_tokens, total_before)
                 assert cached.live_metrics_error is not None
                 detail = screen.query_one("#manage-selection-detail", Static)
-                self.assertIn("did not return metrics", str(detail.renderable))
+                self.assertIn("did not return metrics", str(detail.content))
 
 
 class RuntimeTrackerTests(unittest.TestCase):

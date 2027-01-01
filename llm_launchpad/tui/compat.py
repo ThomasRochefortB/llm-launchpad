@@ -33,7 +33,19 @@ def highlighted_option(option_list: OptionList) -> Option | None:
 
 
 def static_content(static: Static) -> Any:
-    """Return what a ``Static`` was last given to display."""
+    """Return what a ``Static`` was last given to display.
+
+    Textual 8 exposes this natively as ``Static.content``; older releases kept
+    it on ``_content``. ``install()`` may also install this function as the
+    ``content`` property on older Textual, so avoid recursing through our own
+    patch.
+    """
+    descriptor = getattr(type(static), "content", None)
+    if not (isinstance(descriptor, property) and descriptor.fget is static_content):
+        try:
+            return static.content
+        except AttributeError:
+            pass
     return getattr(static, "_content", "")
 
 

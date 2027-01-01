@@ -761,8 +761,8 @@ class InfraSortBasisTests(unittest.IsolatedAsyncioTestCase):
                 )
                 await screen.workers.wait_for_complete()
                 await pilot.pause()
-                status = str(screen.query_one("#fast-deploy-status", Static).renderable)
-                detail = str(screen.query_one("#fast-deploy-detail", Static).renderable)
+                status = str(screen.query_one("#fast-deploy-status", Static).content)
+                detail = str(screen.query_one("#fast-deploy-detail", Static).content)
 
         assert "Sorted by" not in status
         assert "Workday 8h" not in status

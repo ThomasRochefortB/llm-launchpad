@@ -77,47 +77,47 @@ Run `uv run python scripts/generate_cli_reference.py` after changing a command.
 │ --help                      <bool>  Show this message and exit.                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭─ Commands ───────────────────────────────────────────────────────────────────────────────────────╮
-│ tui                Interactive terminal UI for deploying and managing LLM backends.              │
-│ doctor             Check local prerequisites and print a fix hint for each failure.              │
-│ gpu-types          Fetch Modal GPU type values from the Modal docs page.                         │
-│ llamacpp-support   List supported llama.cpp architectures or preflight one GGUF repo.            │
-│ offers             List Prime availability or verified on-demand Vast rentals.                   │
-│ deploy             Deploy a server to Modal, Prime Intellect, or Vast.ai.                        │
-│ warmup             Cold start the container by probing the server.                               │
-│ up                 Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway. │
-│ run                Run a command against a model (reusing active or ephemeral deploy with        │
-│                    guaranteed teardown).                                                         │
-│ smoke              Verify chat streaming, Anthropic translation, count_tokens, Responses API,    │
-│                    and tool calling.                                                             │
-│ compare            Compare two or more active gateway models side by side on speed, $/1M, and    │
-│                    output.                                                                       │
-│ down               Stop a deployment by alias, report session spend, and optionally delete       │
-│                    storage.                                                                      │
-│ discover           Browse top open-weight models ranked by the Artificial Analysis Intelligence  │
-│                    Index.                                                                        │
-│ connect            Connect Claude Code, OpenCode, Codex, Cursor, Cline, or Aider once to the     │
-│                    local gateway.                                                                │
-│ env                Print shell exports (`eval "$(launchpad env)"`) pointing SDKs at the local    │
-│                    gateway.                                                                      │
-│ chat               Chat with or smoke-test any served model directly from your terminal.         │
-│ ps                 Show active endpoints registered on the local gateway with live tok/s and     │
-│                    spend.                                                                        │
-│ list               List launchpad deployments for a compute provider.                            │
-│ status             Check endpoint readiness.                                                     │
-│ bench              Run the built-in concurrent streaming benchmark against an endpoint.          │
-│ benchmark          Run the built-in concurrent streaming benchmark against an endpoint.          │
-│ logs               Show logs for a deployed backend.                                             │
-│ stop               Stop a deployed backend app. Storage consequences differ by provider.         │
-│ switch             Switch model and optionally redeploy.                                         │
-│ opencode           OpenCode integration commands.                                                │
-│ vast-auth          Manage Vast.ai credentials for offer discovery.                               │
-│ vast               Manage local SSH connections to Vast rentals.                                 │
-│ prime-auth         Manage Prime Intellect credentials.                                           │
-│ prime-disks        Inspect and remove persistent Prime cache disks.                              │
-│ prime-inference    Manage dedicated Prime inference endpoints.                                   │
-│ jobs               Inspect and control background deployment jobs.                               │
-│ proxy              Manage the local OpenAI & Anthropic token gateway daemon.                     │
-│ alias              Manage logical role aliases (e.g. 'coder' -> target model) and fallbacks.     │
+│ tui               Interactive terminal UI for deploying and managing LLM backends.               │
+│ doctor            Check local prerequisites and print a fix hint for each failure.               │
+│ gpu-types         Fetch Modal GPU type values from the Modal docs page.                          │
+│ llamacpp-support  List supported llama.cpp architectures or preflight one GGUF repo.             │
+│ offers            List Prime availability or verified on-demand Vast rentals.                    │
+│ deploy            Deploy a server to Modal, Prime Intellect, or Vast.ai.                         │
+│ warmup            Cold start the container by probing the server.                                │
+│ up                Plan, deploy, verify, and attach ANY Hugging Face model to the local gateway.  │
+│ run               Run a command against a model (reusing active or ephemeral deploy with         │
+│                   guaranteed teardown).                                                          │
+│ smoke             Verify chat streaming, Anthropic translation, count_tokens, Responses API, and │
+│                   tool calling.                                                                  │
+│ compare           Compare two or more active gateway models side by side on speed, $/1M, and     │
+│                   output.                                                                        │
+│ down              Stop a deployment by alias, report session spend, and optionally delete        │
+│                   storage.                                                                       │
+│ discover          Browse top open-weight models ranked by the Artificial Analysis Intelligence   │
+│                   Index.                                                                         │
+│ connect           Connect Claude Code, OpenCode, Codex, Cursor, Cline, or Aider once to the      │
+│                   local gateway.                                                                 │
+│ env               Print shell exports (`eval "$(launchpad env)"`) pointing SDKs at the local     │
+│                   gateway.                                                                       │
+│ chat              Chat with or smoke-test any served model directly from your terminal.          │
+│ ps                Show active endpoints registered on the local gateway with live tok/s and      │
+│                   spend.                                                                         │
+│ list              List launchpad deployments for a compute provider.                             │
+│ status            Check endpoint readiness.                                                      │
+│ bench             Run the built-in concurrent streaming benchmark against an endpoint.           │
+│ benchmark         Run the built-in concurrent streaming benchmark against an endpoint.           │
+│ logs              Show logs for a deployed backend.                                              │
+│ stop              Stop a deployed backend app. Storage consequences differ by provider.          │
+│ switch            Switch model and optionally redeploy.                                          │
+│ opencode          OpenCode integration commands.                                                 │
+│ vast-auth         Manage Vast.ai credentials for offer discovery.                                │
+│ vast              Manage local SSH connections to Vast rentals.                                  │
+│ prime-auth        Manage Prime Intellect credentials.                                            │
+│ prime-disks       Inspect and remove persistent Prime cache disks.                               │
+│ prime-inference   Manage dedicated Prime inference endpoints.                                    │
+│ jobs              Inspect and control background deployment jobs.                                │
+│ proxy             Manage the local OpenAI & Anthropic token gateway daemon.                      │
+│ alias             Manage logical role aliases (e.g. 'coder' -> target model) and fallbacks.      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ```
 

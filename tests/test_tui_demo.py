@@ -34,7 +34,7 @@ class DemoTuiAppTests(unittest.IsolatedAsyncioTestCase):
             table = screen.query_one("#manage-endpoint-table", AdaptiveDataTable)
             # 3 active demo rows (Prime running, Modal ready, Vast starting); 1 stopped hidden.
             self.assertEqual(table.row_count, 3)
-            status = str(screen.query_one("#manage-status", Static).renderable)
+            status = str(screen.query_one("#manage-status", Static).content)
             self.assertIn("3 endpoints", status)
             self.assertIn("1 stopped hidden", status)
 
@@ -77,7 +77,7 @@ class DemoTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
             await app.screen.workers.wait_for_complete()
             await pilot.pause()
-            detail = str(app.screen.query_one("#manage-selection-detail", Static).renderable)
+            detail = str(app.screen.query_one("#manage-selection-detail", Static).content)
             self.assertIn("65K tokens served", detail)
 
             # Check status probes the fake Modal endpoint and marks it Healthy on return.
@@ -95,7 +95,7 @@ class DemoTuiAppTests(unittest.IsolatedAsyncioTestCase):
             await app.workers.wait_for_complete()
             await pilot.pause()
             detail_after_status = str(
-                app.screen.query_one("#manage-selection-detail", Static).renderable
+                app.screen.query_one("#manage-selection-detail", Static).content
             )
             self.assertIn("Healthy", detail_after_status)
 

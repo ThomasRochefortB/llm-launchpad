@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import unittest
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -89,16 +90,14 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
             await pilot.pause()
 
             self.assertFalse(screen.has_class("viewport-narrow"))
-            await pilot.resize_terminal(50, 18)
-            await pilot.pause()
+            await self._resize_and_settle(pilot, screen, 50, 18)
             self.assertTrue(screen.has_class("viewport-narrow"))
             self.assertTrue(screen.has_class("viewport-compact"))
             self.assertTrue(screen.has_class("viewport-minimal"))
             self.assertTrue(screen.has_class("viewport-short"))
             self.assertEqual(field.value, "777")
 
-            await pilot.resize_terminal(39, 12)
-            await pilot.pause()
+            await self._resize_and_settle(pilot, screen, 39, 12)
             overlay = screen.query_one("#minimum-size-overlay", Static)
             self.assertTrue(screen.has_class("viewport-too-small"))
             self.assertTrue(overlay.display)
@@ -107,8 +106,7 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
 
             await pilot.press("x")
             self.assertEqual(field.value, "777")
-            await pilot.resize_terminal(140, 45)
-            await pilot.pause()
+            await self._resize_and_settle(pilot, screen, 140, 45)
             self.assertFalse(screen.has_class("viewport-too-small"))
             self.assertFalse(overlay.display)
             self.assertIs(screen.focused, field)
@@ -188,7 +186,7 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.press("escape")
                 for size in ((80, 24), (50, 35), (40, 12), (140, 45)):
                     with self.subTest(size=size):
-                        await pilot.resize_terminal(*size)
+                        await self._resize_and_settle(pilot, screen, *size)
                         self.assertTrue(summary.display)
                         self.assertFalse(screen.query("#home-details-billing"))
                         self.assertTrue(screen.find_widget(summary).clip.contains_region(summary.region))
@@ -300,6 +298,21 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
             StorageDeleteConfirmScreen(_sample_snapshot().llamacpp_models[0])
         )
 
+    async def _resize_and_settle(self, pilot, screen: Screen, width: int, height: int) -> None:
+        """Resize and wait for Textual 8's debounced App._on_resize to land."""
+        await pilot.resize_terminal(width, height)
+        # Textual 8 debounces App._on_resize by 1/120s before forwarding the
+        # Resize event to the screen; wait for the screen to adopt the new
+        # size rather than racing that timer with a single pause.
+        for _ in range(100):
+            if (screen.region.width, screen.region.height) == (width, height):
+                break
+            await asyncio.sleep(0.01)
+            await pilot.pause()
+        else:
+            self.fail(f"screen did not resize to {width}x{height}")
+        await pilot.pause()
+
     async def _assert_screen_fits_supported_viewports(
         self,
         screen: Screen,
@@ -384,7 +397,7 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
                             continue
                         with self.subTest(screen=type(screen).__name__, size=(width, height)):
                             if index:
-                                await pilot.resize_terminal(width, height)
+                                await self._resize_and_settle(pilot, screen, width, height)
                             self.assertEqual(screen.region.width, width)
                             self.assertEqual(screen.region.height, height)
                             self.assertFalse(screen.has_class("viewport-too-small"))
@@ -430,8 +443,7 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
                 action_list.highlighted = 2
                 selected_id = str(action_list.highlighted_option.id)
 
-                await pilot.resize_terminal(50, 35)
-                await pilot.pause()
+                await self._resize_and_settle(pilot, screen, 50, 35)
 
                 self.assertEqual(str(action_list.highlighted_option.id), selected_id)
                 self.assertIn("Manage", str(action_list.highlighted_option.prompt))
@@ -456,8 +468,7 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(summary.region.y - actions.region.bottom, 2)
                 self.assertLess(summary.region.y, screen.region.height // 2)
 
-                await pilot.resize_terminal(55, 18)
-                await pilot.pause()
+                await self._resize_and_settle(pilot, screen, 55, 18)
                 self.assertFalse(footer.display)
 
 

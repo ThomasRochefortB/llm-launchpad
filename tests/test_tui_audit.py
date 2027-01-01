@@ -41,6 +41,13 @@ class TuiAuditInteractionTests(unittest.IsolatedAsyncioTestCase):
             await pilot.press("ctrl+d")
             self.assertIsNone(app.deployed_config)
             await pilot.resize_terminal(80, 24)
+            # Textual 8 debounces App._on_resize by 1/120s before forwarding
+            # the Resize event to the screen; wait for the size gate to lift.
+            for _ in range(100):
+                if not screen.has_class("viewport-too-small"):
+                    break
+                await pilot.pause(0.01)
+            await pilot.pause()
             await pilot.press("ctrl+d")
             self.assertIsNotNone(app.deployed_config)
 

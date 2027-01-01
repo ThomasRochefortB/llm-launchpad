@@ -176,7 +176,7 @@ class StorageScreenTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(str(table.get_cell_at(Coordinate(1, 4))), "$0.00/mo")
 
             status = screen.query_one("#storage-status", Static)
-            rendered_status = str(status.renderable)
+            rendered_status = str(status.content)
             self.assertIn("5.0 GiB cached", rendered_status)
             # Nothing is billable inside the free tier, so the arithmetic that
             # would say "0.00 GiB billable past 1 TiB free" is left out.
@@ -220,7 +220,7 @@ class StorageScreenTests(unittest.IsolatedAsyncioTestCase):
             # 1200 GiB total -> 176 GiB billable ($15.84/mo); 2/3 ($10.56) and 1/3 ($5.28).
             self.assertEqual(str(table.get_cell_at(Coordinate(0, cost_col))), "$10.56/mo")
             self.assertEqual(str(table.get_cell_at(Coordinate(1, cost_col))), "$5.28/mo")
-            detail = str(screen.query_one("#storage-detail", Static).renderable)
+            detail = str(screen.query_one("#storage-detail", Static).content)
             self.assertIn("deleting saves $15.84/mo", detail)
 
     async def test_stale_storage_loaded_renders_rows_immediately_with_refreshing_indicator(self) -> None:

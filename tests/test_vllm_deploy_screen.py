@@ -1113,7 +1113,7 @@ class VllmDeployFormPolishTests(unittest.IsolatedAsyncioTestCase):
             screen.query_one("#gpu-count-vllm", Input).value = "4"
             await pilot.pause()
 
-            markup = str(screen.query_one("#vllm-cost-preview", Static).renderable)
+            markup = str(screen.query_one("#vllm-cost-preview", Static).content)
             self.assertIn("$10.00/hr", markup)
             self.assertIn("4 x $2.50/hr/GPU", markup)
 
