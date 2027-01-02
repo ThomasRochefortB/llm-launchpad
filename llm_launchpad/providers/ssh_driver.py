@@ -109,8 +109,25 @@ class SshContainerDriver:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SshDriverError(f"SSH command to {self.target.target} failed: {exc}") from None
         if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip().splitlines()
-            summary = err[-1][:240] if err else f"exit code {proc.returncode}"
+            streams = [
+                stream.strip()
+                for stream in (proc.stderr, proc.stdout)
+                if isinstance(stream, str) and stream.strip()
+            ]
+            lines = [
+                line.strip()
+                for line in "\n".join(streams).splitlines()
+                if line.strip()
+            ]
+            missing_lines = [
+                line
+                for line in lines
+                if "no such container" in line.casefold() or "no such object" in line.casefold()
+            ]
+            if missing_lines:
+                summary = missing_lines[-1][:240]
+            else:
+                summary = lines[-1][:240] if lines else f"exit code {proc.returncode}"
             raise SshDriverError(f"SSH command on {self.target.target} failed: {summary}")
         return proc.stdout
 
@@ -172,7 +189,16 @@ class SshContainerDriver:
     def stop_container(self, container_name: str) -> None:
         docker = shlex.quote(self.target.docker_bin)
         name_q = shlex.quote(container_name)
-        self.run(f"{docker} rm -f {name_q} >/dev/null 2>&1 || true", timeout=30)
+        try:
+            self.run(f"{docker} rm -f {name_q} 2>&1", timeout=30)
+        except SshDriverError as exc:
+            # A container that already exited under --rm reports "No such
+            # container"; that confirms absence. Propagate every other failure
+            # so callers keep the deployment record for a retry.
+            message = str(exc).casefold()
+            if "no such container" in message or "no such object" in message:
+                return
+            raise
 
     def container_logs(self, container_name: str, *, tail: int = 80) -> str:
         docker = shlex.quote(self.target.docker_bin)
@@ -211,10 +237,30 @@ class SshContainerDriver:
         sock = self.control_socket
         if sock is None or not sock.exists():
             return
-        subprocess.run(
-            [*self.base_ssh_args(), "-S", str(sock), "-O", "exit", self.target.target],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
+        try:
+            result = subprocess.run(
+                [*self.base_ssh_args(), "-S", str(sock), "-O", "exit", self.target.target],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise SshDriverError(f"Failed to close SSH tunnel to {self.target.target}: {exc}") from None
+        returncode = result.returncode if isinstance(result.returncode, int) else 0
+        if returncode != 0:
+            raw_detail = result.stderr or result.stdout or ""
+            detail = raw_detail.strip() if isinstance(raw_detail, str) else ""
+            lowered = detail.casefold()
+            already_closed = any(
+                marker in lowered
+                for marker in (
+                    "no such file",
+                    "connection refused",
+                    "master is dead",
+                    "control socket connect",
+                )
+            )
+            if not already_closed:
+                summary = detail[:240] if detail else f"exit code {returncode}"
+                raise SshDriverError(f"Failed to close SSH tunnel to {self.target.target}: {summary}")
         sock.unlink(missing_ok=True)

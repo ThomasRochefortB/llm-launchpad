@@ -207,21 +207,147 @@ def probe_local_compute() -> LocalComputeInfo | None:
     return None
 
 
+def _local_container_logs(docker_bin: str, container_name: str, *, tail: int = 40) -> str:
+    try:
+        res = subprocess.run(
+            [docker_bin, "logs", "--tail", str(max(1, int(tail))), container_name],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    stdout = res.stdout if isinstance(res.stdout, str) else ""
+    stderr = res.stderr if isinstance(res.stderr, str) else ""
+    return stdout + stderr
+
+
+def _local_container_failure(docker_bin: str, container_name: str) -> str | None:
+    """Return a failure description when the local Docker container is confirmed dead."""
+    try:
+        res = subprocess.run(
+            [docker_bin, "inspect", "--format", "{{.State.Status}}|{{.State.ExitCode}}", container_name],
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        # A timeout or local exec error is an indeterminate probe, not proof
+        # that the container died; keep polling until the readiness deadline.
+        return None
+    returncode = res.returncode if isinstance(res.returncode, int) else 0
+    if returncode != 0:
+        stderr = res.stderr.strip() if isinstance(res.stderr, str) else ""
+        stdout = res.stdout.strip() if isinstance(res.stdout, str) else ""
+        detail = "\n".join(part for part in (stderr, stdout) if part)
+        if not _docker_reports_container_absent(detail):
+            # Docker daemon unavailable, permission failure, etc. is transient.
+            return None
+        reason = f" ({detail[:200]})" if detail else ""
+        message = f"Local container {container_name!r} exited or was removed before becoming ready{reason}."
+    else:
+        raw = res.stdout.strip() if isinstance(res.stdout, str) else ""
+        state, _, exit_text = raw.partition("|")
+        state = state.strip().lower()
+        if state not in {"exited", "dead", "oomkilled", "removing", "stopped"}:
+            return None
+        exit_code = exit_text.strip() or "unknown"
+        message = (
+            f"Local container {container_name!r} is {state} "
+            f"(exit code {exit_code}) before becoming ready."
+        )
+    logs = _local_container_logs(docker_bin, container_name, tail=40).strip()
+    if logs:
+        message += f" Recent logs:\n{logs}"
+    return message
+
+
 def _wait_local_ready(
     base_url: str,
     api_key: str,
     *,
     timeout_seconds: int = 600,
     proc: subprocess.Popen[Any] | None = None,
+    container_name: str | None = None,
+    docker_bin: str | None = None,
 ) -> bool:
     deadline = time.monotonic() + max(5, timeout_seconds)
+    resolved_docker = docker_bin or shutil.which("docker") or "docker"
     while time.monotonic() < deadline:
         if proc is not None and proc.poll() is not None:
             return False
         if authenticated_endpoint_ready(base_url, api_key):
             return True
+        if container_name:
+            failure = _local_container_failure(resolved_docker, container_name)
+            if failure is not None:
+                raise RuntimeError(failure)
         time.sleep(1.0)
     return False
+
+
+def _process_state(pid: int) -> str | None:
+    """Return the single-letter process state, or None when unreadable."""
+    try:
+        text = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        text = ""
+    if text:
+        end = text.rfind(")")
+        if end != -1:
+            fields = text[end + 1 :].split()
+            if fields and fields[0]:
+                return fields[0][0].upper()
+    try:
+        res = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "stat="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    returncode = res.returncode if isinstance(res.returncode, int) else 0
+    if returncode != 0:
+        return None
+    stdout = res.stdout if isinstance(res.stdout, str) else ""
+    state = stdout.strip()
+    return state[0].upper() if state else None
+
+
+def _process_argv(pid: int) -> tuple[str, ...] | None:
+    """Return argv for pid when the OS exposes it."""
+    try:
+        raw = Path(f"/proc/{pid}/cmdline").read_bytes()
+    except OSError:
+        raw = b""
+    if raw:
+        parts = [part.decode("utf-8", errors="replace") for part in raw.split(b"\x00")]
+        while parts and not parts[-1]:
+            parts.pop()
+        if parts:
+            return tuple(parts)
+    try:
+        res = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    returncode = res.returncode if isinstance(res.returncode, int) else 0
+    if returncode != 0:
+        return None
+    stdout = res.stdout if isinstance(res.stdout, str) else ""
+    command = stdout.strip()
+    if not command:
+        return None
+    try:
+        argv = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    return tuple(argv) if argv else None
 
 
 def _is_pid_running(pid: int | None) -> bool:
@@ -229,29 +355,159 @@ def _is_pid_running(pid: int | None) -> bool:
         return False
     try:
         os.kill(pid, 0)
-        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
     except OSError:
         return False
+    # A zombie still accepts signal 0 but has already exited; treat it as not
+    # running so stop never fails waiting on an unreaped child.
+    return _process_state(pid) not in {"Z", "X"}
+
+
+def _docker_reports_container_absent(output: str) -> bool:
+    text = output.casefold()
+    return "no such container" in text or "no such object" in text
+
+
+def _runner_identity_spec(record: LocalDeploymentRecord) -> tuple[set[str], tuple[str, ...]]:
+    runner = record.runner.strip().casefold()
+    if not runner:
+        return set(), ()
+    basenames = {runner}
+    modules: list[str] = []
+    if "llama" in runner:
+        basenames.update({"llama-server", "llama_server"})
+        modules.extend(("llama_server", "llama_cpp"))
+    if "vllm" in runner:
+        basenames.add("vllm")
+        modules.append("vllm")
+    if "mlx" in runner:
+        basenames.update({"mlx-lm", "mlx_lm", "mlx_lm.server", "mlx-lm.server"})
+        modules.append("mlx_lm")
+    return basenames, tuple(dict.fromkeys(modules))
+
+
+def _is_python_executable(executable: str) -> bool:
+    name = Path(executable).name.casefold()
+    return name.startswith("python") or name.startswith("pypy")
+
+
+def _python_module_target(argv: tuple[str, ...]) -> str | None:
+    """Return the explicit ``-m`` module before any script/``-c`` argument."""
+    if len(argv) < 2:
+        return None
+    index = 1
+    while index < len(argv):
+        token = argv[index]
+        if token == "-m":
+            return argv[index + 1].casefold() if index + 1 < len(argv) else None
+        if token.startswith("-m") and len(token) > 2 and not token.startswith("--"):
+            return token[2:].casefold()
+        if token == "-c" or (token.startswith("-c") and len(token) > 2):
+            return None
+        if token in {"-X", "-W", "-Q"}:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        return None
+    return None
+
+
+def _local_process_identity(record: LocalDeploymentRecord) -> bool | None:
+    """Return True for the recorded runner, False for a recycled PID, None if unreadable."""
+    pid = record.pid
+    if pid is None or pid <= 0:
+        return False
+    argv = _process_argv(pid)
+    if argv is None or not argv[0]:
+        return None
+    basenames, modules = _runner_identity_spec(record)
+    if not basenames and not modules:
+        return None
+    executable = argv[0]
+    if Path(executable).name.casefold() in basenames:
+        return True
+    if _is_python_executable(executable):
+        module = _python_module_target(argv)
+        if module is not None and any(
+            module == expected or module.startswith(f"{expected}.") for expected in modules
+        ):
+            return True
+    return False
 
 
 def _stop_existing_record(record: LocalDeploymentRecord) -> None:
     if record.runner == "docker" and record.container_name:
         docker_bin = shutil.which("docker") or "docker"
-        subprocess.run([docker_bin, "rm", "-f", record.container_name], capture_output=True, text=True, timeout=20)
-        return
-    if record.pid and _is_pid_running(record.pid):
         try:
-            os.kill(record.pid, signal.SIGTERM)
-        except OSError:
+            res = subprocess.run(
+                [docker_bin, "rm", "-f", record.container_name],
+                capture_output=True,
+                text=True,
+                timeout=20,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(
+                f"Failed to stop local container {record.container_name!r}: {exc}"
+            ) from exc
+        returncode = res.returncode if isinstance(res.returncode, int) else 0
+        if returncode != 0:
+            stdout = res.stdout if isinstance(res.stdout, str) else ""
+            stderr = res.stderr if isinstance(res.stderr, str) else ""
+            output = f"{stdout}\n{stderr}"
+            # Docker returns non-zero when --rm already removed an exited container.
+            # Confirmed absence is success; every other failure must keep the record.
+            if not _docker_reports_container_absent(output):
+                detail = output.strip()[:300] or f"exit code {returncode}"
+                raise RuntimeError(f"Failed to stop local container {record.container_name!r}: {detail}")
+        return
+    pid = record.pid
+    if pid is None or pid <= 0 or not _is_pid_running(pid):
+        return
+    identity = _local_process_identity(record)
+    if identity is False:
+        # The recorded server is gone and the PID now belongs to something else.
+        return
+    if identity is None:
+        if not _is_pid_running(pid):
             return
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and _is_pid_running(record.pid):
+        raise RuntimeError(
+            f"Refusing to stop local process {pid}: could not verify it is {record.runner!r}."
+        )
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    except OSError as exc:
+        raise RuntimeError(f"Failed to stop local process {pid}: {exc}") from exc
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline and _is_pid_running(pid):
+        time.sleep(0.1)
+    if _is_pid_running(pid):
+        identity = _local_process_identity(record)
+        if identity is False:
+            return
+        if identity is None:
+            if not _is_pid_running(pid):
+                return
+            raise RuntimeError(
+                f"Refusing to kill local process {pid}: could not verify it is {record.runner!r}."
+            )
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            return
+        except OSError as exc:
+            raise RuntimeError(f"Failed to kill local process {pid}: {exc}") from exc
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline and _is_pid_running(pid):
             time.sleep(0.1)
-        if _is_pid_running(record.pid):
-            try:
-                os.kill(record.pid, signal.SIGKILL)
-            except OSError:
-                pass
+        if _is_pid_running(pid):
+            raise RuntimeError(f"Local process {pid} did not exit after SIGKILL.")
 
 
 def deploy_local_host(
@@ -485,12 +741,22 @@ def deploy_local_host(
     )
     try:
         emit(f"Waiting for local '{alias}' to become ready at {base_url}...")
-        if not _wait_local_ready(base_url, api_key, timeout_seconds=readiness_timeout_seconds, proc=proc):
+        if not _wait_local_ready(
+            base_url,
+            api_key,
+            timeout_seconds=readiness_timeout_seconds,
+            proc=proc,
+            container_name=container_name,
+            docker_bin=docker_bin if container_name else None,
+        ):
             recent = logs_local_deployment(alias, tail=40, record_override=record)
             raise RuntimeError(f"Local endpoint '{alias}' did not become ready in time. Recent logs:\n{recent}")
     except BaseException:
         if proc is None:
-            _stop_existing_record(record)
+            try:
+                _stop_existing_record(record)
+            except Exception:
+                pass
         elif proc.poll() is None:
             proc.terminate()
         raise
@@ -520,15 +786,18 @@ def deploy_local_host(
 
 
 def stop_local_deployment(alias: str, *, state_path: Path | None = None) -> bool:
-    """Stop a running local workstation deployment and clean up its record."""
+    """Stop a running local workstation deployment and clean up its record.
+
+    The persisted record is removed only after teardown succeeds (or the
+    container/process is confirmed absent) so a failed stop can be retried.
+    """
     records = _load_records(state_path)
-    record = records.pop(alias, None)
+    record = records.get(alias)
     if record is None:
         return False
-    try:
-        _stop_existing_record(record)
-    finally:
-        _save_records(records, state_path)
+    _stop_existing_record(record)
+    records.pop(alias, None)
+    _save_records(records, state_path)
     return True
 
 
