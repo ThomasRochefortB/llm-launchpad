@@ -31,6 +31,18 @@ def config(name: str, provider: ComputeProvider = ComputeProvider.MODAL) -> Depl
     )
 
 
+def _run_plain_failure_job() -> tuple[TuiApp, DeploymentJob]:
+    """Run one uncancelled failing deploy through the TUI job path."""
+    app = TuiApp()
+    job = DeploymentJob("job", config("plain-fail"), MonitorScreen())
+    app.deployment_jobs[job.id] = job
+    with patch.object(app._orchestrator, "deploy", return_value=iter([
+        OperationCompleteEvent(operation=OperationType.DEPLOY, success=False),
+    ])):
+        app._run_deployment_job(job)
+    return app, job
+
+
 class DeploymentTrackingTests(unittest.TestCase):
     def test_tail_drains_terminal_event_when_worker_finishes_between_reads(self) -> None:
         from llm_launchpad.core.job_store import JobStatus
@@ -172,15 +184,10 @@ class DeploymentTrackingTests(unittest.TestCase):
     def test_plain_failure_clears_this_jobs_own_recovery_record(self) -> None:
         # A failed deploy with no cancellation must resolve like any other
         # completion, not poison the endpoint until Manage is opened.
-        app = TuiApp()
-        job = DeploymentJob("job", config("plain-fail"), MonitorScreen())
-        app.deployment_jobs[job.id] = job
-        with patch.object(app._orchestrator, "deploy", return_value=iter([
-            OperationCompleteEvent(operation=OperationType.DEPLOY, success=False),
-        ])), patch(
+        with patch(
             "llm_launchpad.core.notifications.send_desktop_notification",
         ) as desktop_notify:
-            app._run_deployment_job(job)
+            _app, job = _run_plain_failure_job()
         desktop_notify.assert_called_once()
         self.assertEqual(load_in_flight(), ())
         self.assertTrue(job.finished.is_set())
@@ -418,9 +425,13 @@ class OperationsEmptyStateTests(unittest.IsolatedAsyncioTestCase):
 def test_plain_failure_regression_does_not_fire_real_osascript(
     desktop_notification_guard: Any,
 ) -> None:
-    """Running the plain-fail test must stay isolated from OS notifications."""
-    case = DeploymentTrackingTests("test_plain_failure_clears_this_jobs_own_recovery_record")
-    case.test_plain_failure_clears_this_jobs_own_recovery_record()
+    """The plain-fail scenario stays isolated from real OS notifications."""
+    with patch(
+        "llm_launchpad.core.notifications.send_desktop_notification",
+    ) as desktop_notify:
+        _app, job = _run_plain_failure_job()
+    desktop_notify.assert_called_once()
+    assert job.finished.is_set()
     assert desktop_notification_guard.blocked_commands == ()
 
 
@@ -429,20 +440,14 @@ def test_unisolated_plain_failure_scenario_is_blocked_by_desktop_notification_gu
 ) -> None:
     """If a test forgets to mock the sender, the guard must stop osascript."""
     desktop_notification_guard.permit_blocked_attempts()
-    app = TuiApp()
-    job = DeploymentJob("job", config("plain-fail"), MonitorScreen())
-    app.deployment_jobs[job.id] = job
     with (
-        patch.object(app._orchestrator, "deploy", return_value=iter([
-            OperationCompleteEvent(operation=OperationType.DEPLOY, success=False),
-        ])),
         patch("llm_launchpad.core.notifications.sys.platform", "darwin"),
         patch(
             "llm_launchpad.core.notifications.shutil.which",
             return_value="/usr/bin/osascript",
         ),
     ):
-        app._run_deployment_job(job)
+        _app, job = _run_plain_failure_job()
 
     attempts = desktop_notification_guard.blocked_commands
     assert len(attempts) == 1

@@ -110,6 +110,30 @@ def test_guard_blocks_notification_command_forms(desktop_notification_guard: Any
         ("true && osascript -e 'display notification hi'", {"shell": True}),
         ("env FOO=1 osascript -e 'display notification hi'", {"shell": True}),
         ("sudo osascript -e 'display notification hi'", {"shell": True}),
+        # shell=True with a sequence tokenizes args[0] as the shell command.
+        (["/usr/bin/osascript -e 'display notification hi'"], {"shell": True}),
+        (["env FOO=1 notify-send hi"], {"shell": True}),
+        # shell=False wrappers and combined shell flags.
+        (["/usr/bin/env", "osascript", "-e", 'display notification "hi"'], {}),
+        (["env", "FOO=1", "notify-send", "hi"], {}),
+        (["sudo", "-u", "root", "osascript", "-e", 'display notification "hi"'], {}),
+        (["nohup", "osascript", "-e", 'display notification "hi"'], {}),
+        (["timeout", "-k", "1s", "5s", "osascript", "-e", 'display notification "hi"'], {}),
+        (["sudo", "timeout", "5s", "env", "notify-send", "hi"], {}),
+        (["bash", "-lc", "osascript -e 'display notification hi'"], {}),
+        (["bash", "-ec", "notify-send hi"], {}),
+        (["sh", "-xc", "osascript -e 'display notification hi'"], {}),
+        (["zsh", "--command", "osascript -e 'display notification hi'"], {}),
+        (["bash", "-lc", "env notify-send hi"], {}),
+        # Backticks, $() substitutions and shell control-flow keywords.
+        ("echo `osascript -e 'display notification hi'`", {"shell": True}),
+        ('echo "$(osascript -e \'display notification hi\')"', {"shell": True}),
+        ("VALUE=$(notify-send hi); echo done", {"shell": True}),
+        ("echo $(echo $(osascript -e 'display notification hi'))", {"shell": True}),
+        ("if true; then osascript -e 'display notification hi'; fi", {"shell": True}),
+        ("for item in one two; do notify-send hi; done", {"shell": True}),
+        ("while true; do osascript -e 'display notification hi'; done", {"shell": True}),
+        ("if [ -n \"$DISPLAY\" ]; then\n  notify-send hi\nfi", {"shell": True}),
         (["helper", "-arg"], {"executable": "/usr/bin/osascript"}),
     ]
     for command, kwargs in commands:
@@ -117,6 +141,56 @@ def test_guard_blocks_notification_command_forms(desktop_notification_guard: Any
             subprocess.run(command, **kwargs)  # type: ignore[arg-type]
 
     assert len(desktop_notification_guard.blocked_commands) == len(commands)
+
+
+def test_guard_inspects_positional_executable_and_shell_arguments(
+    desktop_notification_guard: Any,
+) -> None:
+    desktop_notification_guard.permit_blocked_attempts()
+    executable_calls = [
+        lambda: subprocess.Popen(["helper"], -1, "/usr/bin/osascript"),
+        lambda: subprocess.run(["helper"], -1, "/usr/bin/osascript"),
+        lambda: subprocess.call(["helper"], -1, "/usr/bin/osascript"),
+        lambda: subprocess.check_call(["helper"], -1, "/usr/bin/osascript"),
+        lambda: subprocess.check_output(["helper"], -1, "/usr/bin/osascript"),
+    ]
+    for call in executable_calls:
+        before = len(desktop_notification_guard.blocked_commands)
+        with pytest.raises(AssertionError, match="desktop notification"):
+            call()
+        attempts = desktop_notification_guard.blocked_commands
+        assert len(attempts) == before + 1
+        assert attempts[-1][0] == "/usr/bin/osascript"
+
+    shell_positional_calls = [
+        lambda: subprocess.Popen(
+            "osascript -e 'display notification hi'",
+            -1, None, None, None, None, None, None, True,
+        ),
+        lambda: subprocess.run(
+            "osascript -e 'display notification hi'",
+            -1, None, None, None, None, None, None, True,
+        ),
+        lambda: subprocess.call(
+            "osascript -e 'display notification hi'",
+            -1, None, None, None, None, None, None, True,
+        ),
+        lambda: subprocess.check_call(
+            "osascript -e 'display notification hi'",
+            -1, None, None, None, None, None, None, True,
+        ),
+        lambda: subprocess.check_output(
+            "osascript -e 'display notification hi'",
+            -1, None, None, None, None, None, None, True,
+        ),
+    ]
+    for call in shell_positional_calls:
+        before = len(desktop_notification_guard.blocked_commands)
+        with pytest.raises(AssertionError, match="desktop notification"):
+            call()
+        attempts = desktop_notification_guard.blocked_commands
+        assert len(attempts) == before + 1
+        assert attempts[-1][0] == "osascript"
 
 
 def test_guard_blocks_every_subprocess_entry_point(desktop_notification_guard: Any) -> None:
@@ -166,4 +240,32 @@ def test_guard_allows_normal_subprocesses_and_offline_provider_clis(
     )
     assert shell.returncode == 0
     assert shell.stdout == "osascript toast"
+
+    substitutions = subprocess.run(
+        'echo "$(printf sub)"; if true; then printf ok; fi; echo `printf tail`',
+        shell=True,
+        capture_output=True,
+        text=True,
+    )
+    assert substitutions.returncode == 0
+    assert "sub" in substitutions.stdout
+    assert "ok" in substitutions.stdout
+    assert "tail" in substitutions.stdout
+
+    literal = subprocess.run(
+        "printf '%s' '$(osascript -e \"ignored\")'",
+        shell=True,
+        capture_output=True,
+        text=True,
+    )
+    assert literal.returncode == 0
+    assert literal.stdout == '$(osascript -e "ignored")'
+
+    wrapped = subprocess.run(
+        ["bash", "-lc", "printf wrapped"],
+        capture_output=True,
+        text=True,
+    )
+    assert wrapped.returncode == 0
+    assert wrapped.stdout == "wrapped"
     assert desktop_notification_guard.blocked_commands == ()
