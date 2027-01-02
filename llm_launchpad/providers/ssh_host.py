@@ -29,6 +29,7 @@ from ..core.llamacpp_planner import (
 from ..core.runtime_resolver import runtime_definition
 from ..core.runtime_support import load_llamacpp_support_manifest
 from ..core.serving_runtime import (
+    projector_setup,
     speculative_draft_server_args,
     speculative_draft_setup,
     stage_pinned_gguf,
@@ -38,7 +39,12 @@ from ..core.tool_call_probe import verify_tool_calling
 from ..engines.sizer import ModelInspection
 from ..engines.spec import DeploySpec, SshHostConfig
 from ..protocol.enums import BackendType, ComputeProvider, SpeculativeDecodingMethod
-from ..protocol.models import DeploymentConfig, EndpointInfo
+from ..protocol.models import (
+    DeploymentConfig,
+    EndpointInfo,
+    ProjectorArtifact,
+    VisionCapabilities,
+)
 from .ssh_driver import SshContainerDriver, SshTarget, authenticated_endpoint_ready, is_loopback_port_open, pick_free_loopback_port
 
 SSH_STATE_PATH = SETTINGS_DIR / "ssh_deployments.json"
@@ -171,22 +177,98 @@ def probe_ssh_host_gpus(host_cfg: SshHostConfig) -> tuple[str, int, float] | Non
     return devices[0].name, len(devices), round(min_gib, 1)
 
 
+def _ssh_container_failure(driver: SshContainerDriver, container_name: str) -> str | None:
+    """Return a failure description only when the remote container is confirmed dead."""
+    docker = shlex.quote(driver.target.docker_bin)
+    name_q = shlex.quote(container_name)
+    inspect_format = "'{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}'"
+    try:
+        output = driver.run(
+            f"{docker} inspect --format {inspect_format} {name_q}",
+            timeout=20,
+        )
+    except Exception as exc:
+        message = str(exc).casefold()
+        if "no such container" not in message and "no such object" not in message:
+            # SSH timeouts, transport errors, and Docker daemon failures are
+            # indeterminate; keep polling until the readiness deadline.
+            return None
+        detail = "exited or was removed before becoming ready"
+    else:
+        raw = getattr(output, "stdout", output)
+        text = raw.strip() if isinstance(raw, str) else ""
+        if not text:
+            return None
+        fields = [field.strip() for field in text.splitlines()[0].split("|")]
+        state = fields[0].casefold() if fields else ""
+        if state not in {"exited", "dead", "oomkilled", "removing", "stopped"}:
+            return None
+        detail = f"is {state} before becoming ready"
+        if len(fields) > 1 and fields[1]:
+            detail += f" (exit code {fields[1]})"
+        if len(fields) > 2 and fields[2].casefold() == "true":
+            detail += " (OOM killed)"
+    logs = ""
+    try:
+        logs = driver.container_logs(container_name, tail=40)
+    except Exception:
+        logs = ""
+    message = f"BYO-SSH container {container_name!r} {detail}."
+    if isinstance(logs, str) and logs.strip():
+        message += f" Recent logs:\n{logs.strip()}"
+    return message
+
+
 def _wait_endpoint_ready(
     base_url: str,
     api_key: str,
     *,
     timeout_seconds: int = 600,
     on_poll: Callable[[float], None] | None = None,
+    container_failure: Callable[[], str | None] | None = None,
 ) -> bool:
     started = time.monotonic()
     deadline = started + max(10, timeout_seconds)
     while time.monotonic() < deadline:
         if authenticated_endpoint_ready(base_url, api_key):
             return True
+        if container_failure is not None:
+            failure = container_failure()
+            if failure is not None:
+                raise RuntimeError(failure)
         if on_poll is not None:
             on_poll(time.monotonic() - started)
         time.sleep(2.0)
     return False
+
+
+def _stage_vision_projector(inspection: ModelInspection, spec: DeploySpec) -> tuple[str, str]:
+    filename = (inspection.projector_file or "").strip()
+    if not filename:
+        raise ValueError(
+            f"Vision is enabled for {inspection.repo_id!r} but no mmproj projector was resolved."
+        )
+    revision = (
+        inspection.gguf_artifact.revision
+        if inspection.gguf_artifact is not None
+        else (spec.revision or "main")
+    )
+    vision_config = DeploymentConfig(
+        backend=BackendType.LLAMACPP,
+        repo_id=inspection.repo_id,
+        quant=inspection.quant,
+        revision=revision,
+        vision=VisionCapabilities(
+            supported=True,
+            enabled=True,
+            projector=ProjectorArtifact(
+                repo_id=inspection.repo_id,
+                revision=revision,
+                filename=filename,
+            ),
+        ),
+    )
+    return projector_setup(vision_config, root="/root/.cache/llama.cpp")
 
 
 def deploy_ssh_host(
@@ -321,7 +403,11 @@ def deploy_ssh_host(
             alias,
             "--metrics",
         ]
-        if not inspection.vision_enabled:
+        projector_setup_text = ""
+        if inspection.vision_enabled:
+            projector_setup_text, projector_path = _stage_vision_projector(inspection, spec)
+            server_tail.extend(["--mmproj", projector_path])
+        else:
             server_tail.append("--no-mmproj")
         draft_setup = ""
         if inspection.speculative_decoding is not None:
@@ -359,12 +445,23 @@ def deploy_ssh_host(
                 inspection.gguf_artifact,
                 root="/root/.cache/llama.cpp",
             )
-            inner = setup + draft_setup + "exec " + shlex.join(["/app/llama-server", "--model", model_path, *server_tail])
+            inner = (
+                projector_setup_text
+                + setup
+                + draft_setup
+                + "exec "
+                + shlex.join(["/app/llama-server", "--model", model_path, *server_tail])
+            )
             entrypoint = "/bin/sh"
             cmd = ["-lc", inner]
-        elif draft_setup:
+        elif draft_setup or projector_setup_text:
             hf_ref = f"{inspection.repo_id}:{inspection.quant}" if inspection.quant else inspection.repo_id
-            inner = draft_setup + "exec " + shlex.join(["/app/llama-server", "-hf", hf_ref, *server_tail])
+            inner = (
+                projector_setup_text
+                + draft_setup
+                + "exec "
+                + shlex.join(["/app/llama-server", "-hf", hf_ref, *server_tail])
+            )
             entrypoint = "/bin/sh"
             cmd = ["-lc", inner]
         else:
@@ -396,14 +493,23 @@ def deploy_ssh_host(
         driver.open_tunnel(local_port=local_port, remote_port=remote_port)
         base_url = f"http://127.0.0.1:{local_port}"
         emit(f"Waiting for {alias} to become ready at {base_url}...")
-        if not _wait_endpoint_ready(base_url, api_key, timeout_seconds=readiness_timeout_seconds):
+        if not _wait_endpoint_ready(
+            base_url,
+            api_key,
+            timeout_seconds=readiness_timeout_seconds,
+            container_failure=lambda: _ssh_container_failure(driver, container_name),
+        ):
             logs = driver.container_logs(container_name, tail=40)
             raise RuntimeError(f"BYO-SSH endpoint did not become ready in time. Recent logs:\n{logs}")
     except BaseException:
         try:
             driver.stop_container(container_name)
-        finally:
+        except Exception:
+            pass
+        try:
             driver.close_tunnel()
+        except Exception:
+            pass
         raise
 
     if spec.verify_tools:
@@ -481,9 +587,13 @@ def stop_ssh_host_deployment(
     state_path: Path | None = None,
     control_root: Path | None = None,
 ) -> bool:
-    """Stop the remote container and close the SSH tunnel while preserving host weight cache."""
+    """Stop the remote container and close the SSH tunnel while preserving host weight cache.
+
+    The persisted record is retained until both container removal and tunnel
+    close succeed so a failed stop can be retried without losing ownership.
+    """
     records = _load_records(state_path)
-    record = records.pop(alias, None)
+    record = records.get(alias)
     if record is None:
         return False
     driver = _driver_for(
@@ -494,11 +604,20 @@ def stop_ssh_host_deployment(
         docker_bin=record.docker_bin,
         control_root=control_root,
     )
+    failure: Exception | None = None
     try:
         driver.stop_container(record.container_name)
-    finally:
+    except Exception as exc:
+        failure = exc
+    try:
         driver.close_tunnel()
-        _save_records(records, state_path)
+    except Exception as exc:
+        if failure is None:
+            failure = exc
+    if failure is not None:
+        raise failure
+    records.pop(alias, None)
+    _save_records(records, state_path)
     return True
 
 

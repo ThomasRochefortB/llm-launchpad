@@ -98,12 +98,14 @@ async def default_budget_exceeded_handler(route: GatewayRoute) -> None:
         if route.provider == "local":
             from ..providers.local_host import stop_local_deployment
 
-            stop_local_deployment(route.alias)
+            if not stop_local_deployment(route.alias):
+                raise RuntimeError(f"Could not stop local deployment {route.alias!r}: no record found.")
             return
         if route.provider == "ssh":
             from ..providers.ssh_host import stop_ssh_host_deployment
 
-            stop_ssh_host_deployment(route.alias)
+            if not stop_ssh_host_deployment(route.alias):
+                raise RuntimeError(f"Could not stop SSH deployment {route.alias!r}: no record found.")
             return
         if route.provider == "external":
             return

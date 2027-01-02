@@ -729,11 +729,25 @@ def run_down_command(
     if route.provider == "local":
         from ..providers.local_host import stop_local_deployment
 
-        stop_local_deployment(route.alias)
+        try:
+            stopped = stop_local_deployment(route.alias)
+        except Exception as exc:
+            typer.echo(f"Error: failed to stop '{route.alias}': {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        if not stopped:
+            typer.echo(f"Error: no local deployment record found for '{route.alias}'.", err=True)
+            raise typer.Exit(code=1)
     elif route.provider == "ssh":
         from ..providers.ssh_host import stop_ssh_host_deployment
 
-        stop_ssh_host_deployment(route.alias)
+        try:
+            stopped = stop_ssh_host_deployment(route.alias)
+        except Exception as exc:
+            typer.echo(f"Error: failed to stop '{route.alias}': {exc}", err=True)
+            raise typer.Exit(code=1) from exc
+        if not stopped:
+            typer.echo(f"Error: no SSH deployment record found for '{route.alias}'.", err=True)
+            raise typer.Exit(code=1)
     elif route.provider == "external":
         store.remove_route(route.alias)
         typer.echo(f"Removed external upstream route '{route.alias}'.")

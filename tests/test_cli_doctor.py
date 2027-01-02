@@ -223,11 +223,144 @@ class RunDoctorChecksTests(unittest.TestCase):
         ), mock.patch.object(
             doctor_module, "check_vast_readiness",
             return_value=_missing(ComputeProvider.VAST),
+        ), mock.patch(
+            "llm_launchpad.providers.local_host.probe_local_compute",
+            return_value=None,
+        ), mock.patch(
+            "llm_launchpad.engines.spec.GLOBAL_MANIFEST_PATH",
+            Path(tempfile.gettempdir()) / "llm_launchpad_missing_manifest.toml",
         ):
             checks = run_doctor_checks(settings_dir=Path(tempfile.gettempdir()))
         provider = next(check for check in checks if check.name == "Compute provider")
         self.assertFalse(provider.ok)
         self.assertTrue(provider.required)
+        self.assertEqual(doctor_exit_code(checks), 1)
+
+    def test_local_only_workstation_passes_compute_provider_check(self) -> None:
+        from llm_launchpad.providers.local_host import LocalComputeInfo
+
+        local = LocalComputeInfo(
+            accelerator="Apple Silicon",
+            count=1,
+            per_device_vram_gib=44.8,
+            runner="llama-server",
+            has_apple_silicon=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(
+                    doctor_module,
+                    "check_modal_readiness",
+                    return_value=_missing(ComputeProvider.MODAL),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_prime_readiness",
+                    return_value=_missing(ComputeProvider.PRIME),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_vast_readiness",
+                    return_value=_missing(ComputeProvider.VAST),
+                ),
+                mock.patch(
+                    "llm_launchpad.providers.local_host.probe_local_compute",
+                    return_value=local,
+                ),
+                mock.patch(
+                    "llm_launchpad.engines.spec.GLOBAL_MANIFEST_PATH",
+                    Path(tmp) / "missing-launchpad.toml",
+                ),
+            ):
+                checks = run_doctor_checks(settings_dir=Path(tmp))
+        provider = next(check for check in checks if check.name == "Compute provider")
+        self.assertTrue(provider.ok)
+        self.assertTrue(provider.required)
+        self.assertIn("Local", provider.detail)
+        local_check = next(check for check in checks if check.name == "Local compute")
+        self.assertTrue(local_check.ok)
+        self.assertEqual(doctor_exit_code(checks), 0)
+
+    def test_detected_but_unrunnable_local_compute_does_not_satisfy_provider_check(self) -> None:
+        from llm_launchpad.providers.local_host import LocalComputeInfo
+
+        local = LocalComputeInfo(
+            accelerator="RTX 4090",
+            count=1,
+            per_device_vram_gib=24.0,
+            runner="none",
+            has_nvidia=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(
+                    doctor_module,
+                    "check_modal_readiness",
+                    return_value=_missing(ComputeProvider.MODAL),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_prime_readiness",
+                    return_value=_missing(ComputeProvider.PRIME),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_vast_readiness",
+                    return_value=_missing(ComputeProvider.VAST),
+                ),
+                mock.patch(
+                    "llm_launchpad.providers.local_host.probe_local_compute",
+                    return_value=local,
+                ),
+                mock.patch(
+                    "llm_launchpad.engines.spec.GLOBAL_MANIFEST_PATH",
+                    Path(tmp) / "missing-launchpad.toml",
+                ),
+            ):
+                checks = run_doctor_checks(settings_dir=Path(tmp))
+        provider = next(check for check in checks if check.name == "Compute provider")
+        self.assertFalse(provider.ok)
+        self.assertEqual(doctor_exit_code(checks), 1)
+
+    def test_mlx_lm_only_local_compute_does_not_satisfy_provider_check(self) -> None:
+        from llm_launchpad.providers.local_host import LocalComputeInfo
+
+        local = LocalComputeInfo(
+            accelerator="Apple Silicon",
+            count=1,
+            per_device_vram_gib=44.8,
+            runner="mlx-lm",
+            has_apple_silicon=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(
+                    doctor_module,
+                    "check_modal_readiness",
+                    return_value=_missing(ComputeProvider.MODAL),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_prime_readiness",
+                    return_value=_missing(ComputeProvider.PRIME),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_vast_readiness",
+                    return_value=_missing(ComputeProvider.VAST),
+                ),
+                mock.patch(
+                    "llm_launchpad.providers.local_host.probe_local_compute",
+                    return_value=local,
+                ),
+                mock.patch(
+                    "llm_launchpad.engines.spec.GLOBAL_MANIFEST_PATH",
+                    Path(tmp) / "missing-launchpad.toml",
+                ),
+            ):
+                checks = run_doctor_checks(settings_dir=Path(tmp))
+        provider = next(check for check in checks if check.name == "Compute provider")
+        self.assertFalse(provider.ok)
         self.assertEqual(doctor_exit_code(checks), 1)
 
     def test_unwritable_state_dir_fails(self) -> None:

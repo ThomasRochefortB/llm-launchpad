@@ -109,6 +109,20 @@ def run_doctor_checks(
         vast_ok = vast_readiness.verified
         checks.append(DoctorCheck(name="Vast.ai auth", ok=ok, required=False, detail=detail, hint=hint))
 
+    try:
+        from ..providers.local_host import probe_local_compute
+
+        local_info = probe_local_compute()
+    except Exception:
+        local_info = None
+    # Only runners that deploy_local_host actually launches count here;
+    # mlx-lm is detected for display but has no local launch path yet.
+    local_available = (
+        local_info is not None
+        and local_info.runnable
+        and local_info.runner.strip().casefold() in {"llama-server", "docker"}
+    )
+
     configured = [
         name for name, available in (
             ("Modal", modal_available), ("Prime Intellect", prime_available), ("Vast.ai", vast_ok),
@@ -133,6 +147,8 @@ def run_doctor_checks(
                 detail=", ".join(ssh_host_names),
             )
         )
+    if local_available and local_info is not None:
+        configured.append(f"Local ({local_info.accelerator})")
 
     # Credentials that exist but are unverified still let the user into the TUI
     # for an explicit retry; doctor only promises verified access.
@@ -140,15 +156,13 @@ def run_doctor_checks(
         name="Compute provider",
         ok=bool(configured),
         detail=", ".join(configured) if configured else "none verified",
-        hint="authenticate one: modal setup | llm-launchpad prime-auth login | llm-launchpad vast-auth login | configure [providers.ssh.*] in launchpad.toml",
+        hint=(
+            "run locally (install llama-server or Docker with an NVIDIA GPU) or authenticate one: "
+            "modal setup | llm-launchpad prime-auth login | llm-launchpad vast-auth login | "
+            "configure [providers.ssh.*] in launchpad.toml"
+        ),
     ))
 
-    try:
-        from ..providers.local_host import probe_local_compute
-
-        local_info = probe_local_compute()
-    except Exception:
-        local_info = None
     if local_info is not None:
         local_detail = (
             f"{local_info.count}x {local_info.accelerator} ({local_info.per_device_vram_gib:.0f} GiB, runner={local_info.runner})"

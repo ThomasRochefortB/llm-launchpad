@@ -787,11 +787,17 @@ class Launchpad:
         if route.provider == "local":
             from .providers.local_host import stop_local_deployment
 
-            stop_local_deployment(route.alias)
+            if not stop_local_deployment(route.alias):
+                raise RuntimeError(
+                    f"Could not stop local deployment {route.alias!r}: no persisted deployment record found."
+                )
         elif route.provider == "ssh":
             from .providers.ssh_host import stop_ssh_host_deployment
 
-            stop_ssh_host_deployment(route.alias)
+            if not stop_ssh_host_deployment(route.alias):
+                raise RuntimeError(
+                    f"Could not stop SSH deployment {route.alias!r}: no persisted deployment record found."
+                )
         elif route.provider == "prime-inference":
             from .core.prime_inference import PrimeInference
 
