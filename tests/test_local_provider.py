@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -26,6 +29,8 @@ from llm_launchpad.protocol.enums import BackendType, ComputeProvider
 from llm_launchpad.providers.local_host import (
     LocalComputeInfo,
     LocalDeploymentRecord,
+    _is_pid_running,
+    _local_container_failure,
     deploy_local_host,
     list_local_deployments,
     logs_local_deployment,
@@ -251,11 +256,125 @@ class LocalProviderTests(unittest.TestCase):
             state_path.write_text(json.dumps({"entries": {"local-native": record.to_dict()}}), encoding="utf-8")
             with (
                 patch("llm_launchpad.providers.local_host._is_pid_running", return_value=True),
+                patch(
+                    "llm_launchpad.providers.local_host._process_command_line",
+                    return_value="llama-server -hf test/model",
+                ),
                 patch("llm_launchpad.providers.local_host.os.kill", side_effect=OSError("operation not permitted")),
             ):
                 with self.assertRaisesRegex(RuntimeError, "Failed to stop local process"):
                     stop_local_deployment("local-native", state_path=state_path)
             self.assertEqual([rec.alias for rec in list_local_deployments(state_path)], ["local-native"])
+
+    def test_stop_local_deployment_does_not_kill_recycled_unrelated_pid(self) -> None:
+        proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        try:
+            self.assertIsNone(proc.poll())
+            record = LocalDeploymentRecord(
+                alias="stale-native",
+                runner="llama-server",
+                pid=proc.pid,
+                container_name=None,
+                local_port=18082,
+                endpoint_api_key="key",
+                model_id="stale-native",
+                repo_id="test/model",
+                backend="llamacpp",
+                gpu_summary="1x Apple Silicon",
+                log_path="",
+                started_at=1.0,
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                state_path = Path(tmp) / "local_deployments.json"
+                state_path.write_text(
+                    json.dumps({"entries": {"stale-native": record.to_dict()}}),
+                    encoding="utf-8",
+                )
+                self.assertTrue(stop_local_deployment("stale-native", state_path=state_path))
+                self.assertEqual(list_local_deployments(state_path), [])
+            # The unrelated process must still be alive after the stale record is pruned.
+            self.assertIsNone(proc.poll())
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    def test_is_pid_running_treats_zombie_as_not_running(self) -> None:
+        child = subprocess.Popen([sys.executable, "-c", "pass"])
+        try:
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline and _is_pid_running(child.pid):
+                time.sleep(0.05)
+            self.assertFalse(_is_pid_running(child.pid))
+        finally:
+            child.wait(timeout=5)
+
+    def test_local_readiness_continues_polling_after_transient_inspect_errors(self) -> None:
+        spec = DeploySpec(repo_id="test/model", alias="recovered-local", engine="vllm", verify_tools=False)
+        inspection = ModelInspection(
+            repo_id=spec.repo_id,
+            engine=BackendType.VLLM,
+            quant=None,
+            weights_gib=3.0,
+            kv_and_overhead_gib=1.0,
+            vision_supported=False,
+            vision_enabled=False,
+        )
+        compute = LocalComputeInfo(
+            accelerator="RTX 4090", count=1, per_device_vram_gib=24, runner="docker", has_nvidia=True
+        )
+        inspect_calls = 0
+        logs_calls = 0
+
+        def _fake_run(cmd: list[str], **_kwargs: object) -> MagicMock:
+            nonlocal inspect_calls, logs_calls
+            if cmd[1] == "inspect":
+                inspect_calls += 1
+                if inspect_calls == 1:
+                    raise subprocess.TimeoutExpired(cmd, 20)
+                if inspect_calls == 2:
+                    raise OSError("docker socket unavailable")
+                return MagicMock(
+                    returncode=1,
+                    stdout="",
+                    stderr="Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+                )
+            if cmd[1] == "logs":
+                logs_calls += 1
+                return MagicMock(returncode=0, stdout="transient probe", stderr="")
+            return MagicMock(returncode=0, stdout="cid\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "state.json"
+            with (
+                patch("llm_launchpad.providers.local_host.settings_dir", return_value=Path(tmp)),
+                patch(
+                    "llm_launchpad.providers.local_host.shutil.which",
+                    side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None,
+                ),
+                patch("llm_launchpad.providers.local_host.subprocess.run", side_effect=_fake_run),
+                patch(
+                    "llm_launchpad.providers.local_host.authenticated_endpoint_ready",
+                    side_effect=[False, False, False, True],
+                ),
+                patch("llm_launchpad.providers.local_host.time.sleep", return_value=None),
+                patch("huggingface_hub.get_token", return_value=""),
+            ):
+                endpoint = deploy_local_host(
+                    spec=spec,
+                    inspection=inspection,
+                    compute=compute,
+                    state_path=state_path,
+                    logs_dir=Path(tmp) / "logs",
+                    readiness_timeout_seconds=600,
+                )
+            self.assertEqual(endpoint.instance_name, "recovered-local")
+            self.assertEqual(len(list_local_deployments(state_path)), 1)
+        self.assertEqual(inspect_calls, 3)
+        self.assertEqual(logs_calls, 0)
 
     def test_local_docker_readiness_fails_fast_with_logs_and_exit_status(self) -> None:
         spec = DeploySpec(repo_id="test/model", alias="dead-local", engine="vllm", verify_tools=False)
@@ -304,6 +423,47 @@ class LocalProviderTests(unittest.TestCase):
         self.assertIn("CUDA out of memory", message)
         self.assertTrue(any(cmd[1] == "inspect" for cmd in seen_commands))
         self.assertTrue(any(cmd[1] == "logs" for cmd in seen_commands))
+
+    def test_local_liveness_failure_only_for_terminal_or_missing_container(self) -> None:
+        with patch(
+            "llm_launchpad.providers.local_host.subprocess.run",
+            return_value=MagicMock(
+                returncode=1,
+                stdout="",
+                stderr="Error response from daemon: No such container: c",
+            ),
+        ):
+            missing = _local_container_failure("/usr/bin/docker", "c")
+        self.assertIsNotNone(missing)
+        self.assertIn("No such container", missing or "")
+
+        with patch(
+            "llm_launchpad.providers.local_host.subprocess.run",
+            return_value=MagicMock(
+                returncode=1,
+                stdout="",
+                stderr="Cannot connect to the Docker daemon at unix:///var/run/docker.sock",
+            ),
+        ):
+            self.assertIsNone(_local_container_failure("/usr/bin/docker", "c"))
+
+        with patch(
+            "llm_launchpad.providers.local_host.subprocess.run",
+            return_value=MagicMock(returncode=0, stdout="running|0\n", stderr=""),
+        ):
+            self.assertIsNone(_local_container_failure("/usr/bin/docker", "c"))
+
+        with patch(
+            "llm_launchpad.providers.local_host.subprocess.run",
+            side_effect=[
+                MagicMock(returncode=0, stdout="exited|137\n", stderr=""),
+                MagicMock(returncode=0, stdout="OOM killed\n", stderr=""),
+            ],
+        ):
+            exited = _local_container_failure("/usr/bin/docker", "c")
+        self.assertIsNotNone(exited)
+        self.assertIn("exit code 137", exited or "")
+        self.assertIn("OOM killed", exited or "")
 
 
 class MultiGpuSshAndDoctorTests(unittest.TestCase):
