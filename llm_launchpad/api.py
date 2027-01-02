@@ -9,7 +9,7 @@ High-level developer workflow::
     print(plan.recommended)
 
     # Ephemeral GPU context manager with guaranteed teardown & spend cap
-    with lp.serve("Qwen/Qwen3-Coder-30B-A3B-Instruct", max_spend=3.00) as ep:
+    with lp.serve("Qwen/Qwen3-Coder-30B-A3B-Instruct", max_spend_usd=3.00) as ep:
         # Unpack directly into OpenAI(**ep.openai_kwargs()) or Anthropic(**ep.anthropic_kwargs())
         answer = ep.chat("Write a quick benchmark in Python")
         print(f"Spent so far: ${ep.spend_usd or 0.0:.3f}")

@@ -69,13 +69,21 @@ resolves it from the selected repository and revision, downloads it
 independently of the model's quantization filter, and passes it explicitly with
 `--mmproj` on Modal, Prime Intellect, Vast.ai, and BYO-SSH rather than relying
 on automatic discovery. Local llama.cpp does not stage an explicit projector
-(see [Local and BYO-SSH](#local-and-byo-ssh)). `--projector-file`,
-`--projector-repo`, and `--projector-revision` are available on
-`llm-launchpad deploy` and `switch`; `launchpad up` and `run` resolve the
-projector automatically and fail if a repository offers more than one.
+(see [Local and BYO-SSH](#local-and-byo-ssh)).
 
-If a repository ships more than one projector, deployment stops and asks you to
-choose:
+The automatic choice depends on the command path:
+
+- **`launchpad up`, `launchpad run`, and the SDK:** `inspect_model` lists
+  `mmproj` GGUFs in the repository and selects `projectors[0]` when vision is
+  enabled. If no projector is present, `--vision on` fails before provisioning
+  and `--vision auto` stays text-only. `up`/`run` do not expose projector
+  override flags.
+- **`launchpad deploy`, `launchpad switch`, and the TUI deploy forms:**
+  `prepare_vision`/`select_projector` selects the projector automatically when
+  the repository has exactly one, and stops with a request to choose when it
+  has more than one. Use `--projector-file` to choose explicitly; if a
+  repository ships more than one projector, deployment stops and asks you to
+  choose:
 
 ```bash
 llm-launchpad deploy \
@@ -102,13 +110,18 @@ apply to the local and BYO-SSH providers, but their launch paths differ:
   projector into the host cache under
   `/root/.cache/llama.cpp/projectors/` and pass `--mmproj <path>` explicitly,
   on both the pinned-GGUF staging path and the plain `-hf` path. Vision-off
-  deployments pass `--no-mmproj`. vLLM uses its native multimodal path with
-  `--limit-mm-per-prompt` and `--mm-processor-kwargs`.
+  deployments pass `--no-mmproj`. vLLM uses its native multimodal path via
+  `vllm_serve_args`: on the `up`/`run` path it passes
+  `--limit-mm-per-prompt` with image `1` when `--vision` is not `off`
+  (default `auto`) and `0` when `off`, and does not pass
+  `--mm-processor-kwargs`.
 - **Local:** native `llama-server` and local Docker llama.cpp omit
   `--no-mmproj` when images are enabled, but do not stage an explicit
   `--mmproj` path, so the runtime's `-hf` resolution must locate the
-  projector. Local Docker vLLM uses vLLM's native multimodal path. Local vLLM
-  requires Docker with an NVIDIA GPU; Apple Silicon supports llama.cpp only.
+  projector. Local Docker vLLM uses the same `vllm_serve_args` multimodal
+  flags as BYO-SSH (`--limit-mm-per-prompt` image `1` vs `0`, no
+  `--mm-processor-kwargs`). Local vLLM requires Docker with an NVIDIA GPU;
+  Apple Silicon supports llama.cpp only.
 
 Local and BYO-SSH deployments do not run the warmup image-verification probe
 (their post-launch check is the tool-calling probe). The gateway route records
@@ -118,17 +131,22 @@ during warmup.
 
 ## vLLM
 
-Modal, Prime Intellect, Vast.ai, local Docker, and BYO-SSH serve the
-digest-pinned CUDA 13.2 upstream image `vllm/vllm-openai:v0.35.0`, selected
-from `llm_launchpad/data/runtimes.json` (see
-[runtime images](runtime-images.md)).
-Image requests use vLLM's native multimodal path, controlled by two
-vLLM-specific options:
+Modal, Prime Intellect, Vast.ai, local Docker, and BYO-SSH serve the CUDA
+13.2 upstream vLLM image from `llm_launchpad/data/runtimes.json` (see
+[runtime images](runtime-images.md)). Modal, Prime Intellect, local Docker,
+and BYO-SSH use its version/tag-pinned `image_reference`
+(`vllm/vllm-openai:v0.35.0`); Vast.ai uses the digest-pinned
+`digest_reference` (`vllm/vllm-openai@sha256:...`).
+Image requests use vLLM's native multimodal path. On `deploy`/`switch` and
+the TUI it is controlled by two vLLM-specific options:
 
 - `--image-limit` — maximum images per prompt (default `1`).
 - `--mm-processor-kwargs` — a JSON object forwarded to the image processor.
 
-Video and audio are always disabled.
+`launchpad up` and `run` do not expose those options; on the local and
+BYO-SSH vLLM paths they pass `--limit-mm-per-prompt` with image `1` when
+`--vision` is not `off` (default `auto`) and `0` when `off`, and omit
+`--mm-processor-kwargs`. Video and audio are always disabled.
 
 ## Limitations
 

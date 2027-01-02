@@ -88,8 +88,10 @@ Face and the dependencies used by the default bootstrap.
 
 ### Runtime images
 
-Launchpad publishes no custom runtime images. vLLM uses the digest-pinned
-upstream Docker Hub image (`vllm/vllm-openai:v0.35.0`). By default, llama.cpp
+Launchpad publishes no custom runtime images. vLLM uses the
+version/tag-pinned upstream Docker Hub image (`vllm/vllm-openai:v0.35.0`, the
+`image_reference` in `runtimes.json`; the catalog also records the digest
+scanned weekly). By default, llama.cpp
 sandboxes start from `nvidia/cuda:12.8.1-runtime-ubuntu24.04` and run
 `llm_launchpad/data/prime_llamacpp_install.sh` during startup. The script
 installs the checksum-verified `b13880` CUDA 12.8 release tarball into `/app`,

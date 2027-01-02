@@ -107,8 +107,8 @@ LLM_LAUNCHPAD_AUDIT_ARTIFACTS=/tmp/launchpad-tui-audit \
   uv run pytest -n 0 tests/test_tui_feature_journey.py
 ```
 
-For current offline screen snapshots and geometry checks without network or
-billing, use the verification harness described in
+For current offline SVG snapshots and screen-region records without network
+or billing, use the verification harness described in
 [Verification harnesses](verification.md):
 
 ```bash

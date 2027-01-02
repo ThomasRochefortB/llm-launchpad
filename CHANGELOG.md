@@ -15,8 +15,9 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - A corrupt `gateway.json` is reported as an error and never overwritten or
   silently replaced, so a local gateway bearer key is not rotated by accident.
   `proxy`, `connect`, `env`, `chat`, and `doctor` surface the error;
-  `launchpad up` and the Python SDK warn and continue with direct upstream
-  URLs.
+  `launchpad up` prints a warning and falls back to direct upstream URLs,
+  while the Python SDK and `launchpad run` log to the debug log and continue
+  silently with direct upstream URLs.
 - `proxy stop` verifies that the recorded PID's command line belongs to a
   Launchpad gateway before signalling, refuses to kill an unrelated process
   that recycled the PID, treats zombies as exited, clears the PID record only
@@ -69,7 +70,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Project manifests now require `--manifest` or an explicit SDK path. On first use, the gateway disables older manifest upstreams and clears their keys. Sync trusted configurations again and review saved aliases. Wake-on-request uses global profiles only.
 - The gateway rejects protected requests when its key is empty. Non-loopback HTTP requires `proxy start --allow-remote`; service templates require loopback.
 - Local and SSH Docker launches no longer write credential files. Redeploy existing endpoints to use the corrected llama.cpp authentication variable and remove obsolete `local_env/*.env` and remote `runtime/<alias>/runtime.env` files after verifying they are unused. Docker administrators can still read container environments.
-- Updated vLLM to 0.35.0 (Vast requires CUDA 13.2), moved deployments to digest-pinned upstream images, and added repository and upstream vulnerability scanning.
+- Updated vLLM to 0.35.0 (Vast requires CUDA 13.2), moved deployments to pinned upstream runtime images, and added repository and upstream vulnerability scanning.
 
 ### Added
 

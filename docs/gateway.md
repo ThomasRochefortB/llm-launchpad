@@ -45,11 +45,12 @@ The key in `gateway.json` is stable across restarts. If `gateway.json` is
 present but unreadable, invalid JSON, not a JSON object, or missing `api_key`,
 Launchpad refuses to treat it as absent: the file is **never overwritten or
 silently rotated**. `proxy start|stop|status|service`, `connect`, `env`,
-`chat`, and `doctor` report the configuration error; `launchpad up`/`run` and
-the Python SDK warn and continue with direct upstream URLs. Repair the file or
-remove it manually to mint a new key — removing it rotates the key, so every
-configured client must be reconnected with `launchpad connect` or `eval
-"$(launchpad env)"`.
+`chat`, and `doctor` report the configuration error. `launchpad up` prints a
+warning and falls back to direct upstream URLs; `launchpad run` (through the
+SDK) and the Python SDK log the error to the debug log and continue silently
+with direct upstream URLs. Repair the file or remove it manually to mint a new
+key — removing it rotates the key, so every configured client must be
+reconnected with `launchpad connect` or `eval "$(launchpad env)"`.
 
 `proxy stop` verifies that the recorded PID's command line belongs to a
 Launchpad gateway before signalling it. It refuses to kill an unrelated
@@ -167,11 +168,12 @@ with refreshed upstream credentials.
 
 ## Budgets and idle shutdown
 
-`--max-spend` on `launchpad up` (or `max_spend_usd` in a manifest / SDK call)
-is stored on the route as a **hard spend cap**. Accrued spend is estimated as
-`hourly_cost_usd × elapsed_hours + one_time_cost_usd` (where `elapsed_hours`
-ends at stop time or now). The gateway checks the budget before every request
-and runs a background sweep every 30 seconds; when a route reaches its cap:
+On cloud deployments, `--max-spend` on `launchpad up` (or `max_spend_usd` in
+a manifest / SDK call) is stored on the route as a **hard spend cap**. Accrued
+spend is estimated as `hourly_cost_usd × elapsed_hours + one_time_cost_usd`
+(where `elapsed_hours` ends at stop time or now). The gateway checks the budget
+before every request and runs a background sweep every 30 seconds; when a
+route reaches its cap:
 
 1. Requests for that route receive `402` with an explanatory message.
 2. Teardown is scheduled in the background and retried until the provider
@@ -182,10 +184,20 @@ and runs a background sweep every 30 seconds; when a route reaches its cap:
 
 Budget accounting uses the configured hourly listing rate and one-time charges,
 not the provider's final invoice. `proxy status` / `ps` show accrued spend and
-effective `$/1M` tokens. Local and BYO-SSH routes have zero hourly cost, so
-their spend cap is not a billing limit. Prime sandbox lifetimes are also
-derived from `--max-spend` and the estimated hourly rate (see
+effective `$/1M` tokens. Prime sandbox lifetimes are also derived from
+`--max-spend` and the estimated hourly rate (see
 [Prime Intellect](prime.md)).
+
+**Local and BYO-SSH caveat:** the Local and BYO-SSH route constructions in
+`launchpad up`/`run` and the Python SDK currently omit `max_spend_usd` and
+`idle_shutdown_seconds`, so `--max-spend`/`--idle` are not automatically wired
+to those routes. Their hourly cost is `$0`, and there is no Local/BYO-SSH idle
+watchdog. A route created explicitly through the gateway control API
+(`POST /_launchpad/routes`) can set `max_spend_usd` and
+`idle_shutdown_seconds`; the gateway reports both, checks the cap against that
+route's accrued spend, and only cloud provider watchdogs enforce idle shutdown
+(for example, `idle_shutdown_seconds` on a Local/BYO-SSH route does not stop it
+automatically).
 
 `--idle` / `idle_shutdown_seconds` controls provider-side idle shutdown for
 rentals (`45m`, `1h`, or `off`; default 1 hour). The gateway stores the window

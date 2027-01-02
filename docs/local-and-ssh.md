@@ -70,16 +70,18 @@ Intellect, and Modal under the usual cost and fit rules.
   --name llm-launchpad-local-<alias> -p 127.0.0.1:<free>:8000`, with environment
   variables passed on the command line (no credential files are written) and
   cache volumes under `~/.llm_launchpad/local_cache/{huggingface,llama.cpp,vllm}`.
-  Local vLLM uses the digest-pinned upstream `vllm/vllm-openai:v0.35.0` image
-  unless `--runtime-image` or `LLM_LAUNCHPAD_RUNTIME_IMAGE` overrides it.
+  Local vLLM uses the version/tag-pinned upstream `vllm/vllm-openai:v0.35.0`
+  image (`runtimes.json` `image_reference`) unless `--runtime-image` or
+  `LLM_LAUNCHPAD_RUNTIME_IMAGE` overrides it.
 - **Readiness:** Launchpad requires authenticated `GET /v1/models` and an
   anonymous `POST /v1/chat/completions` that is rejected (`401`/`403`). A dead
   native process fails readiness; a Docker container that is confirmed
   exited/removed fails fast with its exit code and recent logs. Transient
   Docker probe errors (timeout, daemon socket unavailable) keep polling until
   the 600-second readiness deadline.
-- **Post-launch check:** unless disabled in the SDK, Launchpad runs the
-  tool-calling probe and logs the result.
+- **Post-launch check:** Launchpad runs the tool-calling probe and logs the
+  result. The internal `DeploySpec.verify_tools` flag defaults to `True`; it
+  is not exposed as an `up`/`run`/SDK/manifest option.
 - **State:** `~/.llm_launchpad/local_deployments.json` (mode `0600`) records
   the alias, runner, PID or container, loopback port, endpoint key, model, and
   log path. The gateway route uses `provider="local"` and hourly cost `$0`.
@@ -111,12 +113,15 @@ launchpad doctor                     # Local compute + Local gateway checks
 ### Local vision notes
 
 `--vision auto|on|off` is accepted on `launchpad up` before inspection
-completes. Local vLLM in Docker passes vLLM's native multimodal options;
-local native llama-server and local Docker llama.cpp omit `--no-mmproj` when
-images are enabled but do not stage an explicit `--mmproj` path, so they rely
-on llama.cpp's own `-hf` projector resolution. Local deployments do not run
-the warmup image-verification probe. See [Image input (vision)](vision.md) for
-the full matrix.
+completes. Local Docker vLLM runs `vllm_serve_args`, which passes
+`--limit-mm-per-prompt` with image `1` when `--vision` is not `off` (default
+`auto`) and `0` when `off`, with video/audio `0`; `--mm-processor-kwargs` is
+not passed because `up`/`run`/the manifest do not expose it. Local native
+llama-server and local Docker llama.cpp omit `--no-mmproj` when images are
+enabled but do not stage an explicit `--mmproj` path, so they rely on
+llama.cpp's own `-hf` projector resolution. Local deployments do not run the
+warmup image-verification probe. See [Image input (vision)](vision.md) for the
+full matrix.
 
 ## BYO-SSH provider (`--provider ssh://host`)
 
@@ -191,9 +196,9 @@ Deployment behavior:
    the container named `llm-launchpad-<alias>` with persistent cache mounts:
    `<cache_dir>/huggingface`, `<cache_dir>/llama.cpp`, and
    `<cache_dir>/vllm`.
-3. Mounts the pinned upstream image (or `--runtime-image`); credentials are
-   passed through SSH stdin as container environment variables, not written to
-   remote credential files. `LLAMA_API_KEY`/`VLLM_API_KEY` is generated per
+3. Mounts the tag-pinned upstream image (or `--runtime-image`); credentials
+   are passed through SSH stdin as container environment variables, not written
+   to remote credential files. `LLAMA_API_KEY`/`VLLM_API_KEY` is generated per
    deployment.
 4. For pinned llama.cpp GGUFs, stages the exact revision files into the host
    cache with parallel curl/dd before `llama-server` starts, so later launches
@@ -228,11 +233,14 @@ Since #189, BYO-SSH llama.cpp deployments support `--vision` with explicit
 projector staging: Launchpad resolves the revision-pinned `mmproj` GGUF,
 downloads it into `/root/.cache/llama.cpp/projectors/`, and passes
 `--mmproj <path>` to `llama-server` for both pinned-GGUF and plain `-hf`
-launches. Vision-off deployments pass `--no-mmproj`. vLLM uses the native
-multimodal path. (`launchpad up`/`run` do not expose `--projector-*`
-overrides; those flags exist on the cloud `deploy`/`switch` commands.)
-BYO-SSH deployments do not run the warmup image-verification probe; see
-[Image input (vision)](vision.md) for details and current limits.
+launches. Vision-off deployments pass `--no-mmproj`. vLLM runs
+`vllm_serve_args`, passing `--limit-mm-per-prompt` with image `1` when
+`--vision` is not `off` (default `auto`) and `0` when `off`, with video/audio
+`0`; it does not pass `--mm-processor-kwargs` on this path. (`launchpad
+up`/`run` do not expose `--projector-*` overrides; those flags exist on the
+cloud `deploy`/`switch` commands.) BYO-SSH deployments do not run the warmup
+image-verification probe; see [Image input (vision)](vision.md) for details
+and current limits.
 
 ## Doctor and troubleshooting
 
@@ -242,8 +250,10 @@ BYO-SSH deployments do not run the warmup image-verification probe; see
   Local (with a `llama-server` or Docker runner), or configured `[providers.ssh.*]`
   hosts are available; a local-only or SSH-only setup needs no cloud account.
 - **Local compute** — accelerator count/VRAM and runner when a local
-  accelerator is detected; notes when only a non-runnable runner (for example
-  `mlx-lm`) is present.
+  accelerator is detected. `mlx-lm` is detected and shown as a runner
+  (`LocalComputeInfo.runnable` is true for it), but the **Compute provider**
+  check only counts `llama-server` or `docker`, so a local-only machine with
+  only `mlx-lm` is not treated as deployable.
 - **BYO-SSH hosts** — names from `[providers.ssh.*]` in the **global** manifest
   (`~/.config/llm-launchpad/launchpad.toml`). Project manifests are only read
   when passed with `--manifest`, so a host declared only in a project file is

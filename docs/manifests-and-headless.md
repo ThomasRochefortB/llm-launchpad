@@ -237,11 +237,14 @@ Sends real requests to an active route (or `--server-url`/`--api-key`):
 
 1. `GET /v1/models`
 2. OpenAI streaming chat (`/v1/chat/completions`)
-3. Anthropic `count_tokens` and streaming `/v1/messages` (gateway routes)
-4. OpenAI Responses API (`/v1/responses`) (gateway routes)
+3. Anthropic `count_tokens` and streaming `/v1/messages`
+4. OpenAI Responses API (`/v1/responses`)
 5. Tool-calling probe
 
-With `--server-url` only the model list, streaming chat, and tool-calling
+`--server-url` sends all of the checks directly to that URL (the command
+still treats it as a gateway endpoint, so the Anthropic and Responses checks
+run too). When an active route resolves to a direct upstream because the local
+gateway is not running, only the model list, streaming chat, and tool-calling
 checks run. Exit code is non-zero if any check fails. `--timeout` sets the
 per-check timeout (default 60 s); `--json` prints structured results.
 

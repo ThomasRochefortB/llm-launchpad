@@ -5,8 +5,8 @@ Launchpad ships two zero-cost, offline verification harnesses:
 - `scripts/verify_gateway_e2e.py` — cold-start gateway, SSE protocol,
   failover/tunnel-heal, budget teardown, client connector, and benchmark-ledger
   checks against local mock servers and temporary state.
-- `scripts/capture_tui_screen.py` — deterministic SVG snapshots and geometry
-  checks for every demo TUI screen at standard terminal sizes.
+- `scripts/capture_tui_screen.py` — deterministic SVG snapshots and
+  screen-region records for every demo TUI screen at standard terminal sizes.
 
 Both harnesses are offline at runtime: they need no cloud credentials, GPUs,
 display server, or network access beyond loopback. They are wired into CI by
@@ -29,7 +29,7 @@ fails.
 | --- | --- | --- |
 | `sse-anthropic` | `/v1/messages` streams thinking, text, and interleaved parallel tool calls; a strict Anthropic SSE state-machine oracle validates ordering, block indices, delta types, and reconstructed tool JSON | `sse_anthropic.transcript.sse` |
 | `tunnel-heal` | Five concurrent requests against a dead tunnel trigger exactly one coalesced healer call and all succeed on retry | `tunnel_heal.json` |
-| `budget-kill` | An over-budget route returns `402`, a transient teardown failure is retried by the background sweeper, and the route stops once teardown succeeds | `budget_kill.json` |
+| `budget-kill` | An over-budget route returns `402`, a transient teardown failure is retried by the background sweeper, the route stops once teardown succeeds, and a subsequent request returns `404` | `budget_kill.json` |
 | `connect-roundtrip` | Claude Code JSONC, OpenCode JSONC, and Codex TOML existing settings survive `--apply` with backups preserved, and a corrupt config without a backup is refused instead of wiped | `connect_roundtrip.json` |
 | `bench-ps` | The built-in streaming benchmark runs against the mock gateway and the SQLite ledger records requests and tokens | `bench_ps.json`, `bench_artifacts/` |
 
