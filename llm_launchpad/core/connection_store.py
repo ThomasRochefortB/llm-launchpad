@@ -12,6 +12,7 @@ from ..protocol.models import DeploymentConfig, EndpointInfo
 from .vision import vision_from_dict, vision_to_dict
 from .config import SETTINGS_DIR
 from .coerce import positive_int
+from .diagnostics import log_exception
 from .json_store import load_json_entries, write_json_atomic
 from .opencode import build_openai_connection_payload
 from .tool_call_probe import TOOL_CALLING_FAILED, TOOL_CALLING_PASSED
@@ -383,13 +384,13 @@ def remove_connection(app_name: str, path: Path | None = None) -> None:
 
         GatewayStore(path.parent / "gateway.db").mark_stopped(app_name)
     except Exception:
-        pass
+        log_exception(f"Failed to mark gateway route stopped for {app_name!r}")
 
 
 def _sync_gateway_route(app_name: str, entry: dict[str, Any], db_path: Path) -> None:
     """Mirror a saved deployment connection into the local gateway route table."""
     try:
-        from ..gateway.store import GatewayRoute, GatewayStore
+        from ..gateway.store import GatewayRoute, GatewayStore, preserve_route_sync_fields
 
         base_url = str(entry.get("base_url") or "").strip()
         model_id = str(entry.get("model_id") or "").strip()
@@ -410,27 +411,31 @@ def _sync_gateway_route(app_name: str, entry: dict[str, Any], db_path: Path) -> 
         ctx = int(raw_ctx) if isinstance(raw_ctx, int) and raw_ctx > 0 else None
         raw_out = entry.get("max_output_tokens")
         out = int(raw_out) if isinstance(raw_out, int) and raw_out > 0 else None
-        GatewayStore(db_path).upsert_route(
-            GatewayRoute(
-                alias=alias,
-                app_name=app_name,
-                provider=str(entry.get("provider") or "modal"),
-                backend=str(entry.get("backend") or "llamacpp"),
-                resource_id=str(entry.get("resource_id") or ""),
-                upstream_url=base_url,
-                upstream_api_key=str(entry.get("api_key") or ""),
-                model_id=model_id,
-                display_name=str(entry.get("display_name") or model_id),
-                context_limit=ctx,
-                output_limit=out,
-                hourly_cost_usd=hourly,
-                verified_tools=str(entry.get("tool_calling") or "").lower() == "passed",
-                verified_vision=verified_vision,
-                reasoning_enabled=reasoning_enabled,
-            )
+        cached_at = entry.get("cached_at_epoch")
+        reg_at = float(cached_at) if isinstance(cached_at, (int, float)) else 0.0
+        store = GatewayStore(db_path)
+        existing = store.get_route(alias)
+        candidate = GatewayRoute(
+            alias=alias,
+            app_name=app_name,
+            provider=str(entry.get("provider") or "modal"),
+            backend=str(entry.get("backend") or "llamacpp"),
+            resource_id=str(entry.get("resource_id") or ""),
+            upstream_url=base_url,
+            upstream_api_key=str(entry.get("api_key") or ""),
+            model_id=model_id,
+            display_name=str(entry.get("display_name") or model_id),
+            context_limit=ctx,
+            output_limit=out,
+            hourly_cost_usd=hourly,
+            verified_tools=str(entry.get("tool_calling") or "").lower() == "passed",
+            verified_vision=verified_vision,
+            reasoning_enabled=reasoning_enabled,
+            registered_at=reg_at,
         )
+        store.upsert_route(preserve_route_sync_fields(existing, candidate))
     except Exception:
-        pass
+        log_exception(f"Failed to sync gateway route for connection {app_name!r}")
 
 
 def update_vision_verification(app_name: str, url: str, vision: Any, path: Path | None = None) -> None:

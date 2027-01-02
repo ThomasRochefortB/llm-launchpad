@@ -10,6 +10,7 @@ import typer
 from ..gateway.config import (
     DEFAULT_GATEWAY_HOST,
     DEFAULT_GATEWAY_PORT,
+    GatewayConfigError,
     ensure_gateway_config,
     load_gateway_config,
     validate_bind_host,
@@ -41,7 +42,11 @@ def proxy_start(
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="--host") from None
     if foreground:
-        cfg = ensure_gateway_config(host=host, port=port)
+        try:
+            cfg = ensure_gateway_config(host=host, port=port)
+        except GatewayConfigError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from None
         typer.echo(f"Launchpad gateway listening on {cfg.base_url} (OpenAI: {cfg.openai_base_url}, Anthropic: {cfg.anthropic_base_url})")
         asyncio.run(run_gateway_foreground(host=cfg.host, port=cfg.port, allow_remote=allow_remote))
         return
@@ -59,7 +64,12 @@ def proxy_start(
 @proxy_app.command("stop")
 def proxy_stop() -> None:
     """Stop the running local gateway daemon."""
-    if stop_gateway_daemon():
+    try:
+        stopped = stop_gateway_daemon()
+    except GatewayConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
+    if stopped:
         typer.echo("Local gateway stopped.")
     else:
         typer.echo("Local gateway is not running.")
@@ -70,7 +80,11 @@ def proxy_status(
     as_json: bool = typer.Option(False, "--json", help="Print machine-readable JSON status."),
 ) -> None:
     """Show local gateway health, active routes, throughput, and spend."""
-    cfg = load_gateway_config()
+    try:
+        cfg = load_gateway_config()
+    except GatewayConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     if cfg is None:
         if as_json:
             typer.echo(json.dumps({"running": False, "routes": []}))

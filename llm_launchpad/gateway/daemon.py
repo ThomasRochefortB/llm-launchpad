@@ -16,6 +16,7 @@ from aiohttp import web
 import requests
 
 from ..core.config import SETTINGS_DIR
+from ..core.diagnostics import log_debug
 from .config import (
     DEFAULT_GATEWAY_HOST,
     DEFAULT_GATEWAY_PORT,
@@ -29,6 +30,7 @@ from .server import GatewayServer
 from .store import GatewayStore
 
 GATEWAY_LOG_PATH = SETTINGS_DIR / "logs" / "gateway.log"
+_GATEWAY_DAEMON_COMMAND_MARKER = "llm_launchpad.gateway.daemon"
 
 
 def probe_gateway_health(config: GatewayConfig, *, timeout: float = 1.5) -> dict[str, Any] | None:
@@ -58,14 +60,88 @@ def fetch_gateway_status(config: GatewayConfig, *, timeout: float = 2.0) -> dict
     return None
 
 
+def _is_zombie_process(pid: int) -> bool:
+    """Detect an exited process whose parent has not reaped it yet."""
+    try:
+        stat_path = Path(f"/proc/{pid}/stat")
+        if stat_path.is_file():
+            raw = stat_path.read_text(encoding="utf-8", errors="replace")
+            tail = raw.rsplit(")", 1)[-1].strip()
+            return bool(tail) and tail[0] in {"Z", "X"}
+    except OSError:
+        pass
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "stat="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and result.stdout.strip().startswith(("Z", "X"))
+
+
 def is_pid_alive(pid: int | None) -> bool:
     if pid is None or pid <= 0:
         return False
     try:
         os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        # The process exists but belongs to another user.
         return True
     except OSError:
         return False
+    return not _is_zombie_process(pid)
+
+
+def _read_process_command(pid: int) -> str | None:
+    """Return the command line for ``pid`` when it can be inspected."""
+    try:
+        proc_cmdline = Path(f"/proc/{pid}/cmdline")
+        if proc_cmdline.is_file():
+            raw = proc_cmdline.read_bytes()
+            if raw:
+                return raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    try:
+        result = subprocess.run(
+            ["ps", "-ww", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    command = result.stdout.strip()
+    return command or None
+
+
+def is_gateway_daemon_pid(pid: int | None) -> bool:
+    """Verify a recorded PID still belongs to a Launchpad gateway daemon."""
+    if not is_pid_alive(pid):
+        return False
+    assert pid is not None
+    command = _read_process_command(pid)
+    if not command:
+        return False
+    return _GATEWAY_DAEMON_COMMAND_MARKER in command
+
+
+def _wait_for_pid_exit(pid: int, timeout: float) -> bool:
+    deadline = time.monotonic() + max(0.05, timeout)
+    while time.monotonic() < deadline:
+        if not is_pid_alive(pid):
+            return True
+        time.sleep(0.05)
+    return not is_pid_alive(pid)
 
 
 def start_gateway_daemon(
@@ -115,7 +191,10 @@ def start_gateway_daemon(
     deadline = time.monotonic() + max(0.5, wait_seconds)
     while time.monotonic() < deadline:
         if probe_gateway_health(cfg, timeout=0.5) is not None:
-            return load_gateway_config(config_path) or record_gateway_process(cfg, pid=proc.pid, path=config_path)
+            loaded = load_gateway_config(config_path)
+            if loaded is not None and loaded.pid is not None:
+                return loaded
+            return record_gateway_process(loaded or cfg, pid=proc.pid, path=config_path)
         if proc.poll() is not None:
             break
         time.sleep(0.1)
@@ -125,23 +204,43 @@ def start_gateway_daemon(
 
 
 def stop_gateway_daemon(*, config_path: Path | None = None, wait_seconds: float = 5.0) -> bool:
-    """Stop a running detached gateway daemon cleanly via SIGTERM."""
+    """Stop a running detached gateway daemon cleanly, escalating to SIGKILL if needed.
+
+    Returns True only after the recorded process has actually exited and the PID
+    record has been cleared. An unrelated process that recycled the PID is never
+    signalled.
+    """
     cfg = load_gateway_config(config_path)
     if cfg is None or cfg.pid is None:
         return False
-    if not is_pid_alive(cfg.pid):
+    pid = cfg.pid
+    if not is_pid_alive(pid):
+        record_gateway_process(cfg, pid=None, path=config_path)
+        return False
+    if not is_gateway_daemon_pid(pid):
+        log_debug(f"Refusing to stop PID {pid}: command line does not match a Launchpad gateway daemon")
         record_gateway_process(cfg, pid=None, path=config_path)
         return False
     try:
-        os.kill(cfg.pid, signal.SIGTERM)
-    except OSError:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
         record_gateway_process(cfg, pid=None, path=config_path)
         return False
-    deadline = time.monotonic() + max(0.5, wait_seconds)
-    while time.monotonic() < deadline:
-        if not is_pid_alive(cfg.pid):
-            break
-        time.sleep(0.1)
+    except OSError as exc:
+        log_debug(f"Failed to send SIGTERM to gateway daemon PID {pid}: {exc}")
+        return False
+    grace = max(0.5, wait_seconds)
+    if not _wait_for_pid_exit(pid, grace):
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        except OSError as exc:
+            log_debug(f"Failed to send SIGKILL to gateway daemon PID {pid}: {exc}")
+            return False
+        if not _wait_for_pid_exit(pid, grace):
+            log_debug(f"Gateway daemon PID {pid} is still alive after SIGKILL; keeping PID record")
+            return False
     record_gateway_process(cfg, pid=None, path=config_path)
     return True
 
@@ -199,32 +298,34 @@ async def run_gateway_foreground(
     validate_bind_host(host, allow_remote=allow_remote)
     cfg = ensure_gateway_config(host=host, port=port, path=config_path)
     cfg = record_gateway_process(cfg, pid=os.getpid(), path=config_path)
-    store = GatewayStore(path=db_path)
-    store.sync_from_connection_store()
+    runner: web.AppRunner | None = None
     try:
-        from ..engines.spec import load_launchpad_manifest
-
-        store.sync_from_manifest(load_launchpad_manifest())
-    except Exception:
-        pass
-    server = GatewayServer(cfg, store)
-    app = server.build_app()
-    runner = web.AppRunner(app)
-    await runner.setup()
-    site = web.TCPSite(runner, cfg.host, cfg.port)
-    await site.start()
-
-    stop_event = asyncio.Event()
-    loop = asyncio.get_running_loop()
-    for sig in (signal.SIGINT, signal.SIGTERM):
+        store = GatewayStore(path=db_path)
+        store.sync_from_connection_store()
         try:
-            loop.add_signal_handler(sig, stop_event.set)
-        except NotImplementedError:
+            from ..engines.spec import load_launchpad_manifest
+
+            store.sync_from_manifest(load_launchpad_manifest())
+        except Exception:
             pass
-    try:
+        server = GatewayServer(cfg, store)
+        app = server.build_app()
+        runner = web.AppRunner(app)
+        await runner.setup()
+        site = web.TCPSite(runner, cfg.host, cfg.port)
+        await site.start()
+
+        stop_event = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, stop_event.set)
+            except NotImplementedError:
+                pass
         await stop_event.wait()
     finally:
-        await runner.cleanup()
+        if runner is not None:
+            await runner.cleanup()
         record_gateway_process(cfg, pid=None, path=config_path)
 
 

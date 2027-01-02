@@ -1,9 +1,11 @@
 """Local OpenAI + Anthropic token gateway daemon for llm-launchpad."""
 
 from .config import (
+    DEFAULT_CLIENT_MAX_SIZE,
     DEFAULT_GATEWAY_HOST,
     DEFAULT_GATEWAY_PORT,
     GatewayConfig,
+    GatewayConfigError,
     ensure_gateway_config,
     load_gateway_config,
     save_gateway_config,
@@ -21,9 +23,11 @@ from .server import GatewayServer
 from .store import GatewayRoute, GatewayStore, LogicalAlias, RouteTelemetry
 
 __all__ = [
+    "DEFAULT_CLIENT_MAX_SIZE",
     "DEFAULT_GATEWAY_HOST",
     "DEFAULT_GATEWAY_PORT",
     "GatewayConfig",
+    "GatewayConfigError",
     "GatewayRoute",
     "GatewayServer",
     "GatewayStore",
