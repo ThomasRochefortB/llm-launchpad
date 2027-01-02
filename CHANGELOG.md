@@ -7,6 +7,20 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- The weekly `Upstream runtime images` Trivy scan now pulls the digest-pinned
+  upstream images remotely instead of requiring them locally, so scans no
+  longer fail with `No such image` on fresh runners.
+
+### Changed
+
+- The llama.cpp runtime pin moves to upstream build `b13880`, adding the
+  `hy_v4_next_dfly` architecture and native MTP support for EXAONE MoE
+  (`exaone-moe`) to the bundled support manifest. The Prime bootstrap script
+  now installs the same pinned build and verified CUDA 12.8 release tarball;
+  `scripts/refresh_llamacpp_runtime_support.py` updates it automatically.
+
 ## [1.4.0] - 2026-12-26
 
 ### Security

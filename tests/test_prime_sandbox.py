@@ -99,7 +99,7 @@ def test_llama_script_and_credential_boundary(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.parametrize("override", ["flag", "environment"])
 def test_prebuilt_llama_skips_installation_and_keeps_staging(override: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    ref = "example/llm-launchpad-llamacpp:b13501-cu128"
+    ref = "example/llm-launchpad-llamacpp:b13880-cu128"
     monkeypatch.setenv("LLM_LAUNCHPAD_PRIME_LLAMACPP_CONTAINER_IMAGE", ref if override == "environment" else "")
     cfg = replace(config(runtime_image=ref if override == "flag" else None), backend=BackendType.LLAMACPP,
                   repo_id="org/test-GGUF", quant="Q4_K_M", endpoint_api_key="inference-secret")

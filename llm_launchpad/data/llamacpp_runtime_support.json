@@ -1,15 +1,15 @@
 {
   "schema_version": 2,
-  "runtime_id": "llama.cpp-b13709-cuda12",
-  "runtime_build": "b13709",
-  "image_ref": "ghcr.io/ggml-org/llama.cpp:server-cuda-b13709",
-  "image_digest": "sha256:c2a5213104868a3620e65d19d7610433783f59bdd08595425d9b7b3f47acf631",
+  "runtime_id": "llama.cpp-b13880-cuda12",
+  "runtime_build": "b13880",
+  "image_ref": "ghcr.io/ggml-org/llama.cpp:server-cuda-b13880",
+  "image_digest": "sha256:1626a2b4224eb377afd993594a26a9b33aac5c4bc90fad3c642735eec585af30",
   "compatible_image_refs": [
-    "ghcr.io/ggml-org/llama.cpp:server-cuda12-b13709"
+    "ghcr.io/ggml-org/llama.cpp:server-cuda12-b13880"
   ],
-  "source_revision": "4d2408eae12dd2c937c6ee5d3325f2fcbcd9b009",
-  "source_url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/4d2408eae12dd2c937c6ee5d3325f2fcbcd9b009/src/llama-arch.cpp",
-  "generated_at": "2026-12-26T03:09:51Z",
+  "source_revision": "2836c22f36f803f83b7bf6804f52f3d8ace96562",
+  "source_url": "https://raw.githubusercontent.com/ggml-org/llama.cpp/2836c22f36f803f83b7bf6804f52f3d8ace96562/src/llama-arch.cpp",
+  "generated_at": "2027-01-02T00:20:19Z",
   "architectures": [
     "afmoe",
     "aion",
@@ -93,6 +93,7 @@
     "hy_v3",
     "hy_v4",
     "hy_v4_flash",
+    "hy_v4_next_dfly",
     "inkling2",
     "inkling2_loop",
     "internlm2",
@@ -209,6 +210,7 @@
     "deepseek2",
     "deepseek32",
     "deepseek4",
+    "exaone-moe",
     "glm-dsa",
     "glm4moe",
     "glm5-next",
