@@ -556,7 +556,7 @@ class CrossProviderSidecarRuntimeTests(unittest.TestCase):
                 state_path=Path(tmp) / "ssh.json",
                 control_root=Path(tmp) / "ctrl",
             )
-        shell_cmd = " ".join(captured["command"])  # type: ignore[arg-type]
+        shell_cmd = " ".join(captured["command"])  # ty: ignore[no-matching-overload]
         self.assertIn("--spec-type draft-dflash", shell_cmd)
         self.assertIn("--spec-draft-model /root/.cache/llama.cpp/drafts/", shell_cmd)
         self.assertIn("--spec-draft-ngl all", shell_cmd)

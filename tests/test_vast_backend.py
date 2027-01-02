@@ -58,7 +58,9 @@ class VastOfferTests(unittest.TestCase):
         self.assertEqual(row.cpu_memory_gb, 64)
         self.assertEqual(row.max_duration_hours, 24)
         self.assertEqual(row.costs.compute_per_hour_usd, 0.4)
-        self.assertAlmostEqual(row.costs.disk_per_hour_usd, 0.02)
+        disk_rate = row.costs.disk_per_hour_usd
+        assert disk_rate is not None
+        self.assertAlmostEqual(disk_rate, 0.02)
         self.assertEqual(row.costs.total_per_hour_usd, 0.42)
         self.assertEqual(row.costs.download_per_gb_usd, 0.002)
 

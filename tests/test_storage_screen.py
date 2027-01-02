@@ -19,6 +19,7 @@ from llm_launchpad.tui.screens.storage import (
 )
 from llm_launchpad.tui.widgets.adaptive_table import AdaptiveDataTable
 from llm_launchpad.tui.workers import StorageLoaded
+from tests.tui_helpers import resize_terminal
 
 _GIB = 1024**3
 
@@ -279,8 +280,7 @@ class StorageScreenTests(unittest.IsolatedAsyncioTestCase):
             table.move_cursor(row=1, column=0, animate=False)
             selected = table.coordinate_to_cell_key(Coordinate(1, 0)).row_key
 
-            await pilot.resize_terminal(50, 35)
-            await pilot.pause()
+            await resize_terminal(pilot, 50, 35)
 
             self.assertEqual(table.visible_column_keys, ("model", "summary"))
             self.assertEqual(

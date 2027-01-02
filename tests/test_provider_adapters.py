@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 from llm_launchpad.core.provider_adapters import (

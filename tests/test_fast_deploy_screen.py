@@ -49,6 +49,7 @@ from llm_launchpad.tui.screens.fast_deploy import (
     representative_profiles_for_model,
 )
 from llm_launchpad.tui.screens.main_menu import MainMenuScreen
+from tests.tui_helpers import resize_terminal
 
 
 def _profile(
@@ -232,7 +233,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(recommended, selected)
                 await pilot.press("a")
                 self.assertEqual(choices.highlighted_option.id, selected)
-                await pilot.resize_terminal(140, 45)
+                await resize_terminal(pilot, 140, 45)
                 await pilot.press("r")
                 await pilot.pause()
                 self.assertEqual(choices.highlighted_option.id, selected)
@@ -241,7 +242,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 await pilot.pause()
                 self.assertIsNone(choices.highlighted)
                 self.assertIn("no longer listed", str(screen.query_one("#fast-deploy-detail", Static).content))
-                await pilot.resize_terminal(80, 24)
+                await resize_terminal(pilot, 80, 24)
                 await pilot.press("enter")
                 self.assertEqual(len(app.quick_deploy_calls), 1)
                 await pilot.press("down", "enter")
@@ -456,8 +457,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
 
                 for size in ((80, 24), (60, 20), (40, 12), (140, 42)):
                     with self.subTest(size=size):
-                        await pilot.resize_terminal(*size)
-                        await pilot.pause()
+                        await resize_terminal(pilot, *size)
                         self.assertEqual(screen._highlighted_model_id(), "medium")
                         if size == (40, 12):
                             self.assertGreaterEqual(options.scroll_y, 0)
@@ -496,8 +496,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Top 10 by AA score", str(status.content))
                 await pilot.press("down")
                 selected = screen._highlighted_model_id()
-                await pilot.resize_terminal(80, 24)
-                await pilot.pause()
+                await resize_terminal(pilot, 80, 24)
                 self.assertEqual(screen._highlighted_model_id(), selected)
                 with patch.object(screen, "_open_model") as open_model:
                     await pilot.press("enter")
@@ -1389,11 +1388,9 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(search.display)
                 self.assertIs(screen.focused, search)
 
-                await pilot.resize_terminal(51, 35)
-                await pilot.pause()
+                await resize_terminal(pilot, 51, 35)
                 self.assertLessEqual(search.region.bottom, gpu.region.y)
-                await pilot.resize_terminal(40, 12)
-                await pilot.pause()
+                await resize_terminal(pilot, 40, 12)
                 self.assertEqual(search.region.height, 1)
                 rows = [option_list.render_line(y).text for y in range(option_list.scrollable_content_region.height)]
                 self.assertGreaterEqual(sum("Model " in row for row in rows), 2)
@@ -1427,8 +1424,7 @@ class FastDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(detail.display)
                 self.assertGreater(detail.region.height, 0)
 
-                await pilot.resize_terminal(51, 18)
-                await pilot.pause()
+                await resize_terminal(pilot, 51, 18)
                 self.assertFalse(detail.display)
 
     async def test_model_rows_stay_inside_the_list_at_eighty_columns(self) -> None:

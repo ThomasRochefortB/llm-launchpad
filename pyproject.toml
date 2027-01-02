@@ -77,7 +77,7 @@ version = { attr = "llm_launchpad._version.__version__" }
 [dependency-groups]
 dev = [
     "hypothesis>=6.177.3",
-    "pytest>=9.0.2",
+    "pytest>=9.0.2,<10",
     "pytest-cov>=7.0.0",
     "pytest-xdist>=3.8.0",
     "ruff>=0.11.0",
@@ -86,7 +86,11 @@ dev = [
 
 [tool.pytest.ini_options]
 addopts = [
-    "-n", "auto", "--maxprocesses=40", "--dist", "worksteal", "-p", "no:anyio",
+    "-n", "auto", "--maxprocesses=40", "--dist", "worksteal",
+    # This suite is unittest-based and never uses anyio's pytest plugin.
+    # Disabling it avoids pytest 10 breakage from anyio 4.14.2 importing
+    # the removed _pytest.python.CallSpec2 alias (and the pytest 9 warning).
+    "-p", "no:anyio",
     # Ratchet floor: measured 85% on 2026-12-19; raise as coverage grows,
     # never lower it to make a change pass.
     "--cov=llm_launchpad", "--cov-fail-under=80",
@@ -122,10 +126,17 @@ python-version = "3.12"
 include = [
     "llm_launchpad",
     "scripts",
-    "tests/smoke_test.py",
-    "tests/test_release_metadata.py",
-    "tests/test_gateway_properties.py",
-    "tests/test_job_store_compat.py",
-    "tests/test_lifecycle_state_machine.py",
-    "tests/test_sizer_parity_properties.py",
+    "tests",
 ]
+
+# Test modules intentionally pass lightweight doubles (SimpleNamespace, Mock,
+# small fake classes) to typed collaborators and read optional fields after
+# unittest assertions, which ty cannot narrow. Keep tests in scope for all
+# other diagnostics while ignoring the three patterns those fixtures produce.
+[[tool.ty.overrides]]
+include = ["tests/**"]
+
+[tool.ty.overrides.rules]
+invalid-argument-type = "ignore"
+missing-union-attribute = "ignore"
+missing-attribute = "ignore"

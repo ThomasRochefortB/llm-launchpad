@@ -91,9 +91,9 @@ class DeployJournalTests(unittest.TestCase):
         entry = _entry()
 
         # Half an hour on a $3.03/hr placement.
-        self.assertAlmostEqual(
-            entry.exposure_usd(now=1_000_000.0 + 1800), 1.515, places=3
-        )
+        exposure = entry.exposure_usd(now=1_000_000.0 + 1800)
+        assert exposure is not None
+        self.assertAlmostEqual(exposure, 1.515, places=3)
         self.assertEqual(entry.exposure_usd(now=1_000_000.0), 0.0)
 
     def test_a_stale_entry_reports_no_exposure(self) -> None:

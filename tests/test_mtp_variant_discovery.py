@@ -39,6 +39,7 @@ class MtpVariantDiscoveryTests(unittest.TestCase):
         with patch(FETCH, return_value=_metadata(mtp=True)) as fetch:
             result = _verified_mtp_variant(REPO, _metadata(), None)
         self.assertIsNotNone(result)
+        assert result is not None
         self.assertEqual(result[0], VARIANT)
         self.assertEqual(
             [call.kwargs.get("mtp_quant") for call in fetch.call_args_list],
@@ -91,6 +92,7 @@ class MtpVariantDiscoveryTests(unittest.TestCase):
             self.assertEqual(profile.repo_id, VARIANT)
             self.assertIsNotNone(profile.speculative_decoding)
             self.assertGreater(profile.memory_estimate.speculative_gb, 0)
+            assert profile.required_vram_gb is not None
             self.assertAlmostEqual(
                 profile.required_vram_gb, profile.memory_estimate.total_gb, places=1,
             )

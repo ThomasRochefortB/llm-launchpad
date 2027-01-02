@@ -26,6 +26,7 @@ from llm_launchpad.tui.screens.deploy import (
     VastOffersLoaded,
 )
 from llm_launchpad.tui.workers import LlamaCppModelsLoaded, LlamaCppQuantsLoaded, StorageLoaded
+from tests.tui_helpers import wait_until
 
 
 class _TestApp(App[None]):
@@ -491,7 +492,7 @@ class LlamaCppDeployScreenTests(unittest.IsolatedAsyncioTestCase):
 
             quant_list = screen.query_one("#llama-quant-list", OptionList)
             prompts = [
-                quant_list.get_option_at_index(index).prompt
+                str(quant_list.get_option_at_index(index).prompt)
                 for index in range(quant_list.option_count)
             ]
             self.assertEqual(len(prompts), 3)
@@ -527,8 +528,8 @@ class LlamaCppDeployScreenTests(unittest.IsolatedAsyncioTestCase):
             quant_list = screen.query_one("#llama-quant-list", OptionList)
             first = quant_list.get_option_at_index(0)
             second = quant_list.get_option_at_index(1)
-            self.assertIn("Q4_K_M (~4.7 GB)", first.prompt)
-            self.assertEqual(second.prompt.strip(), "Q8_0")
+            self.assertIn("Q4_K_M (~4.7 GB)", str(first.prompt))
+            self.assertEqual(str(second.prompt).strip(), "Q8_0")
 
             quant_status = str(screen.query_one("#llama-quant-status", Static).content)
             self.assertIn("Quantizations:", quant_status)
@@ -542,24 +543,38 @@ class LlamaCppDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 screen = app.screen
                 assert isinstance(screen, LlamaCppDeployScreen)
                 screen.query_one("#repo-id", Input).value = "new-author/new-model-GGUF"
-                await pilot.pause(0.06)
+                await wait_until(
+                    pilot,
+                    lambda: app.quant_fetch_calls == [("new-author/new-model-GGUF", None)],
+                    description="debounced llama.cpp quant lookup",
+                )
                 self.assertEqual(app.quant_fetch_calls, [("new-author/new-model-GGUF", None)])
 
     async def test_repo_input_debounces_partial_metadata_lookups(self) -> None:
         app = _TestApp()
-        with patch("llm_launchpad.tui.screens.deploy._MODEL_LOOKUP_DEBOUNCE_SECONDS", 0.04):
+        with patch("llm_launchpad.tui.screens.deploy._MODEL_LOOKUP_DEBOUNCE_SECONDS", 30.0):
             async with app.run_test() as pilot:
                 app.push_screen(LlamaCppDeployScreen())
                 await pilot.pause()
                 screen = app.screen
                 assert isinstance(screen, LlamaCppDeployScreen)
                 repo_input = screen.query_one("#repo-id", Input)
-
                 for value in ("new", "new-author/", "new-author/new", "new-author/new-model-GGUF"):
                     repo_input.value = value
-                    await pilot.pause(0.005)
-                await pilot.pause(0.08)
-
+                    await pilot.pause()
+                self.assertEqual(app.quant_fetch_calls, [])
+                timer = screen._model_lookup_timer
+                assert timer is not None
+                callback = timer._callback
+                timer.stop()
+                assert callable(callback)
+                callback()
+                await wait_until(
+                    pilot,
+                    lambda: bool(app.quant_fetch_calls),
+                    description="debounced llama.cpp metadata lookup",
+                )
+                await pilot.pause()
                 self.assertEqual(app.quant_fetch_calls, [("new-author/new-model-GGUF", None)])
 
     async def test_repo_quant_and_advanced_fields_map_into_config(self) -> None:

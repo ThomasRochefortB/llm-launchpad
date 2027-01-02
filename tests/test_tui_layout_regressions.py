@@ -7,7 +7,6 @@ because the responsive checks deliberately exempt scrolling content.
 
 from __future__ import annotations
 
-import asyncio
 import pathlib
 import re
 import unicodedata
@@ -42,6 +41,7 @@ from llm_launchpad.tui.widgets.help_overlay import HelpOverlayScreen, _iter_scre
 from llm_launchpad.tui.widgets.status_header import _STATE_MARKERS, _state_icon
 from llm_launchpad.tui.workers import StorageLoaded
 from tests.test_storage_screen import _sample_snapshot
+from tests.tui_helpers import resize_terminal
 
 
 class _StyledApp(App[None]):
@@ -313,15 +313,7 @@ class FooterFitTests(unittest.IsolatedAsyncioTestCase):
             screen = await self._monitor(pilot, app)
             self.assertNotIn("v Raw/Summary", "\n".join(_rendered_lines(app)))
 
-            await pilot.resize_terminal(200, 30)
-            for _ in range(100):
-                if screen.region.width == 200:
-                    break
-                await asyncio.sleep(0.01)
-                await pilot.pause()
-            else:
-                self.fail("screen did not resize to 200 columns")
-            await pilot.pause()
+            await resize_terminal(pilot, 200, 30, screen=screen)
             self.assertIn("v Raw/Summary", "\n".join(_rendered_lines(app)))
 
     async def test_bindings_changed_is_synchronous_and_recomposes_once(self) -> None:

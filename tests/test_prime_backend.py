@@ -1483,10 +1483,10 @@ class _OrchestratorPrimeBackend:
     def list_offers(self, **_kwargs: object) -> list[ComputeOffer]:
         return [self.offer]
 
-    def list_disk_offers(self) -> list[object]:
+    def list_disk_offers(self) -> list[PrimeDiskOffer]:
         return []
 
-    def create_pod(self, _config: DeploymentConfig, _offer: ComputeOffer) -> dict[str, object]:
+    def create_pod(self, config: DeploymentConfig, offer: ComputeOffer) -> dict[str, object]:
         return {"id": "pod-1", "status": "PROVISIONING"}
 
     def get_pod(self, _pod_id: str) -> dict[str, object]:

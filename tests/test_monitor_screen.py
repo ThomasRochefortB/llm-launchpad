@@ -24,6 +24,7 @@ from llm_launchpad.tui.workers import (
     OperationError,
     StateChanged,
 )
+from tests.tui_helpers import resize_terminal
 
 
 class _TestApp(App[None]):
@@ -180,8 +181,7 @@ class MonitorScreenTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(log.max_scroll_x, 0)
 
-            await pilot.resize_terminal(45, 30)
-            await pilot.pause()
+            await resize_terminal(pilot, 45, 30)
 
             narrow_rows = log.wrapped_lines
             self.assertGreater(len(narrow_rows), len(wide_rows))

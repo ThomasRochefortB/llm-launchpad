@@ -104,7 +104,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
 
         self.assertEqual(len(callbacks), 1)
         with patch.object(app, "_visible_rows_and_prune_scope", return_value=(rows, ())):
-            callbacks[0]()  # type: ignore[operator]
+            callbacks[0]()  # ty: ignore[not-callable]
 
         for receiver in (first_receiver, second_receiver):
             self.assertEqual(len(receiver.messages), 1)
@@ -296,7 +296,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
         warmup_urls: list[str] = []
         app = TuiApp()
         app._username = "alice"
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {
@@ -333,7 +333,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
         created_dev_url = "https://alice--llamacpp-test-serve-alpha-bravo-dev.modal.run"
         created_prod_url = "https://alice--llamacpp-test-serve-abcd1234.modal.run"
         guessed_url = "https://alice--llamacpp-test-serve-alpha-bravo.modal.run"
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {
@@ -371,7 +371,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
     def test_run_deploy_keeps_the_monitor_active_until_the_full_job_completes(self) -> None:
         app = TuiApp()
         app._username = "alice"
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {
@@ -412,7 +412,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
     def test_run_deploy_emits_connection_summary_on_warmup_success(self) -> None:
         app = TuiApp()
         app._username = "alice"
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {
@@ -466,7 +466,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
     def test_run_deploy_syncs_opencode_on_warmup_success(self) -> None:
         app = TuiApp()
         app._username = "alice"
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {
@@ -523,7 +523,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
         app = TuiApp()
         app._username = "alice"
         app._deploy_connection_cache_path = Path(tempfile.mkdtemp()) / "connections.json"
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {
@@ -657,7 +657,7 @@ class TuiAppStorageCacheTests(unittest.TestCase):
     def test_run_stop_syncs_opencode_with_removed_app_name(self) -> None:
         app = TuiApp()
         monitor = object()
-        app._orchestrator = type(
+        app._orchestrator = type(  # ty: ignore[invalid-assignment]
             "FakeOrchestrator",
             (),
             {

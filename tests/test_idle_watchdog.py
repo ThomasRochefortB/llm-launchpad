@@ -58,7 +58,7 @@ class _Runtime:
                 self.end_headers()
                 self.wfile.write(body)
 
-            def log_message(self, *args: object) -> None:
+            def log_message(self, *args: object) -> None:  # ty: ignore[incompatible-method-override]
                 pass
 
         self.server = HTTPServer(("127.0.0.1", 0), Handler)

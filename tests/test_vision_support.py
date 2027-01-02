@@ -352,19 +352,24 @@ class VisionSerializationTests(unittest.TestCase):
 
     def test_corrupt_projector_records_load_as_unknown(self) -> None:
         payload = vision_to_dict(self._verified())
+        assert payload is not None
         del payload["projector"]["revision"]
         self.assertIsNone(vision_from_dict(payload))
 
     def test_verification_resets_without_a_fingerprint(self) -> None:
         payload = vision_to_dict(self._verified())
+        assert payload is not None
         payload["fingerprint"] = ""
         restored = vision_from_dict(payload)
+        assert restored is not None
         self.assertEqual(restored.verification, VisionVerification.UNTESTED)
 
     def test_verification_resets_when_images_are_disabled(self) -> None:
         payload = vision_to_dict(self._verified())
+        assert payload is not None
         payload["enabled"] = False
         restored = vision_from_dict(payload)
+        assert restored is not None
         self.assertEqual(restored.verification, VisionVerification.UNTESTED)
 
     def test_image_input_is_only_verified_after_a_passing_request(self) -> None:

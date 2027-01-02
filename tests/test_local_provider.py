@@ -163,7 +163,7 @@ class LocalProviderTests(unittest.TestCase):
             captured_cmd.extend(cmd)
             captured_env.update(env)
             if hasattr(stdout, "write"):
-                stdout.write(b"llama-server ready\n")  # type: ignore[union-attr]
+                stdout.write(b"llama-server ready\n")  # ty: ignore[not-callable]
             proc = MagicMock(pid=999999)
             proc.poll.return_value = None
             return proc

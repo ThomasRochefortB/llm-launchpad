@@ -80,6 +80,7 @@ class OrchestratorMultiInstanceTests(unittest.TestCase):
                 list(orch.deploy(config))
         self.assertEqual(config.function_slug, "alpha-bravo")
         self.assertTrue(captured_env)
+        assert captured_env[0] is not None
         self.assertEqual(captured_env[0]["MODAL_FUNCTION_SLUG"], "alpha-bravo")
 
     def test_deploy_does_not_auto_assign_function_slug_for_vllm(self) -> None:
@@ -122,6 +123,7 @@ class OrchestratorMultiInstanceTests(unittest.TestCase):
             list(orch.deploy(config))
 
         self.assertTrue(config.endpoint_api_key)
+        assert captured_env[0] is not None
         self.assertEqual(captured_env[0]["VLLM_API_KEY"], config.endpoint_api_key)
 
     def test_modal_vllm_deploy_keeps_an_endpoint_key_the_caller_chose(self) -> None:
@@ -143,6 +145,7 @@ class OrchestratorMultiInstanceTests(unittest.TestCase):
             list(orch.deploy(config))
 
         self.assertEqual(config.endpoint_api_key, "caller-chosen-key")
+        assert captured_env[0] is not None
         self.assertEqual(captured_env[0]["VLLM_API_KEY"], "caller-chosen-key")
 
     def test_tail_logs_targets_explicit_app_name(self) -> None:

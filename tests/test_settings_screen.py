@@ -7,6 +7,7 @@ from textual.widgets import Input, Static
 
 from llm_launchpad.core.config import ConfigSaveResult
 from llm_launchpad.tui.screens.settings import SettingsScreen
+from tests.tui_helpers import wait_until
 
 
 class _TestApp(App[None]):
@@ -163,10 +164,27 @@ class RentalIdleSettingsTests(unittest.IsolatedAsyncioTestCase):
             screen = SettingsScreen()
             app.push_screen(screen)
             await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: screen._accepting_edits,
+                description="settings screen mounted",
+            )
             field = screen.query_one("#rental-idle-shutdown", Input)
+            feedback = screen.query_one("#save-feedback", Static)
             field.value = "soon"
-            await pilot.pause()  # let the edit's Changed event land first
+            await wait_until(
+                pilot,
+                lambda: screen._dirty,
+                description="rental idle edit Changed event",
+            )
             screen._save()
-            await pilot.pause()
+            await wait_until(
+                pilot,
+                lambda: (
+                    field.has_class("-invalid")
+                    and "Rental idle shutdown" in str(feedback.content)
+                ),
+                description="invalid rental idle field feedback",
+            )
             self.assertTrue(field.has_class("-invalid"))
         self.assertEqual(ConfigStore().load().rental_idle_shutdown, 3600)

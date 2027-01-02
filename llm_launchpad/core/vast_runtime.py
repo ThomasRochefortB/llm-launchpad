@@ -75,8 +75,26 @@ _VAST_RUNTIME_PROCESS_PATTERNS = ("[r]untime[.]sh", "[l]lama-server", "[v]llm")
 
 VAST_STARTUP_PROBE_COMMAND = rf"""
 cd {VAST_RUNTIME_DIR} 2>/dev/null || exit 0
-find . \( -name '*.downloadInProgress' -o -name '*.incomplete' \) -printf '%s\n' 2>/dev/null | awk '{{ total += $1 }} END {{ printf "BYTES %d\n", total }}'
-find gguf/hf-hub gguf/pinned models hf/hub -type f \( -path '*/blobs/*' -o -name '*.gguf' -o -name '*.downloadInProgress' -o -name '*.incomplete' \) -printf 'FILE %s %b %p\n' 2>/dev/null
+find . -type f \( -name '*.downloadInProgress' -o -name '*.incomplete' \) -exec sh -c '
+gnu=0; stat -c %s / >/dev/null 2>&1 && gnu=1
+total=0
+for f do
+  if [ "$gnu" = 1 ]; then info=$(stat -c "%s %b" "$f" 2>/dev/null); else info=$(stat -f "%z %b" "$f" 2>/dev/null); fi || continue
+  size=${{info%% *}}
+  total=$(( total + ${{size:-0}} ))
+done
+printf "BYTES %d\n" "$total"
+' sh {{}} +
+find gguf/hf-hub gguf/pinned models hf/hub -type f \( -path '*/blobs/*' -o -name '*.gguf' -o -name '*.downloadInProgress' -o -name '*.incomplete' \) -exec sh -c '
+gnu=0; stat -c %s / >/dev/null 2>&1 && gnu=1
+for f do
+  if [ "$gnu" = 1 ]; then info=$(stat -c "%s %b" "$f" 2>/dev/null); else info=$(stat -f "%z %b" "$f" 2>/dev/null); fi || continue
+  size=${{info%% *}}
+  blocks=${{info#* }}
+  [ -n "$size" ] && [ -n "$blocks" ] || continue
+  printf "FILE %s %s %s\n" "$size" "$blocks" "$f"
+done
+' sh {{}} +
 tail -c 8000 server.log 2>/dev/null | tr '\r' '\n' | grep -v '^[[:space:]]*$' | tail -n {VAST_STARTUP_LOG_LINES} | cut -c1-200 | sed 's|^|LOG |'
 if grep -lsa {" ".join(f"-e '{pattern}'" for pattern in _VAST_RUNTIME_PROCESS_PATTERNS)} /proc/[0-9]*/cmdline >/dev/null 2>&1; then echo 'RUNTIME 1'; else echo 'RUNTIME 0'; fi
 """
