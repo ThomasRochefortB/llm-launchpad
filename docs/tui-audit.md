@@ -1,4 +1,18 @@
-# TUI feature audit — 2026-09-06
+# TUI feature audit — 2026-09-06 (updated 2027-01-02)
+
+> **Current state (updated 2027-01-02).** The tables below are the original
+> 2026-09-06 audit snapshot; the full audit has not been re-run as one pass
+> since. Later changes include #169 (Placement, Home, and Manage declutter),
+> #171–#174 (local gateway, client connectors, local and BYO-SSH providers,
+> Responses and count_tokens endpoints, durable jobs, aliases, Python SDK, and
+> `run`/`smoke`/`compare`), #186 (Textual 8.2.8 and Rich 15.0.0), and
+> #189–#191 (local/SSH and gateway hardening plus the test notification
+> guard). The TUI is keyboard-navigated with no mouse-mode toggle or mouse
+> preference: mouse selection belongs to the terminal, legacy mouse flags and
+> preferences are ignored, and app Copy buttons report requests rather than
+> claiming verified clipboard delivery (see
+> [Troubleshooting](troubleshooting.md#tui-specifics)). The offline screenshot
+> harness `scripts/capture_tui_screen.py` now captures the current screens.
 
 The audit exercised every screen family and the main deployment and management workflows with Textual Pilot, the production stylesheet, keyboard input, button activation, simulated provider responses, and failure injection. Reproducible interaction, validation, refresh, and layout defects were fixed and covered by regression tests.
 
@@ -22,8 +36,8 @@ This is a local functional audit. It does **not** certify live Modal/Prime provi
 | Benchmark | Concurrency, request/token inputs, defaults, successful result card and return. Invalid values now leave the form and its edits available for correction. Benchmark execution uses simulated results, not a live AIPerf load test. |
 | Monitor and logs | Success/failure, deployment/warmup sequence, connection/result cards, raw/summary views, ANSI handling, retention, reflow, follow/pause, search/match navigation, clear and copy. Fixed Done, search Enter, button Enter and populated-card overflow. |
 | Storage | Both backend inventories, filter, row selection/prefill, refresh/resume, cost formatting, pre-download, delete confirmation/cancellation and worker completion. Fixed refresh subscribers, unexpected worker errors and hidden delete selection. |
-| Settings | Persistence, invalid input, save failure, theme/density, mouse/quit preferences and unsaved-change behavior. Error text is now escaped. |
-| Shared behavior | Clipboard fallbacks and terminal escape sequences, mouse toggle, quit confirmation, interrupted-deployment cleanup/journal, responsive tables and focus restoration. Terminal-specific behavior is tested with fakes. |
+| Settings | Persistence, invalid input, save failure, theme/density, quit-confirmation and notification preferences, and unsaved-change behavior. Error text is now escaped. No mouse preference exists. |
+| Shared behavior | Clipboard fallbacks and terminal escape sequences, keyboard-only navigation with terminal-native mouse selection, quit confirmation, interrupted-deployment cleanup/journal, responsive tables and focus restoration. Terminal-specific behavior is tested with fakes. |
 
 The viewport suite covers **140×45, 100×30, 80×24, 60×20, 50×40, 50×35, 40×12, 120×16, 200×15 and 220×60**, plus below-minimum resize/focus checks. Added cases cover setup, connection information with an API key, deletion confirmation, and a **populated** deployment result; empty-screen geometry alone missed the result-card defects.
 
@@ -64,7 +78,10 @@ These are remaining product/workflow improvements, ordered by impact. Sizes are 
 
 ## Validation and review artifacts
 
-| Check | Final result |
+These are the audit's historical snapshot results from 2026-09-06; the test
+suite has grown since and runs in CI with the coverage floor.
+
+| Check | Final result (2026-09-06) |
 | --- | --- |
 | Full suite: `uv run --no-sync pytest -n 4 --cov=llm_launchpad.tui` | **936 passed** in 61.53 seconds; two Modal SDK warnings about locally invoked functions lacking mounted volumes. |
 | TUI statement coverage | **82%**: 5,274 of 6,406 statements exercised. This measures code execution, not completeness of live-provider verification. |
@@ -83,11 +100,19 @@ Eighteen SVG captures were generated during the combined journeys. They use synt
 - [Completed deployment](assets/tui-audit/deployed.svg)
 - [Status result](assets/tui-audit/status-result.svg)
 
-To regenerate the full screenshot set:
+To regenerate the full screenshot set used by this audit:
 
 ```bash
 LLM_LAUNCHPAD_AUDIT_ARTIFACTS=/tmp/launchpad-tui-audit \
   uv run pytest -n 0 tests/test_tui_feature_journey.py
 ```
 
-Before a release, the remaining external verification is a real deployment/warmup/status/inference/stop cycle for each supported provider/backend combination, real pre-download/delete against disposable storage, AIPerf execution, and clipboard/mouse checks in the supported terminal environments. Those checks were not performed in this audit.
+For current offline screen snapshots and geometry checks without network or
+billing, use the verification harness described in
+[Verification harnesses](verification.md):
+
+```bash
+uv run --no-sync python scripts/capture_tui_screen.py --screen all --out /tmp/tui-evidence
+```
+
+Before a release, the remaining external verification is a real deployment/warmup/status/inference/stop cycle for each supported provider/backend combination, real pre-download/delete against disposable storage, AIPerf execution, and clipboard/terminal-native selection checks in the supported terminal environments. Those checks were not performed in this audit.

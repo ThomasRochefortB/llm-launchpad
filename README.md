@@ -35,7 +35,7 @@ launchpad alias set coder qwen3-32b --fallback fast
 launchpad ps
 launchpad smoke coder
 launchpad compare coder fast --prompt "Write a binary search in Python"
-launchpad run Qwen/Qwen3-Coder-30B --max-spend 2.00 -- pytest tests/evals/
+launchpad run --max-spend 2.00 Qwen/Qwen3-Coder-30B -- pytest tests/evals/
 launchpad chat coder --prompt "Write a quick benchmark in Python"
 launchpad bench coder
 launchpad logs coder
@@ -52,7 +52,7 @@ plan = lp.plan("Qwen/Qwen3-Coder-30B-A3B-Instruct")
 print(plan.recommended)
 
 # Ephemeral GPU context manager with guaranteed teardown + hard spend cap
-with lp.serve("Qwen/Qwen3-Coder-30B-A3B-Instruct", max_spend=3.00) as ep:
+with lp.serve("Qwen/Qwen3-Coder-30B-A3B-Instruct", max_spend_usd=3.00) as ep:
     # Works directly with OpenAI(**ep.openai_kwargs()) or Anthropic(**ep.anthropic_kwargs())
     print(ep.chat("Explain KV prefix caching in two sentences."))
     print(f"Session spend: ${ep.spend_usd or 0.0:.3f}")
@@ -64,13 +64,16 @@ To use a project file, review it first and pass `--manifest ./launchpad.toml` to
 
 ## Prerequisites
 - **uv** for Python, environment, and CLI tool management (install with `curl -LsSf https://astral.sh/uv/install.sh | sh`)
-- A **Modal account**, a **Prime Intellect account**, a **Vast.ai account**, or any combination
-- **Hugging Face account**
+- At least one compute path:
+  - **Local (zero cloud account):** an NVIDIA GPU with `llama-server` or Docker, or an Apple Silicon Mac with `llama-server` (llama.cpp). Local vLLM requires Docker with the NVIDIA runtime.
+  - **BYO-SSH:** an SSH-reachable Linux host with Docker and NVIDIA GPUs (`ssh` on this computer; Docker on the host).
+  - **Cloud:** a **Modal**, **Prime Intellect**, or **Vast.ai** account, or any combination.
+- A **Hugging Face** login (`hf auth login`) for gated models and `llm-launchpad doctor`; public models can download without a token.
 - Optional: [OpenCode](https://github.com/anomalyco/opencode) (install with `curl -fsSL https://opencode.ai/install | bash`)
 
 ## Quickstart
 
-Get up and running in five steps:
+Get up and running in a few steps:
 
 1. Install the CLI so `llm-launchpad` is available in your shell:
    ```bash
@@ -78,14 +81,17 @@ Get up and running in five steps:
    llm-launchpad --help
    ```
 
-2. Authenticate at least one compute provider:
-   ```bash
-   modal setup
-   # or
-   llm-launchpad prime-auth login
-   # or
-   llm-launchpad vast-auth login
-   ```
+2. Choose a compute path (the zero-account local path needs no cloud login):
+   - **Local:** install `llama-server` from [llama.cpp](https://github.com/ggml-org/llama.cpp) or Docker with NVIDIA GPU support. On Apple Silicon, `llama-server` is required for local runs.
+   - **BYO-SSH:** add `[providers.ssh.<name>]` to `~/.config/llm-launchpad/launchpad.toml` (see the [Local and BYO-SSH guide](docs/local-and-ssh.md)).
+   - **Cloud:** authenticate at least one provider:
+     ```bash
+     modal setup
+     # or
+     llm-launchpad prime-auth login
+     # or
+     llm-launchpad vast-auth login
+     ```
 
 3. Authenticate Hugging Face:
    ```bash
@@ -97,9 +103,11 @@ Get up and running in five steps:
    llm-launchpad doctor
    ```
 
-5. Launch the TUI:
+5. Launch the TUI, or start a zero-account local deployment:
    ```bash
    llm-launchpad
+   # or
+   launchpad up unsloth/Qwen3-8B-GGUF --provider local --alias fast
    ```
 
 ## Why a TUI?
@@ -214,14 +222,21 @@ llm-launchpad opencode sync --dry-run
 
 ## Documentation
 
+- [Documentation index](docs/index.md)
+- [Local gateway, aliases, failover, and client connectors](docs/gateway.md)
+- [Local and BYO-SSH providers](docs/local-and-ssh.md)
+- [Python SDK](docs/python-sdk.md)
+- [launchpad.toml and headless workflows](docs/manifests-and-headless.md)
 - [Deploy catalog and recommendations](docs/catalog.md)
 - [Fast Deploy hybrid model support](docs/fast-deploy-model-support.md)
 - [Image input (vision)](docs/vision.md)
+- [Runtime images](docs/runtime-images.md)
 - [Prime Intellect provider](docs/prime.md)
 - [Vast.ai provider](docs/vast.md)
 - [Storage and costs](docs/storage-and-costs.md)
 - [OpenCode integration](docs/opencode.md)
 - [Troubleshooting and debug log](docs/troubleshooting.md)
+- [Verification harnesses](docs/verification.md)
 - [Full CLI reference](docs/cli.md)
 - [TUI feature audit](docs/tui-audit.md)
 

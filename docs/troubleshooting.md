@@ -3,6 +3,11 @@
 Run `llm-launchpad doctor` to check your compute providers, Hugging Face login,
 and local state-directory access. The command prints a fix hint when a check fails.
 
+For gateway, alias, budget, failover, connector, and corrupt `gateway.json`
+issues, see [Local gateway, aliases, failover, and client connectors](gateway.md).
+For zero-account local and BYO-SSH deployments, SSH tunnels, and projector
+staging, see [Local and BYO-SSH providers](local-and-ssh.md).
+
 ## Common issues
 
 - `Modal CLI not found`: reinstall or upgrade the package, then confirm `modal --help` works in the same shell.

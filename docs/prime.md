@@ -88,19 +88,25 @@ Face and the dependencies used by the default bootstrap.
 
 ### Runtime images
 
-vLLM uses its upstream Docker Hub image. By default, llama.cpp installs the
-checksum-verified b13880 CUDA release in an NVIDIA runtime image during startup.
-This works without access to the project's container registry.
+Launchpad publishes no custom runtime images. vLLM uses the digest-pinned
+upstream Docker Hub image (`vllm/vllm-openai:v0.35.0`). By default, llama.cpp
+sandboxes start from `nvidia/cuda:12.8.1-runtime-ubuntu24.04` and run
+`llm_launchpad/data/prime_llamacpp_install.sh` during startup. The script
+installs the checksum-verified `b13880` CUDA 12.8 release tarball into `/app`,
+including `/app/llama-server` and `/app/llama-fit-params`. No GHCR access is
+needed.
 
-To skip installation, use `launchpad up --runtime-image` with a trusted
-public Docker Hub image or an accessible `prime/` image. To reuse it across
-launches, set `LLM_LAUNCHPAD_PRIME_LLAMACPP_CONTAINER_IMAGE`. Prime cannot
-pull a `ghcr.io/` reference directly. See [runtime images](runtime-images.md)
-for build instructions and the optional Docker Hub mirror.
+To skip the startup install, pass `launchpad up --runtime-image` with a
+trusted public Docker Hub image or an accessible `prime/` image. Set
+`LLM_LAUNCHPAD_PRIME_LLAMACPP_CONTAINER_IMAGE` to reuse the same image across
+launches. Prime sandboxes cannot pull a `ghcr.io/` reference directly, and a
+custom llama.cpp image must provide `/app/llama-server` and
+`/app/llama-fit-params`. See [runtime images](runtime-images.md) for the
+pinned upstream digests and the weekly security scan.
 
-The prebuilt image includes `/app/llama-server`, `/app/llama-fit-params`,
-curl and Hugging Face Xet. Weights still download at launch unless cached.
-Architectures requiring a custom llama.cpp build need a compatible image.
+Weights still download at launch unless cached. Architectures requiring a
+custom llama.cpp build need a compatible image supplied with
+`--runtime-image`.
 
 ## Persistent cache disks
 

@@ -12,6 +12,15 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - The weekly `Upstream runtime images` Trivy scan now pulls the digest-pinned
   upstream images remotely instead of requiring them locally, so scans no
   longer fail with `No such image` on fresh runners.
+- A corrupt `gateway.json` is reported as an error and never overwritten or
+  silently replaced, so a local gateway bearer key is not rotated by accident.
+  `proxy`, `connect`, `env`, `chat`, and `doctor` surface the error;
+  `launchpad up` and the Python SDK warn and continue with direct upstream
+  URLs.
+- `proxy stop` verifies that the recorded PID's command line belongs to a
+  Launchpad gateway before signalling, refuses to kill an unrelated process
+  that recycled the PID, treats zombies as exited, clears the PID record only
+  after confirmed exit, and escalates from SIGTERM to SIGKILL.
 
 ### Changed
 
@@ -20,6 +29,39 @@ and this project follows [Semantic Versioning](https://semver.org/).
   (`exaone-moe`) to the bundled support manifest. The Prime bootstrap script
   now installs the same pinned build and verified CUDA 12.8 release tarball;
   `scripts/refresh_llamacpp_runtime_support.py` updates it automatically.
+- Upgraded Textual to 8.2.8 and Rich to 15.0.0, with compatibility fixes for
+  static content access, synchronous footer binding updates, help-overlay key
+  ordering, and the TUI resize tests.
+- The gateway now accepts request bodies up to 64 MiB instead of 1 MiB, and
+  streaming OpenAI, Responses, and Anthropic responses decode UTF-8
+  incrementally across chunk boundaries so multibyte characters never split
+  into replacement characters. Request telemetry is recorded in a `finally`
+  block even when a client disconnects or the upstream aborts, and shutdown
+  cleanup is bounded.
+- Re-syncing routes from the connection store or a manifest now preserves
+  operator-managed budget, idle window, fallback aliases, one-time cost,
+  registration time, and last-request timestamp.
+- The test suite blocks real desktop notifications during pytest runs, so
+  tests cannot emit operating-system notifications.
+
+### Fixed
+
+- Local and BYO-SSH stop now reports failure and keeps the deployment record
+  for retry when teardown fails instead of dropping it. Local PID shutdown
+  verifies the process is the recorded runner rather than killing a recycled
+  PID, treats zombies as exited, and treats Docker's "No such container" as
+  confirmed removal.
+- Local and BYO-SSH readiness now fails fast with the container exit code and
+  recent logs when a container exits before becoming ready, while transient
+  Docker/SSH inspect failures keep polling instead of aborting.
+- BYO-SSH llama.cpp now stages the revision-pinned `mmproj` projector into the
+  host cache and passes `--mmproj` explicitly (or `--no-mmproj` when vision is
+  off), on both pinned-GGUF and plain `-hf` paths. Remote container and tunnel
+  teardown failures are now rejected instead of reported as success.
+- `doctor` now counts Local and BYO-SSH as compute providers, so a local-only
+  or SSH-only setup passes without cloud accounts. Local detection counts only
+  `llama-server` or Docker runners; `mlx-lm` is displayed but not counted as a
+  local launch path.
 
 ## [1.4.0] - 2026-12-26
 
@@ -27,7 +69,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Project manifests now require `--manifest` or an explicit SDK path. On first use, the gateway disables older manifest upstreams and clears their keys. Sync trusted configurations again and review saved aliases. Wake-on-request uses global profiles only.
 - The gateway rejects protected requests when its key is empty. Non-loopback HTTP requires `proxy start --allow-remote`; service templates require loopback.
 - Local and SSH Docker launches no longer write credential files. Redeploy existing endpoints to use the corrected llama.cpp authentication variable and remove obsolete `local_env/*.env` and remote `runtime/<alias>/runtime.env` files after verifying they are unused. Docker administrators can still read container environments.
-- Updated vLLM to 0.35.0 (Vast requires CUDA 13.2), patched the prebuilt images and added repository and pre-publication vulnerability checks.
+- Updated vLLM to 0.35.0 (Vast requires CUDA 13.2), moved deployments to digest-pinned upstream images, and added repository and upstream vulnerability scanning.
 
 ### Added
 
@@ -37,17 +79,12 @@ and this project follows [Semantic Versioning](https://semver.org/).
   lifetime and optional private cache volumes. Existing pods remain manageable.
 - Added `launchpad up --provider prime-inference` and commands for catalog
   discovery, listing, scaling and deleting dedicated Prime endpoints.
-- Added a prebuilt Prime llama.cpp CUDA image with Hugging Face Xet and
-  optional Docker Hub mirroring. The default sandbox still installs llama.cpp
-  at startup.
 
 ### Fixed
 
 - Release publishing keeps its distribution artifact long enough for the pypi environment's required reviewer approval; it previously expired after one day and failed the publish job on delayed approvals.
 - `--delete-disk` now targets only Launchpad-managed cache disks verified as
   attached to the legacy Prime pod being stopped.
-- Fixed GHCR publishing for mixed-case GitHub owners. Runtime builds now
-  smoke-test each image and remove SSH host keys before publication.
 
 ## [1.3.0] - 2026-12-19
 
