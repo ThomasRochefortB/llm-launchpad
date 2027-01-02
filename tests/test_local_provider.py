@@ -2,11 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import MagicMock, patch
 
+import typer
+
+from llm_launchpad import Launchpad
+from llm_launchpad.cli.up import run_down_command
 from llm_launchpad.core import doctor as doctor_module
 from llm_launchpad.core.doctor import doctor_exit_code, run_doctor_checks
 from llm_launchpad.core.hf_auth import HuggingFaceAuthStatus
@@ -14,9 +20,12 @@ from llm_launchpad.core.provider_readiness import ProviderReadiness, ProviderRea
 from llm_launchpad.engines.parsers import ParserRecommendation
 from llm_launchpad.engines.sizer import ModelInspection, rank_placements
 from llm_launchpad.engines.spec import DeploySpec, SshHostConfig
+from llm_launchpad.gateway.server import default_budget_exceeded_handler
+from llm_launchpad.gateway.store import GatewayRoute, GatewayStore
 from llm_launchpad.protocol.enums import BackendType, ComputeProvider
 from llm_launchpad.providers.local_host import (
     LocalComputeInfo,
+    LocalDeploymentRecord,
     deploy_local_host,
     list_local_deployments,
     logs_local_deployment,
@@ -181,6 +190,121 @@ class LocalProviderTests(unittest.TestCase):
                 self.assertTrue(stop_local_deployment("local-qwen", state_path=state_path))
             self.assertEqual(list_local_deployments(state_path), [])
 
+    def test_stop_local_deployment_retains_record_when_docker_stop_fails(self) -> None:
+        record = LocalDeploymentRecord(
+            alias="local-docker",
+            runner="docker",
+            pid=None,
+            container_name="llm-launchpad-local-local-docker",
+            local_port=18080,
+            endpoint_api_key="key",
+            model_id="local-docker",
+            repo_id="test/model",
+            backend="vllm",
+            gpu_summary="1x RTX 4090",
+            log_path="",
+            started_at=1.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "local_deployments.json"
+            state_path.write_text(json.dumps({"entries": {"local-docker": record.to_dict()}}), encoding="utf-8")
+            failed = MagicMock(returncode=1, stdout="", stderr="permission denied")
+            with (
+                patch("llm_launchpad.providers.local_host.shutil.which", return_value="/usr/bin/docker"),
+                patch("llm_launchpad.providers.local_host.subprocess.run", return_value=failed),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Failed to stop local container"):
+                    stop_local_deployment("local-docker", state_path=state_path)
+            self.assertEqual([rec.alias for rec in list_local_deployments(state_path)], ["local-docker"])
+
+            # Docker reporting that an exited --rm container is already gone is
+            # confirmed absence, so a retry removes the stale record.
+            absent = MagicMock(
+                returncode=1,
+                stdout="",
+                stderr="Error response from daemon: No such container: llm-launchpad-local-local-docker",
+            )
+            with (
+                patch("llm_launchpad.providers.local_host.shutil.which", return_value="/usr/bin/docker"),
+                patch("llm_launchpad.providers.local_host.subprocess.run", return_value=absent),
+            ):
+                self.assertTrue(stop_local_deployment("local-docker", state_path=state_path))
+            self.assertEqual(list_local_deployments(state_path), [])
+
+    def test_stop_local_deployment_retains_record_when_process_stop_fails(self) -> None:
+        record = LocalDeploymentRecord(
+            alias="local-native",
+            runner="llama-server",
+            pid=424242,
+            container_name=None,
+            local_port=18081,
+            endpoint_api_key="key",
+            model_id="local-native",
+            repo_id="test/model",
+            backend="llamacpp",
+            gpu_summary="1x Apple Silicon",
+            log_path="",
+            started_at=1.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "local_deployments.json"
+            state_path.write_text(json.dumps({"entries": {"local-native": record.to_dict()}}), encoding="utf-8")
+            with (
+                patch("llm_launchpad.providers.local_host._is_pid_running", return_value=True),
+                patch("llm_launchpad.providers.local_host.os.kill", side_effect=OSError("operation not permitted")),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "Failed to stop local process"):
+                    stop_local_deployment("local-native", state_path=state_path)
+            self.assertEqual([rec.alias for rec in list_local_deployments(state_path)], ["local-native"])
+
+    def test_local_docker_readiness_fails_fast_with_logs_and_exit_status(self) -> None:
+        spec = DeploySpec(repo_id="test/model", alias="dead-local", engine="vllm", verify_tools=False)
+        inspection = ModelInspection(
+            repo_id=spec.repo_id,
+            engine=BackendType.VLLM,
+            quant=None,
+            weights_gib=3.0,
+            kv_and_overhead_gib=1.0,
+            vision_supported=False,
+            vision_enabled=False,
+        )
+        compute = LocalComputeInfo(
+            accelerator="RTX 4090", count=1, per_device_vram_gib=24, runner="docker", has_nvidia=True
+        )
+        seen_commands: list[list[str]] = []
+
+        def _fake_run(cmd: list[str], **_kwargs: object) -> MagicMock:
+            seen_commands.append(cmd)
+            if cmd[1] == "inspect":
+                return MagicMock(returncode=0, stdout="exited|137\n", stderr="")
+            if cmd[1] == "logs":
+                return MagicMock(returncode=0, stdout="CUDA out of memory\n", stderr="")
+            return MagicMock(returncode=0, stdout="cid\n", stderr="")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                patch("llm_launchpad.providers.local_host.settings_dir", return_value=Path(tmp)),
+                patch("llm_launchpad.providers.local_host.shutil.which", side_effect=lambda b: "/usr/bin/docker" if b == "docker" else None),
+                patch("llm_launchpad.providers.local_host.subprocess.run", side_effect=_fake_run),
+                patch("llm_launchpad.providers.local_host.authenticated_endpoint_ready", return_value=False),
+                patch("llm_launchpad.providers.local_host.time.sleep", side_effect=AssertionError("readiness waited instead of failing fast")),
+                patch("huggingface_hub.get_token", return_value=""),
+            ):
+                with self.assertRaises(RuntimeError) as ctx:
+                    deploy_local_host(
+                        spec=spec,
+                        inspection=inspection,
+                        compute=compute,
+                        state_path=Path(tmp) / "state.json",
+                        logs_dir=Path(tmp) / "logs",
+                        readiness_timeout_seconds=600,
+                    )
+        message = str(ctx.exception)
+        self.assertIn("exit code 137", message)
+        self.assertIn("CUDA out of memory", message)
+        self.assertTrue(any(cmd[1] == "inspect" for cmd in seen_commands))
+        self.assertTrue(any(cmd[1] == "logs" for cmd in seen_commands))
+
 
 class MultiGpuSshAndDoctorTests(unittest.TestCase):
     def test_ssh_host_supports_gpu_ids_non_colliding_remote_ports_and_logs(self) -> None:
@@ -255,12 +379,129 @@ class MultiGpuSshAndDoctorTests(unittest.TestCase):
                     return_value=HuggingFaceAuthStatus(authenticated=True, username="dev"),
                 ),
                 patch("llm_launchpad.engines.spec.GLOBAL_MANIFEST_PATH", manifest_path),
+                patch("llm_launchpad.providers.local_host.probe_local_compute", return_value=None),
             ):
                 checks = run_doctor_checks(settings_dir=Path(tmp))
             comp = next(c for c in checks if c.name == "Compute provider")
             self.assertTrue(comp.ok)
             self.assertIn("BYO-SSH", comp.detail)
             self.assertEqual(doctor_exit_code(checks), 0)
+
+
+class StopCallerReliabilityTests(unittest.TestCase):
+    def _store_with_route(self, tmp: str, provider: str) -> tuple[GatewayStore, GatewayRoute]:
+        store = GatewayStore(Path(tmp) / "gateway.db")
+        route = GatewayRoute(
+            alias=f"{provider}-one",
+            app_name=f"app-{provider}",
+            provider=provider,
+            backend="llamacpp",
+            resource_id="res",
+            upstream_url="http://127.0.0.1:18080",
+            model_id=f"{provider}-one",
+        )
+        store.upsert_route(route)
+        return store, route
+
+    def test_launchpad_down_does_not_mark_route_stopped_when_local_or_ssh_stop_fails(self) -> None:
+        targets = {
+            "local": "llm_launchpad.providers.local_host.stop_local_deployment",
+            "ssh": "llm_launchpad.providers.ssh_host.stop_ssh_host_deployment",
+        }
+        for provider, target in targets.items():
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as tmp:
+                store, route = self._store_with_route(tmp, provider)
+                launchpad = Launchpad(MagicMock(), gateway_store=store)
+                with (
+                    patch("llm_launchpad.gateway.store.load_connection_entries", return_value={}),
+                    patch("llm_launchpad.api.remove_connection") as remove_connection,
+                    patch(target, side_effect=RuntimeError("teardown failed")),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "teardown failed"):
+                        launchpad.down(route.alias)
+                still = store.get_route(route.alias)
+                assert still is not None
+                self.assertTrue(still.active)
+                remove_connection.assert_not_called()
+
+                with (
+                    patch("llm_launchpad.gateway.store.load_connection_entries", return_value={}),
+                    patch("llm_launchpad.api.remove_connection") as remove_connection,
+                    patch(target, return_value=False),
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "Could not stop"):
+                        launchpad.down(route.alias)
+                still = store.get_route(route.alias)
+                assert still is not None
+                self.assertTrue(still.active)
+                remove_connection.assert_not_called()
+
+                with (
+                    patch("llm_launchpad.gateway.store.load_connection_entries", return_value={}),
+                    patch("llm_launchpad.api.remove_connection") as remove_connection,
+                    patch(target, return_value=True),
+                ):
+                    launchpad.down(route.alias)
+                stopped = store.get_route(route.alias)
+                assert stopped is not None
+                self.assertFalse(stopped.active)
+                remove_connection.assert_called_once_with(route.app_name)
+
+    def test_cli_down_does_not_mark_route_stopped_when_local_or_ssh_stop_fails(self) -> None:
+        targets = {
+            "local": "llm_launchpad.providers.local_host.stop_local_deployment",
+            "ssh": "llm_launchpad.providers.ssh_host.stop_ssh_host_deployment",
+        }
+        for provider, target in targets.items():
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as tmp:
+                store, route = self._store_with_route(tmp, provider)
+                with (
+                    patch("llm_launchpad.gateway.store.load_connection_entries", return_value={}),
+                    patch("llm_launchpad.cli.up.GatewayStore", return_value=store),
+                    patch("llm_launchpad.cli.up.remove_connection") as remove_connection,
+                    patch(target, side_effect=RuntimeError("teardown failed")),
+                ):
+                    with self.assertRaises(typer.Exit) as failed_exit:
+                        run_down_command(route.alias, yes=True)
+                self.assertEqual(failed_exit.exception.exit_code, 1)
+                still = store.get_route(route.alias)
+                assert still is not None
+                self.assertTrue(still.active)
+                remove_connection.assert_not_called()
+
+                with (
+                    patch("llm_launchpad.gateway.store.load_connection_entries", return_value={}),
+                    patch("llm_launchpad.cli.up.GatewayStore", return_value=store),
+                    patch("llm_launchpad.cli.up.remove_connection") as remove_connection,
+                    patch(target, return_value=False),
+                ):
+                    with self.assertRaises(typer.Exit) as missing_exit:
+                        run_down_command(route.alias, yes=True)
+                self.assertEqual(missing_exit.exception.exit_code, 1)
+                still = store.get_route(route.alias)
+                assert still is not None
+                self.assertTrue(still.active)
+                remove_connection.assert_not_called()
+
+    def test_gateway_budget_teardown_fails_when_managed_stop_returns_false(self) -> None:
+        route = GatewayRoute(
+            alias="local-one",
+            provider="local",
+            upstream_url="http://127.0.0.1:18080",
+            model_id="local-one",
+        )
+        with patch("llm_launchpad.providers.local_host.stop_local_deployment", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "Could not stop local"):
+                asyncio.run(default_budget_exceeded_handler(route))
+        ssh_route = GatewayRoute(
+            alias="ssh-one",
+            provider="ssh",
+            upstream_url="http://127.0.0.1:18081",
+            model_id="ssh-one",
+        )
+        with patch("llm_launchpad.providers.ssh_host.stop_ssh_host_deployment", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "Could not stop SSH"):
+                asyncio.run(default_budget_exceeded_handler(ssh_route))
 
 
 if __name__ == "__main__":
