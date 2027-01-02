@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Iterator
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import unittest
 
@@ -601,3 +602,351 @@ def _stub_local_idle_watchdog(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
         lambda **kwargs: spawned.append(kwargs),
     )
     return spawned
+
+
+# --- Desktop notification guard -------------------------------------------
+#
+# Tests must never launch a real OS desktop-notification helper (osascript on
+# macOS, notify-send on Linux, PowerShell toasts on Windows, ...). Headless
+# unit tests can complete deployments, which calls the best-effort
+# ``send_desktop_notification`` sender; that sender swallows subprocess
+# failures, so the leak was invisible. Intercept the subprocess boundary for
+# every test and fail loudly on an unpermitted attempt. Focused notification
+# unit tests still exercise dispatch by patching ``subprocess``/``shutil``
+# inside their own scope, which temporarily replaces these wrappers, or by
+# declaring the guard fixture and calling ``permit_blocked_attempts()``.
+
+_BLOCKED_NOTIFICATION_BINARIES = frozenset(
+    {
+        "osascript",
+        "notify-send",
+        "terminal-notifier",
+        "growlnotify",
+        "toast",
+        "burnttoast",
+    }
+)
+_POWERSHELL_BINARIES = frozenset({"powershell", "pwsh"})
+_POWERSHELL_TOAST_MARKERS = (
+    "toastnotification",
+    "burnttoast",
+    "windows.ui.notifications",
+    "system.windows.forms.notifyicon",
+    "balloontip",
+)
+_DBUS_NOTIFICATION_BINARIES = frozenset({"gdbus", "dbus-send"})
+_DBUS_NOTIFICATION_MARKERS = ("org.freedesktop.notifications",)
+_SHELL_BINARIES = frozenset({"sh", "bash", "zsh", "dash", "cmd"})
+_SHELL_SEPARATORS = frozenset({";", ";;", "&", "&&", "|", "||", "(", ")", "\n"})
+_SHELL_WRAPPERS = frozenset({"env", "sudo", "nohup", "exec", "command"})
+
+
+class BlockedDesktopNotificationError(AssertionError):
+    """Raised when test code tries to launch a real OS desktop notifier."""
+
+
+class DesktopNotificationGuard:
+    """Record and block real OS desktop-notification subprocess launches."""
+
+    def __init__(self) -> None:
+        self._blocked: list[tuple[str, ...]] = []
+        self._permitted = False
+
+    @property
+    def blocked_commands(self) -> tuple[tuple[str, ...], ...]:
+        """Argv tuples of notifier commands this test attempted to launch."""
+        return tuple(self._blocked)
+
+    def permit_blocked_attempts(self) -> None:
+        """Let a guard regression test trigger and assert blocked attempts."""
+        self._permitted = True
+
+    @property
+    def has_unpermitted_attempts(self) -> bool:
+        """Whether the test launched a notifier without opting into a probe."""
+        return bool(self._blocked) and not self._permitted
+
+    def check(self, command: object, *, executable: object = None, shell: bool = False) -> None:
+        """Raise if ``command`` would invoke a real desktop notifier binary."""
+        binary = _desktop_notification_binary(command, executable=executable, shell=shell)
+        if binary is None:
+            return
+        argv = _command_tokens(command, shell=shell)
+        if executable is not None:
+            decoded_executable = _decode_argument(executable)
+            if decoded_executable is not None:
+                if argv:
+                    argv[0] = decoded_executable
+                else:
+                    argv = [decoded_executable]
+        self._blocked.append(tuple(argv))
+        raise BlockedDesktopNotificationError(
+            f"Tests must not launch real OS desktop notification binary {binary!r}: "
+            f"{argv!r}. Mock llm_launchpad.core.notifications.send_desktop_notification, "
+            "or patch subprocess/shutil in a focused notification test, instead."
+        )
+
+
+def _decode_argument(value: object) -> str | None:
+    if isinstance(value, bytes):
+        return os.fsdecode(value)
+    if isinstance(value, os.PathLike):
+        return os.fsdecode(os.fspath(value))
+    if isinstance(value, str):
+        return value
+    return None
+
+
+def _normalize_shell_newlines(text: str) -> str:
+    """Turn unquoted shell newlines into command separators for detection."""
+    pieces: list[str] = []
+    quote: str | None = None
+    escaped = False
+    for char in text:
+        if escaped:
+            pieces.append(char)
+            escaped = False
+            continue
+        if char == "\\" and quote != "'":
+            pieces.append(char)
+            escaped = True
+            continue
+        if quote is not None:
+            if char == quote:
+                quote = None
+            pieces.append(char)
+            continue
+        if char in {"'", '"'}:
+            quote = char
+            pieces.append(char)
+            continue
+        if char in {"\n", "\r"}:
+            pieces.append(" ; ")
+            continue
+        pieces.append(char)
+    return "".join(pieces)
+
+
+def _command_tokens(command: object, *, shell: bool = False) -> list[str]:
+    """Decode an argv sequence or shell command string for inspection."""
+    if isinstance(command, (str, bytes, os.PathLike)):
+        text = _decode_argument(command)
+        if not text or not text.strip():
+            return []
+        try:
+            if shell:
+                lexer = shlex.shlex(
+                    _normalize_shell_newlines(text),
+                    posix=True,
+                    punctuation_chars=";&|()",
+                )
+                lexer.whitespace_split = True
+                return list(lexer)
+            return shlex.split(text)
+        except ValueError:
+            return text.split()
+    if isinstance(command, (list, tuple)):
+        tokens: list[str] = []
+        for item in command:
+            decoded = _decode_argument(item)
+            if decoded is not None:
+                tokens.append(decoded)
+        return tokens
+    return []
+
+
+def _executable_stem(token: str) -> str:
+    name = token.replace("\\", "/").rsplit("/", 1)[-1].strip("\"'").lower()
+    return name[:-4] if name.endswith(".exe") else name
+
+
+def _nested_shell_tokens(tokens: list[str], start: int = 0) -> list[str] | None:
+    """Return tokens for the first ``-c``/``/c`` command payload after ``start``."""
+    for index in range(start + 1, len(tokens) - 1):
+        if tokens[index].lower() in {"-c", "/c"}:
+            return _command_tokens(tokens[index + 1], shell=True)
+    return None
+
+
+def _scan_notification_command(
+    tokens: list[str],
+    *,
+    shell: bool = False,
+    depth: int = 0,
+) -> str | None:
+    if not tokens or depth > 4:
+        return None
+    lower_tokens = [token.lower() for token in tokens]
+    joined = " ".join(lower_tokens)
+
+    def match(stem: str) -> str | None:
+        if stem in _BLOCKED_NOTIFICATION_BINARIES:
+            return stem
+        if stem in _POWERSHELL_BINARIES and any(
+            marker in joined for marker in _POWERSHELL_TOAST_MARKERS
+        ):
+            return stem
+        if stem in _DBUS_NOTIFICATION_BINARIES and any(
+            marker in joined for marker in _DBUS_NOTIFICATION_MARKERS
+        ):
+            return stem
+        if stem == "zenity" and "--notification" in lower_tokens:
+            return stem
+        if stem == "kdialog" and any(
+            flag in lower_tokens for flag in ("--passivepopup", "--notify")
+        ):
+            return stem
+        return None
+
+    def scan_shell_commands(start_index: int = 0) -> str | None:
+        expect_command = True
+        for index in range(start_index, len(tokens)):
+            token = tokens[index]
+            lower = lower_tokens[index]
+            stem = _executable_stem(token)
+            if token in _SHELL_SEPARATORS or lower in _SHELL_SEPARATORS:
+                expect_command = True
+                continue
+            if not expect_command:
+                continue
+            if stem in _SHELL_WRAPPERS:
+                continue
+            if "=" in token and "/" not in token.split("=", 1)[0]:
+                continue
+            if stem in _SHELL_BINARIES:
+                nested = _nested_shell_tokens(tokens, index)
+                if nested is not None:
+                    hit = _scan_notification_command(nested, shell=True, depth=depth + 1)
+                    if hit is not None:
+                        return hit
+            hit = match(stem)
+            if hit is not None:
+                return hit
+            expect_command = False
+        return None
+
+    if shell:
+        return scan_shell_commands()
+
+    first = _executable_stem(tokens[0])
+    hit = match(first)
+    if hit is not None:
+        return hit
+    if first in _SHELL_BINARIES:
+        nested = _nested_shell_tokens(tokens)
+        if nested is not None:
+            return _scan_notification_command(nested, shell=True, depth=depth + 1)
+    return None
+
+
+def _desktop_notification_binary(
+    command: object,
+    *,
+    executable: object = None,
+    shell: bool = False,
+) -> str | None:
+    tokens = _command_tokens(command, shell=shell)
+    if executable is not None:
+        decoded_executable = _decode_argument(executable)
+        if decoded_executable is not None:
+            tokens = [decoded_executable, *tokens[1:]] if tokens else [decoded_executable]
+    return _scan_notification_command(tokens, shell=shell)
+
+
+@pytest.fixture(autouse=True)
+def desktop_notification_guard(
+    monkeypatch: pytest.MonkeyPatch,
+    _offline_provider_clis: None,
+) -> Iterator[DesktopNotificationGuard]:
+    """Never let a test launch a real OS desktop notification subprocess.
+
+    Declared to run after ``_offline_provider_clis`` so normal provider CLI
+    calls still pass through the offline wrapper while notification binaries
+    are stopped before any process can spawn. Focused notification tests that
+    patch ``subprocess`` or ``shutil`` replace these wrappers for their scope.
+    """
+    guard = DesktopNotificationGuard()
+    previous_popen = subprocess.Popen
+    previous_run = subprocess.run
+    previous_call = subprocess.call
+    previous_check_call = subprocess.check_call
+    previous_check_output = subprocess.check_output
+    previous_getoutput = subprocess.getoutput
+    previous_getstatusoutput = subprocess.getstatusoutput
+    previous_os_system = os.system
+    previous_os_popen = os.popen
+
+    class GuardedPopen(previous_popen):  # type: ignore[valid-type, misc]
+        def __init__(self, args: object, *positional: object, **kwargs: object) -> None:
+            guard.check(
+                args,
+                executable=kwargs.get("executable"),
+                shell=bool(kwargs.get("shell", False)),
+            )
+            super().__init__(args, *positional, **kwargs)
+
+    def guarded_run(command: object, *args: object, **kwargs: object) -> object:
+        guard.check(
+            command,
+            executable=kwargs.get("executable"),
+            shell=bool(kwargs.get("shell", False)),
+        )
+        return previous_run(command, *args, **kwargs)
+
+    def guarded_call(command: object, *args: object, **kwargs: object) -> object:
+        guard.check(
+            command,
+            executable=kwargs.get("executable"),
+            shell=bool(kwargs.get("shell", False)),
+        )
+        return previous_call(command, *args, **kwargs)
+
+    def guarded_check_call(command: object, *args: object, **kwargs: object) -> object:
+        guard.check(
+            command,
+            executable=kwargs.get("executable"),
+            shell=bool(kwargs.get("shell", False)),
+        )
+        return previous_check_call(command, *args, **kwargs)
+
+    def guarded_check_output(command: object, *args: object, **kwargs: object) -> object:
+        guard.check(
+            command,
+            executable=kwargs.get("executable"),
+            shell=bool(kwargs.get("shell", False)),
+        )
+        return previous_check_output(command, *args, **kwargs)
+
+    def guarded_getoutput(command: object) -> str:
+        guard.check(command, shell=True)
+        return previous_getoutput(command)
+
+    def guarded_getstatusoutput(command: object) -> tuple[int, str]:
+        guard.check(command, shell=True)
+        return previous_getstatusoutput(command)
+
+    def guarded_os_system(command: object) -> int:
+        guard.check(command, shell=True)
+        return previous_os_system(command)  # type: ignore[arg-type]
+
+    def guarded_os_popen(command: object, mode: str = "r", buffering: int = -1) -> object:
+        guard.check(command, shell=True)
+        return previous_os_popen(command, mode, buffering)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
+    monkeypatch.setattr(subprocess, "run", guarded_run)
+    monkeypatch.setattr(subprocess, "call", guarded_call)
+    monkeypatch.setattr(subprocess, "check_call", guarded_check_call)
+    monkeypatch.setattr(subprocess, "check_output", guarded_check_output)
+    monkeypatch.setattr(subprocess, "getoutput", guarded_getoutput)
+    monkeypatch.setattr(subprocess, "getstatusoutput", guarded_getstatusoutput)
+    monkeypatch.setattr(os, "system", guarded_os_system)
+    monkeypatch.setattr(os, "popen", guarded_os_popen)
+    yield guard
+    if guard.has_unpermitted_attempts:
+        attempts = ", ".join(repr(argv) for argv in guard.blocked_commands)
+        pytest.fail(
+            "Test tried to launch a real OS desktop notification process "
+            f"({attempts}). Mock the notification sender or subprocess/shutil "
+            "instead; see desktop_notification_guard in tests/conftest.py."
+        )

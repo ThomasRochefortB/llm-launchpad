@@ -6,6 +6,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from threading import Event
+from typing import Any
 import io
 import unittest
 from unittest.mock import Mock, patch
@@ -103,11 +104,14 @@ class DeploymentTrackingTests(unittest.TestCase):
         app.deployment_jobs[job.id] = job
         with patch.object(app._orchestrator, "deploy", return_value=iter([
             OperationCompleteEvent(operation=OperationType.DEPLOY, success=False),
-        ])) as deploy:
+        ])) as deploy, patch(
+            "llm_launchpad.core.notifications.send_desktop_notification",
+        ) as desktop_notify:
             app._run_deployment_job(job)
         self.assertEqual(deploy.call_count, 1)
         # The skipped fallback never began, so the owner's entry survives
         # untouched; this job's own entry resolves like any plain failure.
+        desktop_notify.assert_called_once()
         self.assertIn(original, load_in_flight())
         self.assertIn("Failed", job.outcome)
 
@@ -173,8 +177,11 @@ class DeploymentTrackingTests(unittest.TestCase):
         app.deployment_jobs[job.id] = job
         with patch.object(app._orchestrator, "deploy", return_value=iter([
             OperationCompleteEvent(operation=OperationType.DEPLOY, success=False),
-        ])):
+        ])), patch(
+            "llm_launchpad.core.notifications.send_desktop_notification",
+        ) as desktop_notify:
             app._run_deployment_job(job)
+        desktop_notify.assert_called_once()
         self.assertEqual(load_in_flight(), ())
         self.assertTrue(job.finished.is_set())
 
@@ -406,3 +413,40 @@ class OperationsEmptyStateTests(unittest.IsolatedAsyncioTestCase):
             options = screen.query_one("#deployment-jobs", OptionList)
             self.assertEqual(options.option_count, 1)
             self.assertTrue(options.get_option_at_index(0).disabled)
+
+
+def test_plain_failure_regression_does_not_fire_real_osascript(
+    desktop_notification_guard: Any,
+) -> None:
+    """Running the plain-fail test must stay isolated from OS notifications."""
+    case = DeploymentTrackingTests("test_plain_failure_clears_this_jobs_own_recovery_record")
+    case.test_plain_failure_clears_this_jobs_own_recovery_record()
+    assert desktop_notification_guard.blocked_commands == ()
+
+
+def test_unisolated_plain_failure_scenario_is_blocked_by_desktop_notification_guard(
+    desktop_notification_guard: Any,
+) -> None:
+    """If a test forgets to mock the sender, the guard must stop osascript."""
+    desktop_notification_guard.permit_blocked_attempts()
+    app = TuiApp()
+    job = DeploymentJob("job", config("plain-fail"), MonitorScreen())
+    app.deployment_jobs[job.id] = job
+    with (
+        patch.object(app._orchestrator, "deploy", return_value=iter([
+            OperationCompleteEvent(operation=OperationType.DEPLOY, success=False),
+        ])),
+        patch("llm_launchpad.core.notifications.sys.platform", "darwin"),
+        patch(
+            "llm_launchpad.core.notifications.shutil.which",
+            return_value="/usr/bin/osascript",
+        ),
+    ):
+        app._run_deployment_job(job)
+
+    attempts = desktop_notification_guard.blocked_commands
+    assert len(attempts) == 1
+    assert attempts[0][0] == "osascript"
+    assert attempts[0][-1] == "plain-fail failed on Modal: Deployment failed."
+    assert job.finished.is_set()
+    assert load_in_flight() == ()

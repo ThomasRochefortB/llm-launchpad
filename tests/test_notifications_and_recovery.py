@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
 import unittest
 from unittest.mock import patch
 
@@ -11,10 +13,12 @@ from textual.widgets import Switch
 
 from llm_launchpad.core.config import ConfigStore
 from llm_launchpad.core.notifications import (
+    detect_multiplexer,
     emit_terminal_notification,
     format_deployment_notification,
     osc_9_sequence,
     sanitize_notification_text,
+    send_desktop_notification,
     terminal_notification_sequence,
     wrap_terminal_passthrough,
 )
@@ -87,6 +91,234 @@ class NotificationHelpersTests(unittest.TestCase):
         disabled = LaunchpadSettings(notify_on_complete=False)
         reloaded = LaunchpadSettings.from_dict(disabled.to_dict())
         self.assertFalse(reloaded.notify_on_complete)
+
+    def test_sanitize_truncates_and_collapses_whitespace(self) -> None:
+        self.assertEqual(sanitize_notification_text("  hello\n\tworld  "), "hello world")
+        truncated = sanitize_notification_text("a" * 200, max_length=10)
+        self.assertEqual(truncated, "aaaaaaaaa…")
+        self.assertEqual(len(truncated), 10)
+        self.assertEqual(sanitize_notification_text("a" * 4 + " " + "b" * 10, max_length=10), "aaaa bbbb…")
+        self.assertEqual(terminal_notification_sequence("", ""), "")
+        self.assertEqual(
+            terminal_notification_sequence("\x1b\x07", "  \n "),
+            "",
+        )
+
+    def test_format_deployment_notification_uses_fallback_target_and_sanitizes_detail(self) -> None:
+        config = DeploymentConfig(
+            backend=BackendType.VLLM,
+            provider=ComputeProvider.MODAL,
+            app_name="demo-app",
+        )
+        title, body = format_deployment_notification(config, success=False)
+        self.assertEqual(title, "LLM Launchpad")
+        self.assertEqual(body, f"demo-app failed on {config.provider.display_name}")
+
+        _title, dirty_body = format_deployment_notification(
+            config,
+            success=False,
+            detail="failed\x1b]52;c;evil\x07\nnext;line",
+        )
+        self.assertIn("demo-app failed on Modal", dirty_body)
+        self.assertNotIn("\x1b", dirty_body)
+        self.assertNotIn("\x07", dirty_body)
+        self.assertNotIn(";", dirty_body)
+        self.assertNotIn("\n", dirty_body)
+        self.assertIn("failed", dirty_body)
+
+        _title, long_body = format_deployment_notification(
+            config,
+            success=False,
+            detail="x" * 200,
+        )
+        self.assertTrue(long_body.endswith("…"))
+        self.assertLessEqual(len(long_body), len("demo-app failed on Modal: ") + 90)
+
+    def test_detect_multiplexer_prefers_tmux_over_screen(self) -> None:
+        self.assertEqual(detect_multiplexer({}), (False, False))
+        self.assertEqual(detect_multiplexer({"TMUX": "/tmp/tmux-1000/default,1,0"}), (True, False))
+        self.assertEqual(detect_multiplexer({"TERM": "screen-256color"}), (False, True))
+        self.assertEqual(
+            detect_multiplexer({"TMUX": "/tmp/tmux", "TERM": "screen-256color"}),
+            (True, False),
+        )
+
+    def test_emit_terminal_notification_returns_false_for_bad_or_missing_writers(self) -> None:
+        class _BrokenWriter:
+            def write(self, _text: str) -> None:
+                raise OSError("stdout closed")
+
+        self.assertFalse(
+            emit_terminal_notification("LLM Launchpad", "ready", writer=_BrokenWriter())
+        )
+        self.assertFalse(
+            emit_terminal_notification("LLM Launchpad", "ready", writer=object())
+        )
+        with patch("llm_launchpad.core.notifications.sys.stdout") as stdout:
+            stdout.isatty.return_value = False
+            self.assertFalse(emit_terminal_notification("LLM Launchpad", "ready"))
+        stdout.write.assert_not_called()
+
+
+class DesktopNotificationSenderTests(unittest.TestCase):
+    """Platform selection and argv construction for the OS notification sender."""
+
+    def test_macos_uses_osascript_with_sanitized_arguments(self) -> None:
+        dirty_title = "Model\x1b]52;c;evil\x07"
+        dirty_body = "Qwen3 ready; rm -rf /\n" + "x" * 200
+        with (
+            patch.dict(os.environ, {"LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": ""}),
+            patch("llm_launchpad.core.notifications.sys.platform", "darwin"),
+            patch(
+                "llm_launchpad.core.notifications.shutil.which",
+                return_value="/usr/bin/osascript",
+            ) as which,
+            patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+        ):
+            self.assertTrue(send_desktop_notification(dirty_title, dirty_body))
+
+        which.assert_called_once_with("osascript")
+        popen.assert_called_once()
+        argv = popen.call_args.args[0]
+        self.assertEqual(argv[:2], ["osascript", "-e"])
+        self.assertIn("display notification (item 2 of argv)", argv[2])
+        safe_title = sanitize_notification_text(dirty_title, max_length=60)
+        safe_body = sanitize_notification_text(dirty_body, max_length=140)
+        self.assertEqual(argv[3:], [safe_title, safe_body])
+        for value in (argv[3], argv[4]):
+            self.assertNotIn("\x1b", value)
+            self.assertNotIn("\x07", value)
+            self.assertNotIn(";", value)
+            self.assertNotIn("\n", value)
+        self.assertLessEqual(len(argv[3]), 60)
+        self.assertLessEqual(len(argv[4]), 140)
+        self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+        self.assertIs(popen.call_args.kwargs["stdout"], subprocess.DEVNULL)
+        self.assertIs(popen.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_macos_skips_when_osascript_is_unavailable(self) -> None:
+        with (
+            patch.dict(os.environ, {"LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": ""}),
+            patch("llm_launchpad.core.notifications.sys.platform", "darwin"),
+            patch("llm_launchpad.core.notifications.shutil.which", return_value=None) as which,
+            patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+        ):
+            self.assertFalse(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
+        which.assert_called_once_with("osascript")
+        popen.assert_not_called()
+
+    def test_linux_uses_notify_send_when_graphical_session_is_present(self) -> None:
+        for session_key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+            env = {
+                "LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": "",
+                "DISPLAY": "",
+                "WAYLAND_DISPLAY": "",
+                "DBUS_SESSION_BUS_ADDRESS": "",
+                session_key: ":0",
+            }
+            with (
+                self.subTest(session_key=session_key),
+                patch.dict(os.environ, env, clear=True),
+                patch("llm_launchpad.core.notifications.sys.platform", "linux"),
+                patch(
+                    "llm_launchpad.core.notifications.shutil.which",
+                    return_value="/usr/bin/notify-send",
+                ) as which,
+                patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+            ):
+                self.assertTrue(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
+
+            which.assert_called_once_with("notify-send")
+            popen.assert_called_once()
+            self.assertEqual(
+                popen.call_args.args[0],
+                ["notify-send", "--app-name=LLM Launchpad", "--", "LLM Launchpad", "Qwen3 ready"],
+            )
+            self.assertIs(popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
+            self.assertIs(popen.call_args.kwargs["stdout"], subprocess.DEVNULL)
+            self.assertIs(popen.call_args.kwargs["stderr"], subprocess.DEVNULL)
+
+    def test_linux_requires_a_graphical_session(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": "",
+                    "DISPLAY": "",
+                    "WAYLAND_DISPLAY": "",
+                    "DBUS_SESSION_BUS_ADDRESS": "",
+                },
+                clear=True,
+            ),
+            patch("llm_launchpad.core.notifications.sys.platform", "linux"),
+            patch(
+                "llm_launchpad.core.notifications.shutil.which",
+                return_value="/usr/bin/notify-send",
+            ),
+            patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+        ):
+            self.assertFalse(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
+        popen.assert_not_called()
+
+    def test_linux_skips_when_notify_send_is_unavailable(self) -> None:
+        with (
+            patch.dict(
+                os.environ,
+                {
+                    "LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": "",
+                    "DISPLAY": ":0",
+                    "WAYLAND_DISPLAY": "",
+                    "DBUS_SESSION_BUS_ADDRESS": "",
+                },
+                clear=True,
+            ),
+            patch("llm_launchpad.core.notifications.sys.platform", "linux"),
+            patch("llm_launchpad.core.notifications.shutil.which", return_value=None) as which,
+            patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+        ):
+            self.assertFalse(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
+        which.assert_called_once_with("notify-send")
+        popen.assert_not_called()
+
+    def test_honors_explicit_environment_opt_out(self) -> None:
+        for value in ("1", "true", "TRUE", " yes "):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": value}),
+                patch("llm_launchpad.core.notifications.sys.platform", "darwin"),
+                patch("llm_launchpad.core.notifications.shutil.which") as which,
+                patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+            ):
+                self.assertFalse(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
+            which.assert_not_called()
+            popen.assert_not_called()
+
+    def test_unsupported_platform_and_blank_text_are_noops(self) -> None:
+        with (
+            patch.dict(os.environ, {"LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": ""}),
+            patch("llm_launchpad.core.notifications.sys.platform", "win32"),
+            patch("llm_launchpad.core.notifications.shutil.which") as which,
+            patch("llm_launchpad.core.notifications.subprocess.Popen") as popen,
+        ):
+            self.assertFalse(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
+            self.assertFalse(send_desktop_notification("\x1b\x07;;", "  \n\t "))
+            which.assert_not_called()
+            popen.assert_not_called()
+
+    def test_popen_failure_never_raises(self) -> None:
+        with (
+            patch.dict(os.environ, {"LLM_LAUNCHPAD_NO_DESKTOP_NOTIFY": ""}),
+            patch("llm_launchpad.core.notifications.sys.platform", "darwin"),
+            patch(
+                "llm_launchpad.core.notifications.shutil.which",
+                return_value="/usr/bin/osascript",
+            ),
+            patch(
+                "llm_launchpad.core.notifications.subprocess.Popen",
+                side_effect=OSError("cannot spawn"),
+            ),
+        ):
+            self.assertFalse(send_desktop_notification("LLM Launchpad", "Qwen3 ready"))
 
 
 class NotificationSettingsScreenTests(unittest.IsolatedAsyncioTestCase):
@@ -177,6 +409,7 @@ class TuiAppRecoveryAndNotificationTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(TuiApp, "_sync_opencode", return_value=None),
             patch.object(TuiApp, "run_worker", return_value=None),
+            patch("llm_launchpad.core.notifications.send_desktop_notification") as desktop_notify,
         ):
             app = TuiApp()
             async with app.run_test() as pilot:
@@ -198,6 +431,37 @@ class TuiAppRecoveryAndNotificationTests(unittest.IsolatedAsyncioTestCase):
                     app._notify_on_complete = False
                     app.notify_deployment_finished(config, success=True)
                     self.assertEqual(written, [])
+            # Headless test runs never dispatch a native desktop notification.
+            desktop_notify.assert_not_called()
+
+    def test_notify_deployment_finished_dispatches_desktop_when_enabled_and_not_headless(self) -> None:
+        app = TuiApp()
+        config = DeploymentConfig(
+            backend=BackendType.LLAMACPP,
+            provider=ComputeProvider.MODAL,
+            app_name="plain-fail",
+        )
+        with (
+            patch.object(app, "notify"),
+            patch("llm_launchpad.core.notifications.emit_terminal_notification") as terminal,
+            patch(
+                "llm_launchpad.core.notifications.send_desktop_notification",
+                return_value=False,
+            ) as desktop,
+        ):
+            app._notify_on_complete = True
+            app.notify_deployment_finished(config, success=False, detail="Deployment failed.")
+            desktop.assert_called_once_with(
+                "LLM Launchpad",
+                "plain-fail failed on Modal: Deployment failed.",
+            )
+            terminal.assert_not_called()
+
+            desktop.reset_mock()
+            app._notify_on_complete = False
+            app.notify_deployment_finished(config, success=True)
+            desktop.assert_not_called()
+            terminal.assert_not_called()
 
 
 if __name__ == "__main__":
