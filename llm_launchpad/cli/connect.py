@@ -13,8 +13,16 @@ import requests
 import typer
 
 from ..clients.connectors import SUPPORTED_CLIENTS, connect_client, render_shell_env
-from ..gateway.config import ensure_gateway_config
+from ..gateway.config import GatewayConfig, GatewayConfigError, ensure_gateway_config
 from ..gateway.store import GatewayStore
+
+
+def _ensure_gateway_config_or_exit() -> GatewayConfig:
+    try:
+        return ensure_gateway_config()
+    except GatewayConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
 
 
 def run_connect_command(
@@ -24,7 +32,7 @@ def run_connect_command(
     apply: bool = False,
 ) -> None:
     """Connect a coding agent or developer tool to the permanent local gateway."""
-    cfg = ensure_gateway_config()
+    cfg = _ensure_gateway_config_or_exit()
     store = GatewayStore()
     store.sync_from_connection_store()
     routes = store.list_routes(active_only=True)
@@ -48,7 +56,7 @@ def run_connect_command(
 
 def run_env_command(*, model: str | None = None, fish: bool = False) -> None:
     """Print shell exports for OPENAI_* and ANTHROPIC_* pointing at the local gateway."""
-    cfg = ensure_gateway_config()
+    cfg = _ensure_gateway_config_or_exit()
     typer.echo(render_shell_env(cfg, model=model, fish=fish))
 
 
@@ -207,7 +215,7 @@ def run_chat_command(
     resolved_model = (model or "").strip()
 
     if not resolved_url:
-        cfg = ensure_gateway_config()
+        cfg = _ensure_gateway_config_or_exit()
         store = GatewayStore()
         store.sync_from_connection_store()
         route = store.resolve_route(resolved_model or "default")

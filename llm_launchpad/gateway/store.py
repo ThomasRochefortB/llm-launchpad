@@ -636,7 +636,8 @@ class GatewayStore:
         synced = 0
         for name, up in manifest.upstreams.items():
             resolved_key = up.api_key or (os.environ.get(up.api_key_env, "").strip() if up.api_key_env else "")
-            self.upsert_route(
+            candidate = preserve_route_sync_fields(
+                self.get_route(name),
                 GatewayRoute(
                     alias=name,
                     app_name=f"external:{name}",
@@ -652,8 +653,9 @@ class GatewayStore:
                     verified_tools=up.verified_tools,
                     verified_vision=up.verified_vision,
                     reasoning_enabled=up.reasoning_enabled,
-                )
+                ),
             )
+            self.upsert_route(candidate)
             synced += 1
         for alias_name, alias_cfg in manifest.aliases.items():
             if self.get_alias(alias_name) is None:

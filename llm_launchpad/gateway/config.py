@@ -82,13 +82,13 @@ class GatewayConfig:
         raw_started = payload.get("started_at")
         started_at = float(raw_started) if isinstance(raw_started, (int, float)) else None
         raw_max_size = payload.get("client_max_size")
-        try:
-            client_max_size = (
-                int(raw_max_size) if raw_max_size is not None else DEFAULT_CLIENT_MAX_SIZE
-            )
-        except (TypeError, ValueError):
-            client_max_size = DEFAULT_CLIENT_MAX_SIZE
-        if client_max_size <= 0:
+        if (
+            isinstance(raw_max_size, int)
+            and not isinstance(raw_max_size, bool)
+            and raw_max_size > 0
+        ):
+            client_max_size = raw_max_size
+        else:
             client_max_size = DEFAULT_CLIENT_MAX_SIZE
         return cls(
             host=host,

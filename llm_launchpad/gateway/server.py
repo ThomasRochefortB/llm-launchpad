@@ -783,18 +783,23 @@ class GatewayServer:
                 latency_ms = round((ended - started) * 1000.0, 2)
                 decode_s = max(1e-6, ended - (first_token_at or started))
                 tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
-                self.store.record_request(
-                    alias=route.alias,
-                    protocol="openai",
-                    status=upstream.status,
-                    prompt_tokens=p_tok,
-                    completion_tokens=completion_tokens,
-                    cached_tokens=cached_tok,
-                    ttft_ms=ttft_ms,
-                    latency_ms=latency_ms,
-                    tok_per_sec=tps,
-                    error=stream_error,
-                )
+                try:
+                    self.store.record_request(
+                        alias=route.alias,
+                        protocol="openai",
+                        status=upstream.status,
+                        prompt_tokens=p_tok,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=cached_tok,
+                        ttft_ms=ttft_ms,
+                        latency_ms=latency_ms,
+                        tok_per_sec=tps,
+                        error=stream_error,
+                    )
+                except Exception:
+                    log_exception(
+                        f"Failed to record streaming telemetry for gateway route {route.alias!r}"
+                    )
             return response
 
     async def _handle_openai_responses(self, request: web.Request) -> web.StreamResponse:
@@ -900,18 +905,23 @@ class GatewayServer:
                 latency_ms = round((ended - started) * 1000.0, 2)
                 decode_s = max(1e-6, ended - (first_token_at or started))
                 tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
-                self.store.record_request(
-                    alias=route.alias,
-                    protocol="responses",
-                    status=200,
-                    prompt_tokens=translator.input_tokens,
-                    completion_tokens=completion_tokens,
-                    cached_tokens=translator.cached_tokens,
-                    ttft_ms=ttft_ms,
-                    latency_ms=latency_ms,
-                    tok_per_sec=tps,
-                    error=stream_error,
-                )
+                try:
+                    self.store.record_request(
+                        alias=route.alias,
+                        protocol="responses",
+                        status=200,
+                        prompt_tokens=translator.input_tokens,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=translator.cached_tokens,
+                        ttft_ms=ttft_ms,
+                        latency_ms=latency_ms,
+                        tok_per_sec=tps,
+                        error=stream_error,
+                    )
+                except Exception:
+                    log_exception(
+                        f"Failed to record streaming telemetry for gateway route {route.alias!r}"
+                    )
             return response
 
     async def _handle_anthropic_count_tokens(self, request: web.Request) -> web.Response:
@@ -1032,16 +1042,21 @@ class GatewayServer:
                 latency_ms = round((ended - started) * 1000.0, 2)
                 decode_s = max(1e-6, ended - (first_token_at or started))
                 tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
-                self.store.record_request(
-                    alias=route.alias,
-                    protocol="anthropic",
-                    status=200,
-                    prompt_tokens=translator.input_tokens,
-                    completion_tokens=completion_tokens,
-                    cached_tokens=translator.cached_tokens,
-                    ttft_ms=ttft_ms,
-                    latency_ms=latency_ms,
-                    tok_per_sec=tps,
-                    error=stream_error,
-                )
+                try:
+                    self.store.record_request(
+                        alias=route.alias,
+                        protocol="anthropic",
+                        status=200,
+                        prompt_tokens=translator.input_tokens,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=translator.cached_tokens,
+                        ttft_ms=ttft_ms,
+                        latency_ms=latency_ms,
+                        tok_per_sec=tps,
+                        error=stream_error,
+                    )
+                except Exception:
+                    log_exception(
+                        f"Failed to record streaming telemetry for gateway route {route.alias!r}"
+                    )
             return response

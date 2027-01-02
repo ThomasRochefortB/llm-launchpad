@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import os
 from pathlib import Path
+import shlex
 import signal
 import subprocess
 import sys
@@ -124,15 +125,47 @@ def _read_process_command(pid: int) -> str | None:
     return command or None
 
 
-def is_gateway_daemon_pid(pid: int | None) -> bool:
-    """Verify a recorded PID still belongs to a Launchpad gateway daemon."""
-    if not is_pid_alive(pid):
+def _command_is_gateway(command: str) -> bool:
+    """Match both the detached daemon module and foreground CLI proxy entrypoints."""
+    if _GATEWAY_DAEMON_COMMAND_MARKER in command:
+        return True
+    try:
+        tokens = shlex.split(command)
+    except ValueError:
+        tokens = command.split()
+    if not tokens:
         return False
-    assert pid is not None
+    if not ("proxy" in tokens and "start" in tokens and ("--foreground" in tokens or "-f" in tokens)):
+        return False
+    first_name = Path(tokens[0]).name.lower()
+    if first_name in {"launchpad", "llm-launchpad", "llm_launchpad"}:
+        return True
+    for token in tokens:
+        name = Path(token).name.lower()
+        if (
+            token == "llm_launchpad.cli.main"
+            or token.endswith("llm_launchpad/cli/main.py")
+            or name in {"launchpad", "llm-launchpad"}
+        ):
+            return True
+    return False
+
+
+def _classify_gateway_pid(pid: int) -> str:
+    """Return match, mismatch, unknown, or dead for a recorded gateway PID."""
+    if not is_pid_alive(pid):
+        return "dead"
     command = _read_process_command(pid)
     if not command:
+        return "unknown"
+    return "match" if _command_is_gateway(command) else "mismatch"
+
+
+def is_gateway_daemon_pid(pid: int | None) -> bool:
+    """Verify a recorded PID still belongs to a Launchpad gateway process."""
+    if pid is None or pid <= 0:
         return False
-    return _GATEWAY_DAEMON_COMMAND_MARKER in command
+    return _classify_gateway_pid(pid) == "match"
 
 
 def _wait_for_pid_exit(pid: int, timeout: float) -> bool:
@@ -218,9 +251,21 @@ def stop_gateway_daemon(*, config_path: Path | None = None, wait_seconds: float 
         record_gateway_process(cfg, pid=None, path=config_path)
         return False
     if not is_gateway_daemon_pid(pid):
-        log_debug(f"Refusing to stop PID {pid}: command line does not match a Launchpad gateway daemon")
-        record_gateway_process(cfg, pid=None, path=config_path)
-        return False
+        command = _read_process_command(pid)
+        if not command:
+            if not is_pid_alive(pid):
+                record_gateway_process(cfg, pid=None, path=config_path)
+                return False
+            log_debug(
+                f"Could not verify the command line for live gateway PID {pid}; keeping PID record"
+            )
+            return False
+        if not _command_is_gateway(command):
+            log_debug(
+                f"Refusing to stop PID {pid}: command line does not match a Launchpad gateway daemon"
+            )
+            record_gateway_process(cfg, pid=None, path=config_path)
+            return False
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:

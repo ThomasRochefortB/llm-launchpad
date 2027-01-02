@@ -33,6 +33,7 @@ import requests
 
 from .core.benchmark import benchmark_config_from_endpoint
 from .core.connection_store import remove_connection, save_connection
+from .core.diagnostics import log_debug
 from .core.deployment_lifecycle import (
     LifecycleAttempt,
     LifecycleCallbacks,
@@ -61,7 +62,7 @@ from .engines.spec import (
     parse_duration_seconds,
     resolve_spec_target,
 )
-from .gateway.config import GatewayConfig, ensure_gateway_config, load_gateway_config
+from .gateway.config import GatewayConfig, GatewayConfigError, ensure_gateway_config, load_gateway_config
 from .gateway.daemon import probe_gateway_health, start_gateway_daemon
 from .gateway.store import GatewayRoute, GatewayStore, LogicalAlias, RouteTelemetry
 from .protocol.enums import BackendType, ComputeProvider, VisionMode
@@ -595,11 +596,20 @@ class Launchpad:
             try:
                 gw_cfg = start_gateway_daemon()
                 gateway_running = True
+            except GatewayConfigError as exc:
+                log_debug(f"Gateway config error; continuing without the local gateway: {exc}")
             except Exception:
-                gw_cfg = ensure_gateway_config()
-                gateway_running = probe_gateway_health(gw_cfg) is not None
+                try:
+                    gw_cfg = ensure_gateway_config()
+                except GatewayConfigError as exc:
+                    log_debug(f"Gateway config error; continuing without the local gateway: {exc}")
+                else:
+                    gateway_running = probe_gateway_health(gw_cfg) is not None
         else:
-            gw_cfg = load_gateway_config()
+            try:
+                gw_cfg = load_gateway_config()
+            except GatewayConfigError as exc:
+                log_debug(f"Gateway config error; using direct endpoint URLs: {exc}")
             gateway_running = gw_cfg is not None and probe_gateway_health(gw_cfg) is not None
 
         if chosen.provider == "local":
@@ -824,7 +834,11 @@ class Launchpad:
         """List registered gateway endpoints as typed :class:`Endpoint` handles."""
         store = self._store()
         store.sync_from_connection_store()
-        gw_cfg = load_gateway_config()
+        try:
+            gw_cfg = load_gateway_config()
+        except GatewayConfigError as exc:
+            log_debug(f"Gateway config error; listing direct endpoints: {exc}")
+            gw_cfg = None
         running = gw_cfg is not None and probe_gateway_health(gw_cfg) is not None
         return [
             _endpoint_from_route(route, gw_cfg, gateway_running=running, store_path=store.path)
@@ -838,7 +852,11 @@ class Launchpad:
         route = store.resolve_route(alias)
         if route is None:
             return None
-        gw_cfg = load_gateway_config()
+        try:
+            gw_cfg = load_gateway_config()
+        except GatewayConfigError as exc:
+            log_debug(f"Gateway config error; exposing direct endpoint: {exc}")
+            gw_cfg = None
         running = gw_cfg is not None and probe_gateway_health(gw_cfg) is not None
         return _endpoint_from_route(route, gw_cfg, gateway_running=running, store_path=store.path)
 

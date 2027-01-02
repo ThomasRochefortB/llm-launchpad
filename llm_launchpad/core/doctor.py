@@ -179,7 +179,7 @@ def run_doctor_checks(
         )
 
     try:
-        from ..gateway.config import load_gateway_config
+        from ..gateway.config import GatewayConfigError, load_gateway_config
         from ..gateway.daemon import probe_gateway_health
 
         gw_cfg = load_gateway_config()
@@ -198,6 +198,15 @@ def run_doctor_checks(
                     detail=gw_detail,
                 )
             )
+    except GatewayConfigError as exc:
+        checks.append(
+            DoctorCheck(
+                name="Local gateway",
+                ok=False,
+                required=False,
+                detail=str(exc),
+            )
+        )
     except Exception:
         pass
 

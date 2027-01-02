@@ -174,7 +174,11 @@ def proxy_service(
     target: str = typer.Option("systemd", "--format", help="Service template: systemd or launchd."),
 ) -> None:
     """Print a user service file (systemd or launchd) for keeping the gateway running."""
-    cfg = ensure_gateway_config()
+    try:
+        cfg = ensure_gateway_config()
+    except GatewayConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     try:
         validate_bind_host(cfg.host)
     except ValueError:

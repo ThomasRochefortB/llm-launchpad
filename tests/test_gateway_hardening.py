@@ -540,6 +540,52 @@ class GatewayServerHardeningTests(unittest.IsolatedAsyncioTestCase):
             ) as resp:
                 self.assertEqual(resp.status, 404)
 
+    async def test_streaming_telemetry_failure_is_logged_and_does_not_mask_response(self) -> None:
+        self._add_route("coder")
+        async with aiohttp.ClientSession() as session:
+            with (
+                patch.object(
+                    self.store, "record_request", side_effect=RuntimeError("sqlite busy")
+                ),
+                patch("llm_launchpad.gateway.server.log_exception") as log_exception,
+            ):
+                for path, headers, payload in (
+                    (
+                        "/v1/chat/completions",
+                        self.headers,
+                        {
+                            "model": "coder",
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hi"}],
+                        },
+                    ),
+                    (
+                        "/v1/responses",
+                        self.headers,
+                        {"model": "coder", "input": "hi", "stream": True},
+                    ),
+                    (
+                        "/v1/messages",
+                        {"x-api-key": "gw-secret"},
+                        {
+                            "model": "coder",
+                            "max_tokens": 32,
+                            "stream": True,
+                            "messages": [{"role": "user", "content": "hi"}],
+                        },
+                    ),
+                ):
+                    async with session.post(
+                        f"{self.gw_url}{path}",
+                        headers=headers,
+                        json=payload,
+                    ) as resp:
+                        self.assertEqual(resp.status, 200, path)
+                        await resp.read()
+            self.assertEqual(log_exception.call_count, 3)
+            for call in log_exception.call_args_list:
+                self.assertIn("Failed to record streaming telemetry", call.args[0])
+
     async def test_cleanup_bounds_stubborn_teardown_tasks_and_sweeper(self) -> None:
         server = GatewayServer(
             self.cfg,
@@ -644,6 +690,98 @@ class GatewayDaemonHardeningTests(unittest.TestCase):
                 patch("subprocess.run", side_effect=OSError("no ps")),
             ):
                 self.assertIsNone(_read_process_command(42))
+
+    def test_foreground_cli_process_identity_is_recognized(self) -> None:
+        foreground_commands = (
+            f"{sys.executable} -m llm_launchpad.cli.main proxy start --foreground",
+            "/opt/homebrew/bin/launchpad proxy start --foreground",
+            "/usr/local/bin/llm-launchpad proxy start -f",
+        )
+        for command in foreground_commands:
+            with (
+                patch("llm_launchpad.gateway.daemon.is_pid_alive", return_value=True),
+                patch(
+                    "llm_launchpad.gateway.daemon._read_process_command",
+                    return_value=command,
+                ),
+            ):
+                self.assertTrue(is_gateway_daemon_pid(123), command)
+        for command in (
+            "python -m llm_launchpad.cli.main proxy status",
+            "python -m llm_launchpad.cli.main connect",
+            "/usr/bin/sleep 30",
+        ):
+            with (
+                patch("llm_launchpad.gateway.daemon.is_pid_alive", return_value=True),
+                patch(
+                    "llm_launchpad.gateway.daemon._read_process_command",
+                    return_value=command,
+                ),
+            ):
+                self.assertFalse(is_gateway_daemon_pid(123), command)
+
+    def test_stop_foreground_cli_gateway_clears_pid_and_returns_true(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gateway.json"
+            record_gateway_process(
+                GatewayConfig(host="127.0.0.1", port=4100, api_key="llp-k"),
+                pid=4444,
+                path=path,
+            )
+            alive = True
+
+            def _kill(pid: int, sig: int) -> None:
+                nonlocal alive
+                self.assertEqual(pid, 4444)
+                self.assertEqual(sig, signal.SIGTERM)
+                alive = False
+
+            with (
+                patch("llm_launchpad.gateway.daemon.is_pid_alive", side_effect=lambda _pid: alive),
+                patch(
+                    "llm_launchpad.gateway.daemon._read_process_command",
+                    return_value=f"{sys.executable} -m llm_launchpad.cli.main proxy start --foreground",
+                ),
+                patch("llm_launchpad.gateway.daemon.os.kill", side_effect=_kill),
+            ):
+                self.assertTrue(stop_gateway_daemon(config_path=path, wait_seconds=1.0))
+            loaded = load_gateway_config(path)
+            assert loaded is not None
+            self.assertIsNone(loaded.pid)
+
+    def test_stop_indeterminate_command_inspection_preserves_live_pid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "gateway.json"
+            record_gateway_process(
+                GatewayConfig(host="127.0.0.1", port=4100, api_key="llp-k"),
+                pid=4545,
+                path=path,
+            )
+            with (
+                patch("llm_launchpad.gateway.daemon.is_pid_alive", return_value=True),
+                patch("llm_launchpad.gateway.daemon._read_process_command", return_value=None),
+                patch("llm_launchpad.gateway.daemon.os.kill") as kill,
+                patch("llm_launchpad.gateway.daemon.log_debug") as log_debug,
+            ):
+                self.assertFalse(stop_gateway_daemon(config_path=path, wait_seconds=0.1))
+            kill.assert_not_called()
+            log_debug.assert_called_once()
+            loaded = load_gateway_config(path)
+            assert loaded is not None
+            self.assertEqual(loaded.pid, 4545)
+
+            # A failure to run ps is also indeterminate and must preserve the live PID.
+            with (
+                patch("llm_launchpad.gateway.daemon.is_pid_alive", return_value=True),
+                patch("llm_launchpad.gateway.daemon.Path", side_effect=lambda value: Path(value)),
+                patch("subprocess.run", side_effect=OSError("ps unavailable")),
+                patch("llm_launchpad.gateway.daemon.os.kill") as kill,
+            ):
+                self.assertFalse(stop_gateway_daemon(config_path=path, wait_seconds=0.1))
+            kill.assert_not_called()
+            loaded = load_gateway_config(path)
+            assert loaded is not None
+            self.assertEqual(loaded.pid, 4545)
 
     def test_zombie_process_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1219,7 +1357,12 @@ class GatewayConfigAndSyncHardeningTests(unittest.TestCase):
             assert loaded is not None
             self.assertEqual(loaded.client_max_size, DEFAULT_CLIENT_MAX_SIZE)
             self.assertEqual(loaded.port, 4200)
-            self.assertEqual(GatewayConfig.from_dict({"client_max_size": -1}).client_max_size, DEFAULT_CLIENT_MAX_SIZE)
+            for invalid in (-1, 0, True, False, "2048", 2.5, [2048]):
+                parsed = GatewayConfig.from_dict({"client_max_size": invalid})
+                self.assertEqual(parsed.client_max_size, DEFAULT_CLIENT_MAX_SIZE, invalid)
+            self.assertEqual(
+                GatewayConfig.from_dict({"client_max_size": 2048}).client_max_size, 2048
+            )
 
     def test_corrupt_gateway_json_raises_and_never_rotates_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1258,15 +1401,88 @@ class GatewayConfigAndSyncHardeningTests(unittest.TestCase):
             cfg_path = Path(tmp) / "gateway.json"
             cfg_path.write_text("{broken", encoding="utf-8")
             with patch("llm_launchpad.gateway.config.GATEWAY_CONFIG_PATH", cfg_path):
-                status = runner.invoke(cli_app, ["proxy", "status"])
-                self.assertEqual(status.exit_code, 1)
-                self.assertIn("Error:", status.output)
-                stopped = runner.invoke(cli_app, ["proxy", "stop"])
-                self.assertEqual(stopped.exit_code, 1)
-                self.assertIn("Error:", stopped.output)
-                started = runner.invoke(cli_app, ["proxy", "start", "--foreground"])
-                self.assertEqual(started.exit_code, 1)
-                self.assertIn("Error:", started.output)
+                for args in (
+                    ["proxy", "status"],
+                    ["proxy", "stop"],
+                    ["proxy", "start", "--foreground"],
+                    ["proxy", "service"],
+                    ["connect"],
+                    ["connect", "claude-code"],
+                    ["env"],
+                    ["chat", "coder", "--prompt", "hi"],
+                ):
+                    result = runner.invoke(cli_app, args)
+                    self.assertEqual(result.exit_code, 1, (args, result.output))
+                    self.assertIn("Error:", result.output)
+                    self.assertIn("corrupt", result.output)
+                    self.assertNotIn("Traceback", result.output)
+            self.assertEqual(cfg_path.read_text(encoding="utf-8"), "{broken")
+
+    def test_up_gateway_fallback_warns_instead_of_crashing_post_deploy(self) -> None:
+        from llm_launchpad.cli import up as cli_up
+
+        with (
+            patch(
+                "llm_launchpad.cli.up.start_gateway_daemon",
+                side_effect=GatewayConfigError("corrupt gateway.json"),
+            ),
+            patch("llm_launchpad.cli.up.typer.echo") as echo,
+        ):
+            self.assertIsNone(cli_up._best_effort_up_gateway())
+        echo.assert_called_once()
+        self.assertIn("Warning:", echo.call_args.args[0])
+        self.assertIn("corrupt gateway.json", echo.call_args.args[0])
+
+        with (
+            patch(
+                "llm_launchpad.cli.up.start_gateway_daemon",
+                side_effect=RuntimeError("daemon failed"),
+            ),
+            patch(
+                "llm_launchpad.cli.up.ensure_gateway_config",
+                side_effect=GatewayConfigError("corrupt gateway.json"),
+            ),
+            patch("llm_launchpad.cli.up.typer.echo") as echo,
+        ):
+            self.assertIsNone(cli_up._best_effort_up_gateway())
+        echo.assert_called_once()
+        self.assertIn("Warning:", echo.call_args.args[0])
+
+        with patch(
+            "llm_launchpad.cli.up.ensure_gateway_config",
+            side_effect=GatewayConfigError("corrupt gateway.json"),
+        ):
+            summary = cli_up.gateway_health_summary()
+        self.assertFalse(summary["running"])
+        self.assertIn("corrupt gateway.json", summary["error"])
+
+    def test_api_endpoints_fall_back_to_direct_url_for_corrupt_gateway_config(self) -> None:
+        from llm_launchpad.api import Launchpad
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            cfg_path = root / "gateway.json"
+            cfg_path.write_text("{broken", encoding="utf-8")
+            store = GatewayStore(root / "gateway.db")
+            store.upsert_route(
+                GatewayRoute(
+                    alias="coder",
+                    upstream_url="http://127.0.0.1:18000",
+                    model_id="Qwen3",
+                )
+            )
+            with (
+                patch("llm_launchpad.gateway.config.GATEWAY_CONFIG_PATH", cfg_path),
+                patch.object(store, "sync_from_connection_store", return_value=0),
+            ):
+                launchpad = Launchpad(gateway_store=store)
+                endpoints = launchpad.endpoints()
+                endpoint = launchpad.endpoint("coder")
+            self.assertEqual(len(endpoints), 1)
+            self.assertFalse(endpoints[0].via_gateway)
+            assert endpoint is not None
+            self.assertFalse(endpoint.via_gateway)
+            self.assertEqual(endpoint.base_url, "http://127.0.0.1:18000")
             self.assertEqual(cfg_path.read_text(encoding="utf-8"), "{broken")
 
     def test_connection_sync_preserves_route_budget_idle_fallbacks_and_registration(self) -> None:
@@ -1387,6 +1603,48 @@ class GatewayConfigAndSyncHardeningTests(unittest.TestCase):
             assert fresh is not None
             self.assertEqual(fresh.registered_at, 333.0)
 
+    def test_store_sync_from_manifest_preserves_existing_route_fields(self) -> None:
+        from llm_launchpad.engines.spec import load_launchpad_manifest
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            toml_path = root / "launchpad.toml"
+            toml_path.write_text(
+                '[upstreams.ext]\nbase_url = "http://127.0.0.1:5555"\nmodel = "new-model"\n',
+                encoding="utf-8",
+            )
+            manifest = load_launchpad_manifest(
+                explicit_path=toml_path, global_path=root / "none.toml"
+            )
+            store = GatewayStore(root / "gateway.db")
+            store.upsert_route(
+                GatewayRoute(
+                    alias="ext",
+                    app_name="external:ext",
+                    provider="external",
+                    backend="openai",
+                    upstream_url="http://127.0.0.1:1111",
+                    model_id="old-model",
+                    one_time_cost_usd=2.0,
+                    max_spend_usd=9.0,
+                    idle_shutdown_seconds=180,
+                    fallback_aliases=("backup-a", "backup-b"),
+                    registered_at=123.0,
+                    last_request_at=456.0,
+                )
+            )
+            self.assertEqual(store.sync_from_manifest(manifest), 1)
+            route = store.get_route("ext")
+            assert route is not None
+            self.assertEqual(route.upstream_url, "http://127.0.0.1:5555")
+            self.assertEqual(route.model_id, "new-model")
+            self.assertEqual(route.one_time_cost_usd, 2.0)
+            self.assertEqual(route.max_spend_usd, 9.0)
+            self.assertEqual(route.idle_shutdown_seconds, 180)
+            self.assertEqual(route.fallback_aliases, ("backup-a", "backup-b"))
+            self.assertEqual(route.registered_at, 123.0)
+            self.assertEqual(route.last_request_at, 456.0)
+
     def test_connection_sync_logs_errors_instead_of_swallowing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1414,6 +1672,50 @@ class GatewayConfigAndSyncHardeningTests(unittest.TestCase):
             ):
                 connection_store.remove_connection("broken-app", path=root / "connections.json")
             log_exception.assert_called_once()
+
+
+class GatewayCorruptConfigTuiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tui_gateway_copy_actions_notify_error_for_corrupt_config(self) -> None:
+        from llm_launchpad.protocol.enums import BackendType, ComputeProvider
+        from llm_launchpad.protocol.models import EndpointInfo
+        from llm_launchpad.tui.app import TuiApp
+        from llm_launchpad.tui.screens.manage import ConnectionInfoScreen
+
+        class _TestTuiApp(TuiApp):
+            def on_mount(self) -> None:
+                self._username = "alice"
+
+        ep = EndpointInfo(
+            name="llp-vast-coder",
+            state="running",
+            backend=BackendType.VLLM,
+            provider=ComputeProvider.VAST,
+            instance_name="coder",
+            web_url="http://127.0.0.1:18000",
+            served_model_name="coder",
+            endpoint_api_key="ep-key",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "gateway.json"
+            cfg_path.write_text("{broken", encoding="utf-8")
+            with patch("llm_launchpad.gateway.config.GATEWAY_CONFIG_PATH", cfg_path):
+                app = _TestTuiApp()
+                async with app.run_test(size=(120, 40)) as pilot:
+                    screen = ConnectionInfoScreen(ep)
+                    await app.push_screen(screen)
+                    await pilot.pause()
+                    summary = ConnectionInfoScreen._gateway_summary("coder")
+                    self.assertIsNotNone(summary)
+                    self.assertIn("config error", summary or "")
+                    with patch.object(screen, "notify") as notify:
+                        screen.action_copy_claude_code()
+                        screen.action_copy_codex()
+                        screen.action_copy_shell_env()
+                    self.assertEqual(notify.call_count, 3)
+                    for call in notify.call_args_list:
+                        self.assertIn("Gateway config error", call.args[0])
+                        self.assertEqual(call.kwargs.get("severity"), "error")
+            self.assertEqual(cfg_path.read_text(encoding="utf-8"), "{broken")
 
 
 if __name__ == "__main__":
