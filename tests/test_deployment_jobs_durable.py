@@ -43,9 +43,17 @@ class DurableJobStoreTests(unittest.TestCase):
             patch.object(app, "_get_job_store", return_value=self.store),
             patch.object(app, "_sync_finished_job"),
             patch("llm_launchpad.core.runtime_health.record_explicit_health"),
+            patch(
+                "llm_launchpad.core.notifications.send_desktop_notification",
+            ) as desktop_notify,
         ):
             app._tail_persistent_job(job)
 
+        desktop_notify.assert_called_once()
+        self.assertEqual(
+            desktop_notify.call_args.args,
+            ("LLM Launchpad", "durable-app is ready on Modal"),
+        )
         results = [
             (message.operation, message.phase_only)
             for call in monitor.post_message.call_args_list
@@ -224,9 +232,15 @@ class DurableJobStoreTests(unittest.TestCase):
         monitor = Mock()
         app = TuiApp()
         job = DeploymentJob(id="failed-job", config=config, monitor=monitor, persistent_id=record.id)
-        with patch.object(app, "_get_job_store", return_value=self.store):
+        with patch.object(
+            app, "_get_job_store", return_value=self.store,
+        ), patch(
+            "llm_launchpad.core.notifications.send_desktop_notification",
+        ) as desktop_notify:
             app._tail_persistent_job(job)
 
+        desktop_notify.assert_called_once()
+        self.assertIn("durable-app failed on Modal", desktop_notify.call_args.args[1])
         done_messages = [
             message
             for call in monitor.post_message.call_args_list
