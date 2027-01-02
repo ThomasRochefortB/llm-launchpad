@@ -375,7 +375,7 @@ async def _scenario_tunnel_heal(out_dir: Path) -> dict[str, Any]:
 
 
 async def _scenario_budget_kill(out_dir: Path) -> dict[str, Any]:
-    """Verify failed teardown retries until confirmed, and background sweep kills idle routes."""
+    """Verify the 402 spend cap, failed-teardown retry, and background sweep stop."""
     with tempfile.TemporaryDirectory() as tmp:
         store = GatewayStore(Path(tmp) / "gw.db")
         cfg = GatewayConfig(host="127.0.0.1", port=0, api_key="verify-key")
@@ -391,16 +391,28 @@ async def _scenario_budget_kill(out_dir: Path) -> dict[str, Any]:
             )
         )
         attempts: list[str] = []
+        first_attempt_started = asyncio.Event()
+        release_teardown = asyncio.Event()
 
         async def _flaky_teardown(route: GatewayRoute) -> None:
             attempts.append(route.alias)
+            first_attempt_started.set()
+            # Keep the route active until the client has observed the 402,
+            # regardless of whether the sweeper or the request scheduled this
+            # teardown first. Without this gate the sweeper can stop the route
+            # before the request is sent, turning the 402 into a flaky 404.
+            await release_teardown.wait()
             if len(attempts) == 1:
                 raise RuntimeError("transient provider 429")
+
+        async def _no_wake(_requested_model: str) -> GatewayRoute | None:
+            return None
 
         gw = GatewayServer(
             cfg,
             store,
             on_budget_exceeded=_flaky_teardown,
+            route_waker=_no_wake,
             budget_sweep_interval_seconds=0.05,
         )
         gw_runner = web.AppRunner(gw.build_app())
@@ -417,19 +429,30 @@ async def _scenario_budget_kill(out_dir: Path) -> dict[str, Any]:
                     json={"model": "capped", "messages": [{"role": "user", "content": "hi"}]},
                 ) as resp:
                     status1 = resp.status
-                # Allow sweep to retry the failed teardown automatically even without another request.
+                # The first teardown attempt is now blocked in the gate (it may
+                # have been scheduled by this request or by the sweeper). Let it
+                # fail; the sweeper must retry and stop the route on its own.
+                await asyncio.wait_for(first_attempt_started.wait(), timeout=2.0)
+                release_teardown.set()
                 deadline = time.monotonic() + 2.0
                 while time.monotonic() < deadline:
                     route = store.get_route("capped")
                     if route is not None and not route.active:
                         break
-                    await asyncio.sleep(0.03)
+                    await asyncio.sleep(0.01)
+                async with session.post(
+                    f"{gw_url}/v1/chat/completions",
+                    headers={"Authorization": "Bearer verify-key"},
+                    json={"model": "capped", "messages": [{"role": "user", "content": "hi"}]},
+                ) as resp:
+                    status_after_stop = resp.status
         finally:
             await gw_runner.cleanup()
 
         final_route = store.get_route("capped")
         result = {
             "http_status": status1,
+            "http_status_after_stop": status_after_stop,
             "teardown_attempts": len(attempts),
             "route_active_after_retry": final_route.active if final_route else None,
         }
@@ -440,6 +463,8 @@ async def _scenario_budget_kill(out_dir: Path) -> dict[str, Any]:
             raise AssertionError(f"Expected teardown retry after transient failure, got {len(attempts)} attempt(s)")
         if final_route is None or final_route.active:
             raise AssertionError("Route should be marked stopped once teardown succeeds")
+        if status_after_stop != 404:
+            raise AssertionError(f"Expected 404 after teardown stopped the route, got {status_after_stop}")
         return result
 
 

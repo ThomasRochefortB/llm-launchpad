@@ -27,12 +27,16 @@ body:
         - CLI command (`up` / `ps` / `connect` / `deploy`)
         - Local gateway / Anthropic or OpenAI proxy
         - Client connectors (Claude Code / OpenCode / Codex / Aider)
+        - Local provider (zero-account Docker / native)
+        - BYO-SSH provider
         - Modal provider
         - Prime Intellect provider
         - Vast.ai provider
-        - BYO-SSH provider
+        - Python SDK
         - llama.cpp backend
         - vLLM backend
+        - OpenCode integration
+        - Docs
         - Packaging / install
         - Other
     validations:
