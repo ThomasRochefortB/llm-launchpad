@@ -31,7 +31,8 @@ jobs:
           tar -xzf trivy.tar.gz trivy
           while IFS=$'\t' read -r engine image; do
             echo "== $engine: $image =="
-            ./trivy image --image-src docker --no-progress --timeout 15m --scanners vuln \
+            # Remote pulls by digest; the runner has no pre-pulled local images.
+            ./trivy image --image-src remote --no-progress --timeout 15m --scanners vuln \
               --severity HIGH,CRITICAL --format json --output "scan-$engine.json" "$image"
             jq -r '[.Results[].Vulnerabilities[]?] | group_by([.PkgName,.Severity,.FixedVersion])[] |
               "\(.[0].PkgName): \(length) \(.[0].Severity), fix: \(.[0].FixedVersion // "unavailable")"' "scan-$engine.json"

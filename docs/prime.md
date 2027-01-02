@@ -89,7 +89,7 @@ Face and the dependencies used by the default bootstrap.
 ### Runtime images
 
 vLLM uses its upstream Docker Hub image. By default, llama.cpp installs the
-checksum-verified b13501 CUDA release in an NVIDIA runtime image during startup.
+checksum-verified b13880 CUDA release in an NVIDIA runtime image during startup.
 This works without access to the project's container registry.
 
 To skip installation, use `launchpad up --runtime-image` with a trusted

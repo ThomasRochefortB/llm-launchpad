@@ -6,7 +6,7 @@ official upstream images pinned by digest in
 
 | Engine | Image | CUDA floor |
 | --- | --- | --- |
-| llama.cpp | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13709` | 12.8 |
+| llama.cpp | `ghcr.io/ggml-org/llama.cpp:server-cuda-b13880` | 12.8 |
 | vLLM | `vllm/vllm-openai:v0.35.0` | 13.2 |
 
 `llm_launchpad/core/runtime_resolver.py` is the single source of truth for
@@ -40,7 +40,9 @@ registry hosting cost and no publishing step.
 1. Verify the new upstream release (CLI compatibility, CUDA and compute
    capability floors from the image's OCI config).
 2. Run `scripts/refresh_llamacpp_runtime_support.py` for llama.cpp, or edit
-   `runtimes.json` for vLLM; the refresh script syncs both llama.cpp files.
+   `runtimes.json` for vLLM; the refresh script syncs both llama.cpp files and
+   the Prime bootstrap script (`prime_llamacpp_install.sh`) using the published
+   release tarball checksum.
 3. Run the Trivy scan locally or via the workflow before merging.
 
 Custom images are only worth building if measured deployment benchmarks show
