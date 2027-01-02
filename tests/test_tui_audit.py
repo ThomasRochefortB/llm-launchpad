@@ -24,6 +24,7 @@ from tests.test_llamacpp_deploy_screen import _TestApp as LlamaApp
 from tests.test_vllm_deploy_screen import _TestApp as VllmApp
 from tests.test_storage_screen import _TestApp as StorageApp, _sample_snapshot
 from tests.test_tui_app_storage_cache import _MessageReceiver
+from tests.tui_helpers import resize_terminal
 
 
 class _StyledApp(App):
@@ -40,14 +41,12 @@ class TuiAuditInteractionTests(unittest.IsolatedAsyncioTestCase):
             screen.query_one("#repo-id", Input).value = "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF"
             await pilot.press("ctrl+d")
             self.assertIsNone(app.deployed_config)
-            await pilot.resize_terminal(80, 24)
-            # Textual 8 debounces App._on_resize by 1/120s before forwarding
-            # the Resize event to the screen; wait for the size gate to lift.
-            for _ in range(100):
-                if not screen.has_class("viewport-too-small"):
-                    break
-                await pilot.pause(0.01)
-            await pilot.pause()
+            await resize_terminal(
+                pilot,
+                80,
+                24,
+                settle=lambda: not screen.has_class("viewport-too-small"),
+            )
             await pilot.press("ctrl+d")
             self.assertIsNotNone(app.deployed_config)
 

@@ -26,6 +26,7 @@ from llm_launchpad.tui.screens.deploy import (
     VllmMemoryLoaded,
 )
 from llm_launchpad.tui.workers import StorageLoaded, VllmModelsLoaded
+from tests.tui_helpers import wait_until
 
 
 class _TestApp(App[None]):
@@ -802,9 +803,17 @@ class VllmDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 assert isinstance(screen, VllmDeployScreen)
                 screen.query_one("#model-name", Input).value = "Qwen/Qwen3-8B"
                 screen.query_one("#n-gpu", Input).value = "2"
-                await pilot.pause(0.06)
+                status = screen.query_one("#vllm-vram-status", Static)
+                await wait_until(
+                    pilot,
+                    lambda: (
+                        "~60.0 GB/GPU @ TP=2" in str(status.content)
+                        and bool(discover_reasoning.call_args_list)
+                    ),
+                    description="vLLM memory estimate and reasoning discovery",
+                )
 
-                text = str(screen.query_one("#vllm-vram-status", Static).content)
+                text = str(status.content)
                 self.assertIn("Estimated VRAM", text)
                 self.assertIn("~60.0 GB/GPU @ TP=2", text)
                 discover_reasoning.assert_any_call(
@@ -843,14 +852,25 @@ class VllmDeployScreenTests(unittest.IsolatedAsyncioTestCase):
 
                 screen = app.screen
                 assert isinstance(screen, VllmDeployScreen)
+                status = screen.query_one("#vllm-vram-status", Static)
                 screen.query_one("#model-name", Input).value = "Qwen/Qwen3.8-27B"
-                await pilot.pause(0.06)
-                self.assertIn("~132.0 GB total", str(screen.query_one("#vllm-vram-status", Static).content))
+                await wait_until(
+                    pilot,
+                    lambda: "~132.0 GB total" in str(status.content),
+                    description="vLLM memory estimate",
+                )
 
                 screen.query_one("#max-model-len", Input).value = "4096"
-                await pilot.pause(0.05)
+                await wait_until(
+                    pilot,
+                    lambda: (
+                        "ctx=4096" in str(status.content)
+                        and "~120.0 GB total" in str(status.content)
+                    ),
+                    description="capped-context vLLM estimate",
+                )
 
-                text = str(screen.query_one("#vllm-vram-status", Static).content)
+                text = str(status.content)
                 # Half the context halves the cache: 90 + 10, plus 20% overhead.
                 self.assertIn("ctx=4096", text)
                 self.assertIn("~120.0 GB total", text)
@@ -876,9 +896,14 @@ class VllmDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 screen = app.screen
                 assert isinstance(screen, VllmDeployScreen)
                 screen.query_one("#model-name", Input).value = "custom/model-no-metadata"
-                await pilot.pause(0.06)
+                status = screen.query_one("#vllm-vram-status", Static)
+                await wait_until(
+                    pilot,
+                    lambda: "N/A" in str(status.content),
+                    description="unavailable vLLM memory estimate",
+                )
 
-                text = str(screen.query_one("#vllm-vram-status", Static).content)
+                text = str(status.content)
                 self.assertIn("N/A", text)
 
     async def test_vllm_model_input_debounces_partial_memory_lookups(self) -> None:
@@ -893,7 +918,7 @@ class VllmDeployScreenTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch(
                 "llm_launchpad.tui.screens.deploy._MODEL_LOOKUP_DEBOUNCE_SECONDS",
-                0.04,
+                30.0,
             ),
             patch(
                 "llm_launchpad.tui.screens.deploy.fetch_vllm_memory_breakdown",
@@ -906,12 +931,24 @@ class VllmDeployScreenTests(unittest.IsolatedAsyncioTestCase):
                 screen = app.screen
                 assert isinstance(screen, VllmDeployScreen)
                 model_input = screen.query_one("#model-name", Input)
-
                 for value in ("Qwe", "Qwen/", "Qwen/Qwen3", "Qwen/Qwen3-8B"):
                     model_input.value = value
-                    await pilot.pause(0.005)
-                await pilot.pause(0.08)
-
+                    await pilot.pause()
+                # Nothing fires while the debounce window is open; the last
+                # edit replaced and stopped every earlier timer.
+                fetch_memory.assert_not_called()
+                timer = screen._model_lookup_timer
+                assert timer is not None
+                callback = timer._callback
+                timer.stop()
+                assert callable(callback)
+                callback()
+                await wait_until(
+                    pilot,
+                    lambda: fetch_memory.call_count >= 1,
+                    description="debounced vLLM memory lookup",
+                )
+                await pilot.pause()
                 fetch_memory.assert_called_once_with(
                     repo_id="Qwen/Qwen3-8B",
                     revision=None,
@@ -1092,7 +1129,12 @@ class VllmDeployFormPolishTests(unittest.IsolatedAsyncioTestCase):
                 screen = app.screen
                 assert isinstance(screen, VllmDeployScreen)
                 screen.query_one("#model-name", Input).value = "acme/very-large"
-                await pilot.pause(0.06)
+                status = screen.query_one("#vllm-vram-status", Static)
+                await wait_until(
+                    pilot,
+                    lambda: "~240.0 GB total" in str(status.content),
+                    description="vLLM disk-sizing memory estimate",
+                )
 
                 self.assertEqual(screen.query_one("#vast-disk-vllm", Input).value, "")
                 # 240 GB of weights does not fit the flat 100 GB default.

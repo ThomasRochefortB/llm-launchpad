@@ -184,7 +184,9 @@ class VastModelComparisonTests(unittest.TestCase):
         row = rows[0]
         self.assertEqual(row.offer.id, "1002")
         self.assertEqual(row.disk_gb, 131)
-        self.assertAlmostEqual(row.costs.total_per_hour_usd, 0.4262)
+        total_rate = row.costs.total_per_hour_usd
+        assert total_rate is not None
+        self.assertAlmostEqual(total_rate, 0.4262)
         self.assertEqual(row.costs.download_per_gb_usd, 0.002)
 
     def test_unknown_disk_price_stays_unknown_when_allocation_grows(self) -> None:

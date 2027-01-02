@@ -186,8 +186,10 @@ def test_create_replays_only_same_request_and_reports_unknown_allocation(backend
         assert request.call_args.kwargs["json_payload"]["idempotency_key"]
         events = list(PrimeDeploymentRunner(backend).deploy(cfg))
         assert request.call_args_list[-2] == request.call_args_list[-1]
-        assert isinstance(events[-1], OperationCompleteEvent)
-        assert events[-1].data["rollback"]["confirmed"] is False
+        completion = events[-1]
+        assert isinstance(completion, OperationCompleteEvent)
+        assert completion.data is not None
+        assert completion.data["rollback"]["confirmed"] is False
         assert any(isinstance(e, ErrorEvent) and "billing may continue" in e.message for e in events)
 
 
@@ -230,7 +232,10 @@ def test_anonymous_chat_aborts_and_removes_public_access(backend: PrimeBackend) 
         assert any(isinstance(e, ErrorEvent) and "unauthenticated" in e.message for e in events)
         assert request.call_args_list[-3].args == ("DELETE", "/sandbox/sb-1")
         assert request.call_args.args == ("DELETE", "/sandbox/networks/n-1")
-        assert isinstance(events[-1], OperationCompleteEvent) and events[-1].data["rollback"]["confirmed"]
+        completion = events[-1]
+        assert isinstance(completion, OperationCompleteEvent)
+        assert completion.data is not None
+        assert completion.data["rollback"]["confirmed"]
 
 
 def test_expired_sandbox_still_cleans_its_network(backend: PrimeBackend) -> None:
@@ -266,8 +271,10 @@ def test_preemption_and_failed_cleanup_are_visible(backend: PrimeBackend) -> Non
     ):
         events = list(PrimeDeploymentRunner(backend).deploy(config(spot=True)))
         assert any(isinstance(e, ErrorEvent) and "PREEMPTED" in e.message for e in events)
-        assert isinstance(events[-1], OperationCompleteEvent) and not events[-1].success
-        assert events[-1].data["rollback"]["confirmed"] is False
+        completion = events[-1]
+        assert isinstance(completion, OperationCompleteEvent) and not completion.success
+        assert completion.data is not None
+        assert completion.data["rollback"]["confirmed"] is False
 
 
 def test_abrupt_close_deletes_gpu(backend: PrimeBackend) -> None:

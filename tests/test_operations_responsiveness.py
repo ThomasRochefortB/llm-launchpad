@@ -140,7 +140,7 @@ class OperationsResponsivenessTests(unittest.IsolatedAsyncioTestCase):
             rows = [record("one"), record("two")]
             fail = False
 
-            def list_jobs(self) -> list[object]:
+            def list_jobs(self) -> list[SimpleNamespace]:
                 if self.fail:
                     raise OSError("database busy")
                 return self.rows

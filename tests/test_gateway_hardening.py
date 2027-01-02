@@ -207,7 +207,7 @@ class GatewayServerHardeningTests(unittest.IsolatedAsyncioTestCase):
                 json=payload,
             ) as resp:
                 self.assertEqual(resp.status, 200)
-        self.assertEqual(len(self.upstream_bodies[-1]["messages"][0]["content"]), len(big))  # type: ignore[index]
+        self.assertEqual(len(self.upstream_bodies[-1]["messages"][0]["content"]), len(big))  # ty: ignore[not-subscriptable]
 
     async def test_client_max_size_is_configurable_and_default_is_64_mib(self) -> None:
         self.assertEqual(self.server.client_max_size, DEFAULT_CLIENT_MAX_SIZE)
@@ -302,7 +302,7 @@ class GatewayServerHardeningTests(unittest.IsolatedAsyncioTestCase):
                 super().__init__(*args, **kwargs)  # type: ignore[arg-type]
                 self._writes = 0
 
-            async def write(self, data: bytes) -> None:
+            async def write(self, data: bytes) -> None:  # ty: ignore[incompatible-method-override]
                 self._writes += 1
                 if self._writes >= 2:
                     raise ConnectionResetError("simulated client disconnect")
@@ -345,7 +345,7 @@ class GatewayServerHardeningTests(unittest.IsolatedAsyncioTestCase):
                 super().__init__(*args, **kwargs)  # type: ignore[arg-type]
                 self._writes = 0
 
-            async def write(self, data: bytes) -> None:
+            async def write(self, data: bytes) -> None:  # ty: ignore[incompatible-method-override]
                 self._writes += 1
                 if self._writes >= 3:
                     raise ConnectionResetError("simulated client disconnect")

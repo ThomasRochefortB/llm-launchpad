@@ -124,7 +124,7 @@ class CliChatTests(unittest.TestCase):
             self.assertIn("[thinking] checking", result.output)
             self.assertIn("hello world", result.output)
             self.assertEqual(seen_bodies[0]["model"], "coder")
-            content = seen_bodies[0]["messages"][0]["content"]  # type: ignore[index]
+            content = seen_bodies[0]["messages"][0]["content"]  # ty: ignore[not-subscriptable]
             self.assertEqual(content[1]["type"], "image_url")
         finally:
             server.shutdown()

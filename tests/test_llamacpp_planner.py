@@ -861,7 +861,9 @@ class TopologyEstimateTests(unittest.TestCase):
             tuning=RuntimeTuning(parallel_slots=1),
             price_per_hour_usd=1.0,
         )
-        return next(point.output_tokens_per_second for point in points if point.concurrency == 1)
+        point = next(point for point in points if point.concurrency == 1)
+        assert point.output_tokens_per_second is not None
+        return point.output_tokens_per_second
 
     def test_layer_split_topology_does_not_inflate_single_stream_speed(self) -> None:
         single = self._single_stream_tps(1)

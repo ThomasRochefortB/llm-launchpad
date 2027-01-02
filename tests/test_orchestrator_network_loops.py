@@ -519,7 +519,7 @@ class OrchestratorNetworkLoopTests(unittest.TestCase):
         import subprocess as _sp
 
         exc = _sp.TimeoutExpired(cmd=["modal"], timeout=15)
-        exc.stdout = "partial-line\n"
+        exc.stdout = "partial-line\n"  # ty: ignore[invalid-assignment]
         with patch("llm_launchpad.core.warmup.subprocess.run", side_effect=exc):
             with patch("llm_launchpad.core.warmup.os.environ", {}):
                 events = list(fetch_historical_logs("myapp", set()))

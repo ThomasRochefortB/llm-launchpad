@@ -27,6 +27,7 @@ from llm_launchpad.tui.screens.main_menu import (
     _should_show_in_panel,
 )
 from llm_launchpad.core.hf_auth import HuggingFaceAuthStatus
+from tests.tui_helpers import resize_terminal
 
 _GIB = 1024**3
 
@@ -425,20 +426,17 @@ class HomeAestheticsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(tagline.display)
                 self.assertFalse(compact.display)
 
-                await pilot.resize_terminal(80, 24)
-                await pilot.pause()
+                await resize_terminal(pilot, 80, 24)
                 self.assertTrue(banner.display)
                 self.assertTrue(tagline.display)
                 self.assertFalse(compact.display)
 
-                await pilot.resize_terminal(60, 20)
-                await pilot.pause()
+                await resize_terminal(pilot, 60, 20)
                 self.assertFalse(banner.display)
                 self.assertFalse(tagline.display)
                 self.assertTrue(compact.display)
 
-                await pilot.resize_terminal(120, 16)
-                await pilot.pause()
+                await resize_terminal(pilot, 120, 16)
                 self.assertFalse(banner.display)
                 self.assertTrue(compact.display)
 
@@ -511,13 +509,11 @@ class HomeAestheticsTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("$14.20", str(card.content))
                 self.assertIn("$14.20", str(inline.content))
 
-                await pilot.resize_terminal(80, 24)
-                await pilot.pause()
+                await resize_terminal(pilot, 80, 24)
                 self.assertFalse(card.display)
                 self.assertTrue(inline.display)
 
-                await pilot.resize_terminal(40, 12)
-                await pilot.pause()
+                await resize_terminal(pilot, 40, 12)
                 self.assertFalse(card.display)
                 self.assertFalse(inline.display)
 

@@ -193,18 +193,35 @@ def pinned_gguf_directory(repo_id: str, artifact: GgufArtifact) -> PurePosixPath
     return PurePosixPath("pinned") / identity
 
 
+# GNU stat and BSD/macOS stat disagree on the flag for a numeric format, so
+# generated scripts probe once per call. Runtime containers are GNU, while the
+# full-script tests also execute them under macOS's BSD userland.
+_LLP_FILE_SIZE_FUNC = r"""
+llp_file_size() {
+    if stat -c %s / >/dev/null 2>&1; then
+        stat -c %s "$1" 2>/dev/null
+    else
+        stat -f %z "$1" 2>/dev/null
+    fi
+}
+"""
+
 # Shared POSIX sh GGUF staging helper. Uses curl + dd (available in minimal
 # CUDA runtime images without python3 or hf-xet). Large shards (>= 64 MiB)
 # pre-resolve the signed CDN URL once and run 24 dynamic work-stealing workers
 # over 32-128 MiB chunks written directly to disjoint offsets of "$tmp" via
 # dd conv=notrunc: 1x disk usage, zero straggler tail, fast per-chunk retries,
 # real-time block progress, and transparent fallback to single-stream curl.
-_LLP_STAGE_GGUF_FUNC = r"""
+_LLP_STAGE_GGUF_FUNC = _LLP_FILE_SIZE_FUNC + r"""
 llp_stage_gguf() (
     path=$1 size=$2 url=$3
-    if [ "$(stat -c %s "$path" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$path")" = GGUF ]; then exit 0; fi
+    if [ "$(llp_file_size "$path")" = "$size" ] && [ "$(head -c 4 "$path")" = GGUF ]; then exit 0; fi
     mkdir -p "$(dirname "$path")" || exit $?
-    tmp=$(mktemp --suffix=.incomplete "$path.XXXXXX") || exit $?
+    # BSD mktemp has no --suffix; create a unique sibling and rename it so the
+    # download still carries the .incomplete suffix the progress probe reads.
+    tmp_base=$(mktemp "$path.XXXXXX") || exit $?
+    tmp="$tmp_base.incomplete"
+    mv -f "$tmp_base" "$tmp" || { rm -f "$tmp_base"; exit 1; }
     wdir=""
     pids=""
     trap 'if [ -n "$pids" ]; then kill $pids 2>/dev/null || true; fi; rm -rf "$tmp" "$wdir"' EXIT
@@ -297,7 +314,7 @@ llp_stage_gguf() (
                         wait "$pid" || fail=1
                     done
                     pids=""
-                    if [ "$fail" = 0 ] && [ ! -f "$wdir/abort" ] && [ "$(stat -c %s "$tmp" 2>/dev/null)" = "$size" ] && [ "$(head -c 4 "$tmp")" = GGUF ]; then
+                    if [ "$fail" = 0 ] && [ ! -f "$wdir/abort" ] && [ "$(llp_file_size "$tmp")" = "$size" ] && [ "$(head -c 4 "$tmp")" = GGUF ]; then
                         staged=1
                     else
                         printf 'Parallel staging incomplete for %s; falling back to single-stream curl.\n' "$(basename "$path")" >&2
@@ -310,7 +327,7 @@ llp_stage_gguf() (
     if [ "$staged" = 0 ]; then
         curl "$@" --retry 3 "$url" -o "$tmp" || exit $?
     fi
-    if [ "$(stat -c %s "$tmp")" != "$size" ] || [ "$(head -c 4 "$tmp")" != GGUF ]; then
+    if [ "$(llp_file_size "$tmp")" != "$size" ] || [ "$(head -c 4 "$tmp")" != GGUF ]; then
         printf 'Downloaded GGUF did not match the planned artifact: %s\n' "$path" >&2
         exit 1
     fi
@@ -617,14 +634,15 @@ def _gguf_sidecar_setup(
         return setup, path
     quoted = shlex.quote(path)
     size_check = (
-        f'[ "$(stat -c %s {quoted})" = {artifact.size_bytes} ]'
+        f'[ "$(llp_file_size {quoted})" = {artifact.size_bytes} ]'
         if artifact.size_bytes
         else f"[ -s {quoted} ]"
     )
     # Expand the token inside the container. Omit the header for public
     # downloads; Hugging Face rejects an empty Bearer.
     setup = (
-        f"mkdir -p {shlex.quote(directory)} || exit $?; "
+        _LLP_FILE_SIZE_FUNC
+        + f"mkdir -p {shlex.quote(directory)} || exit $?; "
         f"if ! {size_check}; then "
         f"curl --fail --location --retry 3 --connect-timeout 20 "
         '${HF_TOKEN:+--header "Authorization: Bearer $HF_TOKEN"} '

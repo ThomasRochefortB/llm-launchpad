@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import types
 import unittest
+import unittest.mock
 from unittest.mock import patch
 
 from llm_launchpad.core.orchestrator import Orchestrator

@@ -185,6 +185,7 @@ class WarmupCertificationTests(unittest.TestCase):
             and event.operation == OperationType.WARMUP
         )
         self.assertTrue(completion.success)
+        assert completion.data is not None
         attestation = completion.data["attestation"]
         self.assertEqual(attestation.effective_context_tokens, 131_072)
         self.assertEqual(attestation.gpu_layers, 32)
@@ -283,6 +284,7 @@ class WarmupCertificationTests(unittest.TestCase):
 
         completion = self._warmup_completion(events)
         self.assertTrue(completion.success)
+        assert completion.data is not None
         attestation = completion.data["attestation"]
         self.assertTrue(attestation.gpu_resident)
         self.assertEqual(attestation.residency_evidence, EvidenceLevel.OBSERVED)
@@ -305,6 +307,7 @@ class WarmupCertificationTests(unittest.TestCase):
 
         completion = self._warmup_completion(events)
         self.assertTrue(completion.success)
+        assert completion.data is not None
         self.assertEqual(
             completion.data["attestation"].residency_evidence,
             EvidenceLevel.OBSERVED,
@@ -328,6 +331,7 @@ class WarmupCertificationTests(unittest.TestCase):
 
         completion = self._warmup_completion(events)
         self.assertTrue(completion.success)
+        assert completion.data is not None
         attestation = completion.data["attestation"]
         self.assertEqual(attestation.residency_evidence, EvidenceLevel.PREDICTED)
         self.assertTrue(

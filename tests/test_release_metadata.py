@@ -31,3 +31,10 @@ class ReleaseMetadataTests(unittest.TestCase):
         self.assertEqual(scripts["llm-launchpad"], "llm_launchpad.cli.main:main")
         self.assertEqual(scripts["launchpad"], "llm_launchpad.cli.main:main")
         self.assertEqual(scripts["modal"], "modal.__main__:main")
+
+    def test_pytest_disables_the_unused_anyio_plugin(self) -> None:
+        """Keep anyio's pytest 10-incompatible plugin out of this unittest suite."""
+        data = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+        addopts = data["tool"]["pytest"]["ini_options"]["addopts"]
+        self.assertIn("-p", addopts)
+        self.assertIn("no:anyio", addopts)

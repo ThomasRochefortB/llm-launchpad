@@ -457,7 +457,7 @@ class SshDriverAndHostTests(unittest.TestCase):
                     control_root=Path(tmp) / "tunnels",
                 )
         self.assertEqual(captured["entrypoint"], "/bin/sh")
-        shell_cmd = " ".join(captured["command"])  # type: ignore[arg-type]
+        shell_cmd = " ".join(captured["command"])  # ty: ignore[no-matching-overload]
         self.assertIn("--mmproj", shell_cmd)
         self.assertNotIn("--no-mmproj", shell_cmd)
         self.assertIn("/root/.cache/llama.cpp/projectors/", shell_cmd)
@@ -536,7 +536,7 @@ class SshDriverAndHostTests(unittest.TestCase):
                     control_root=Path(tmp) / "tunnels",
                 )
         self.assertEqual(captured["entrypoint"], "/bin/sh")
-        shell_cmd = " ".join(captured["command"])  # type: ignore[arg-type]
+        shell_cmd = " ".join(captured["command"])  # ty: ignore[no-matching-overload]
         self.assertIn("--mmproj", shell_cmd)
         self.assertNotIn("--no-mmproj", shell_cmd)
         self.assertIn("/root/.cache/llama.cpp/projectors/", shell_cmd)

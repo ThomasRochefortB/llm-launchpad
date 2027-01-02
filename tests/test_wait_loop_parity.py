@@ -116,7 +116,7 @@ class PrimePodWaitReportsProgressTests(unittest.TestCase):
             }
         )
         orchestrator = Orchestrator.__new__(Orchestrator)
-        orchestrator._prime_backend = backend  # type: ignore[attr-defined]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
 
         emitted_at: list[float] = []
         with (
@@ -163,7 +163,7 @@ class PrimePodWaitReportsProgressTests(unittest.TestCase):
             }
         )
         orchestrator = Orchestrator.__new__(Orchestrator)
-        orchestrator._prime_backend = backend  # type: ignore[attr-defined]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
         lines: list[str] = []
         with (
             patch.object(orchestrator_module.time, "monotonic", clock.monotonic),

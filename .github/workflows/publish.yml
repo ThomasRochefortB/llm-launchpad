@@ -10,6 +10,7 @@ jobs:
     name: Validate release tag
     if: github.repository == 'ThomasRochefortB/llm-launchpad'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
     steps:
@@ -37,6 +38,7 @@ jobs:
   publish:
     name: Publish to PyPI
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     needs: package-checks
     permissions:
       id-token: write

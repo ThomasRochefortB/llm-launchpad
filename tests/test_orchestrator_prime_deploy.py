@@ -162,7 +162,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             get_pod_logs=lambda pod_id, tail=200: [],
             delete_pod=lambda pod_id: None,
         )
-        orchestrator._prime_backend = backend  # type: ignore[assignment]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
 
         config = _prime_config(provider_options=PrimeProviderOptions(allow_insecure_http=True))
         with patch("llm_launchpad.core.orchestrator.shutdown_event") as shutdown:
@@ -208,7 +208,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             get_pod_logs=lambda pod_id, tail=200: [],
             delete_pod=lambda pod_id: None,
         )
-        orchestrator._prime_backend = backend  # type: ignore[assignment]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
 
         config = _prime_config()
         with patch("llm_launchpad.core.orchestrator.shutdown_event") as shutdown:
@@ -239,7 +239,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             get_pod_logs=lambda pod_id, tail=200: ["boom"],
             delete_pod=lambda pod_id: deleted.append(pod_id),
         )
-        orchestrator._prime_backend = backend  # type: ignore[assignment]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
 
         with patch("llm_launchpad.core.orchestrator.shutdown_event") as shutdown:
             shutdown.return_value.wait.return_value = False
@@ -269,7 +269,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             get_pod_logs=lambda pod_id, tail=200: [],
             delete_pod=lambda pod_id: deleted.append(pod_id),
         )
-        orchestrator._prime_backend = backend  # type: ignore[assignment]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
 
         config = _prime_config(provider_options=PrimeProviderOptions(keep_failed_resource=True))
         with patch("llm_launchpad.core.orchestrator.shutdown_event") as shutdown:
@@ -302,7 +302,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             get_pod_logs=lambda pod_id, tail=200: [],
             delete_pod=lambda pod_id: deleted.append(pod_id),
         )
-        orchestrator._prime_backend = backend  # type: ignore[assignment]
+        orchestrator._prime_backend = backend  # ty: ignore[invalid-assignment]
 
         config = _prime_config(provider_options=PrimeProviderOptions(allow_insecure_http=True))
         with patch("llm_launchpad.core.orchestrator.shutdown_event") as shutdown:
@@ -320,7 +320,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             {"status": "ACTIVE", "installationStatus": "FINISHED", "sshConnection": "ssh://x"},
         ])
         orchestrator = self._orchestrator()
-        orchestrator._prime_backend = SimpleNamespace(get_pod=lambda pod_id: next(states))  # type: ignore[assignment]
+        orchestrator._prime_backend = SimpleNamespace(get_pod=lambda pod_id: next(states))  # ty: ignore[invalid-assignment]
         with patch("llm_launchpad.core.orchestrator.shutdown_event") as shutdown:
             shutdown.return_value.wait.return_value = False
             pod = None
@@ -345,7 +345,7 @@ class OrchestratorPrimeDeployTests(unittest.TestCase):
             calls["n"] += 1
             return (calls["n"] >= 3, "" if calls["n"] >= 3 else "refused")
 
-        orchestrator._prime_backend = SimpleNamespace(public_endpoint_ready=_probe)  # type: ignore[assignment]
+        orchestrator._prime_backend = SimpleNamespace(public_endpoint_ready=_probe)  # ty: ignore[invalid-assignment]
         with patch("llm_launchpad.core.orchestrator.time.monotonic", side_effect=[0.0, 1.0, 2.0, 3.0]), patch(
             "llm_launchpad.core.orchestrator.shutdown_event"
         ) as shutdown:

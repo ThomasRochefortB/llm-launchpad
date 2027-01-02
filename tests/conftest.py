@@ -256,7 +256,7 @@ def _isolate_opencode_config(
 def _isolate_quick_deploy_catalog_cache(
     monkeypatch: pytest.MonkeyPatch,
     _isolation_root: Path,
-) -> None:
+) -> Iterator[None]:
     """Keep catalog warm-start snapshots out of the real user settings dir.
 
     ``quick_deploy._load_quick_deploy_catalog`` imports
@@ -449,7 +449,7 @@ def _offline_provider_clis(monkeypatch: pytest.MonkeyPatch) -> None:
     def run(command: object, *args: object, **kwargs: object) -> object:
         argv = _provider_cli_command(command)
         if argv is None:
-            return _REAL_SUBPROCESS_RUN(command, *args, **kwargs)
+            return _REAL_SUBPROCESS_RUN(command, *args, **kwargs)  # ty: ignore[no-matching-overload]
         output: str | bytes = "[]" if "--json" in argv[1:] else ""
         if not (kwargs.get("text") or kwargs.get("universal_newlines")):
             output = output.encode()
@@ -470,7 +470,7 @@ def _offline_provider_clis(monkeypatch: pytest.MonkeyPatch) -> None:
                     f"{' '.join(argv)}. Streaming CLI calls (deploy, logs) have to be "
                     "stubbed by the test; they cost a live deployment otherwise."
                 )
-            super().__init__(args, *positional, **kwargs)
+            super().__init__(args, *positional, **kwargs)  # ty: ignore[no-matching-overload]
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "Popen", OfflinePopen)
@@ -1147,12 +1147,12 @@ def desktop_notification_guard(
     previous_getoutput = subprocess.getoutput
     previous_getstatusoutput = subprocess.getstatusoutput
     previous_os_system = os.system
-    previous_os_popen = os.popen
+    previous_os_popen = os.popen  # ty: ignore[deprecated]
 
     class GuardedPopen(previous_popen):  # type: ignore[valid-type, misc]
         def __init__(self, args: object, *positional: object, **kwargs: object) -> None:
             _check_subprocess_call(guard, (args, *positional), kwargs)
-            super().__init__(args, *positional, **kwargs)
+            super().__init__(args, *positional, **kwargs)  # ty: ignore[no-matching-overload]
 
     def guarded_popen_family(previous: Callable[..., object]) -> Callable[..., object]:
         def guarded(*popenargs: object, **kwargs: object) -> object:
@@ -1175,7 +1175,7 @@ def desktop_notification_guard(
 
     def guarded_os_popen(command: object, mode: str = "r", buffering: int = -1) -> object:
         guard.check(command, shell=True)
-        return previous_os_popen(command, mode, buffering)  # type: ignore[arg-type]
+        return previous_os_popen(command, mode, buffering)  # ty: ignore[deprecated]
 
     monkeypatch.setattr(subprocess, "Popen", GuardedPopen)
     for name in ("run", "call", "check_call", "check_output"):

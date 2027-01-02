@@ -380,7 +380,7 @@ class TuiAppClipboardTests(unittest.TestCase):
     def test_copy_to_clipboard_writes_tmux_passthrough_sequence(self) -> None:
         writes: list[str] = []
         app = TuiApp()
-        app._driver = SimpleNamespace(write=writes.append)
+        app._driver = SimpleNamespace(write=writes.append)  # ty: ignore[invalid-assignment]
 
         with patch.dict("llm_launchpad.tui.app.os.environ", {"TMUX": "/tmp/tmux-1000/default,123,0"}):
             app.copy_to_clipboard("copied text")
@@ -397,7 +397,7 @@ class TuiAppClipboardTests(unittest.TestCase):
     def test_copy_to_clipboard_writes_screen_passthrough_sequence(self) -> None:
         writes: list[str] = []
         app = TuiApp()
-        app._driver = SimpleNamespace(write=writes.append)
+        app._driver = SimpleNamespace(write=writes.append)  # ty: ignore[invalid-assignment]
 
         with patch.dict("llm_launchpad.tui.app.os.environ", {"TERM": "screen-256color"}, clear=True):
             app.copy_to_clipboard("copied text")

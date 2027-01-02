@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import asyncio
 import unittest
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -41,6 +40,7 @@ from llm_launchpad.tui.screens.settings import SettingsScreen
 from llm_launchpad.tui.screens.setup import SetupRequiredScreen
 from llm_launchpad.tui.screens.storage import StorageDeleteConfirmScreen, StorageScreen
 from llm_launchpad.tui.workers import ConnectionSummaryReady, OperationDone
+from tests.tui_helpers import resize_terminal
 
 
 class _ScreenApp(App[None]):
@@ -300,18 +300,7 @@ class ResponsiveLayoutTests(unittest.IsolatedAsyncioTestCase):
 
     async def _resize_and_settle(self, pilot, screen: Screen, width: int, height: int) -> None:
         """Resize and wait for Textual 8's debounced App._on_resize to land."""
-        await pilot.resize_terminal(width, height)
-        # Textual 8 debounces App._on_resize by 1/120s before forwarding the
-        # Resize event to the screen; wait for the screen to adopt the new
-        # size rather than racing that timer with a single pause.
-        for _ in range(100):
-            if (screen.region.width, screen.region.height) == (width, height):
-                break
-            await asyncio.sleep(0.01)
-            await pilot.pause()
-        else:
-            self.fail(f"screen did not resize to {width}x{height}")
-        await pilot.pause()
+        await resize_terminal(pilot, width, height, screen=screen)
 
     async def _assert_screen_fits_supported_viewports(
         self,

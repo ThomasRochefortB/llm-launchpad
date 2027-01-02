@@ -138,7 +138,7 @@ def test_guard_blocks_notification_command_forms(desktop_notification_guard: Any
     ]
     for command, kwargs in commands:
         with pytest.raises(AssertionError, match="desktop notification"):
-            subprocess.run(command, **kwargs)  # type: ignore[arg-type]
+            subprocess.run(command, **kwargs)  # ty: ignore[no-matching-overload]
 
     assert len(desktop_notification_guard.blocked_commands) == len(commands)
 
@@ -163,11 +163,11 @@ def test_guard_inspects_positional_executable_and_shell_arguments(
         assert attempts[-1][0] == "/usr/bin/osascript"
 
     shell_positional_calls = [
-        lambda: subprocess.Popen(
+        lambda: subprocess.Popen(  # ty: ignore[no-matching-overload]
             "osascript -e 'display notification hi'",
             -1, None, None, None, None, None, None, True,
         ),
-        lambda: subprocess.run(
+        lambda: subprocess.run(  # ty: ignore[no-matching-overload]
             "osascript -e 'display notification hi'",
             -1, None, None, None, None, None, None, True,
         ),
@@ -179,7 +179,7 @@ def test_guard_inspects_positional_executable_and_shell_arguments(
             "osascript -e 'display notification hi'",
             -1, None, None, None, None, None, None, True,
         ),
-        lambda: subprocess.check_output(
+        lambda: subprocess.check_output(  # ty: ignore[no-matching-overload]
             "osascript -e 'display notification hi'",
             -1, None, None, None, None, None, None, True,
         ),
@@ -205,7 +205,7 @@ def test_guard_blocks_every_subprocess_entry_point(desktop_notification_guard: A
         lambda: subprocess.getoutput(shell_command),
         lambda: subprocess.getstatusoutput(shell_command),
         lambda: os.system(shell_command),
-        lambda: os.popen(shell_command),
+        lambda: os.popen(shell_command),  # ty: ignore[deprecated]
     ]
     for call in calls:
         with pytest.raises(AssertionError, match="desktop notification"):
@@ -240,7 +240,7 @@ def test_guard_blocks_env_split_string_payloads(
     ]
     for command, kwargs in commands:
         with pytest.raises(AssertionError, match="desktop notification"):
-            subprocess.run(command, **kwargs)  # type: ignore[arg-type]
+            subprocess.run(command, **kwargs)  # ty: ignore[no-matching-overload]
     assert len(desktop_notification_guard.blocked_commands) == len(commands)
 
 

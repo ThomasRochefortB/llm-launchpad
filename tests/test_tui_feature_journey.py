@@ -35,6 +35,7 @@ from llm_launchpad.tui.screens.storage import StorageScreen
 from tests.catalog_fixtures import activate_static_like_catalog
 from tests.test_manage_screen_routing import _endpoint
 from tests.test_storage_screen import _sample_snapshot
+from tests.tui_helpers import resize_terminal
 
 
 class _JourneyApp(TuiApp):
@@ -211,10 +212,10 @@ class TuiFeatureJourneyTests(unittest.IsolatedAsyncioTestCase):
         async with self.app.run_test(size=(100, 30)) as pilot:
             await self._settle(pilot)
             self.app.push_screen(SetupRequiredScreen())
-            await pilot.resize_terminal(60, 20)
+            await resize_terminal(pilot, 60, 20)
             self._capture("setup-60x20")
             self.app.pop_screen()
-            await pilot.resize_terminal(100, 30)
+            await resize_terminal(pilot, 100, 30)
             await pilot.press("m")
             await self._settle(pilot)
             self.assertIsInstance(self.app.screen, ManageScreen)
