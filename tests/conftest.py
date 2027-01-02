@@ -724,26 +724,27 @@ def _find_backtick_end(text: str, start: int) -> int | None:
 def _find_dollar_paren_end(text: str, start: int) -> int | None:
     depth = 1
     index = start
-    quote: str | None = None
+    in_single = False
+    in_double = False
     while index < len(text):
         char = text[index]
-        if quote == "'":
+        if in_single:
             if char == "'":
-                quote = None
+                in_single = False
             index += 1
             continue
         if char == "\\":
             index += 2
             continue
-        if char == "'":
-            quote = "'"
+        if char == "'" and not in_double:
+            in_single = True
             index += 1
             continue
         if char == '"':
-            quote = None if quote == '"' else '"'
+            in_double = not in_double
             index += 1
             continue
-        if quote is None:
+        if not in_double:
             if char == "(":
                 depth += 1
             elif char == ")":
@@ -758,23 +759,24 @@ def _extract_command_substitutions(text: str) -> list[str]:
     """Return bodies of unquoted backtick and ``$(...)`` command substitutions."""
     bodies: list[str] = []
     index = 0
-    quote: str | None = None
+    in_single = False
+    in_double = False
     while index < len(text):
         char = text[index]
-        if quote == "'":
+        if in_single:
             if char == "'":
-                quote = None
+                in_single = False
             index += 1
             continue
         if char == "\\":
             index += 2
             continue
-        if char == "'":
-            quote = "'"
+        if char == "'" and not in_double:
+            in_single = True
             index += 1
             continue
         if char == '"':
-            quote = None if quote == '"' else '"'
+            in_double = not in_double
             index += 1
             continue
         if char == "`":
@@ -992,9 +994,62 @@ def _shell_segments(tokens: list[str]) -> list[list[str]]:
     return segments
 
 
+def _env_split_string_tokens(tokens: list[str]) -> list[str] | None:
+    """Expand an ``env -S/--split-string`` operand into argv tokens to scan."""
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        stem = _executable_stem(token)
+        if _is_env_assignment(token) or stem in _SHELL_CONTROL_KEYWORDS:
+            index += 1
+            continue
+        if stem == "env":
+            cursor = index + 1
+            while cursor < len(tokens):
+                operand = tokens[cursor]
+                if operand == "--":
+                    return None
+                if operand.startswith("-") and operand != "-":
+                    option, equals, inline = operand.partition("=")
+                    if option in {"-S", "--split-string"}:
+                        if equals:
+                            payload = inline
+                            remainder = tokens[cursor + 1:]
+                        elif cursor + 1 < len(tokens):
+                            payload = tokens[cursor + 1]
+                            remainder = tokens[cursor + 2:]
+                        else:
+                            return None
+                        return [*_shell_tokens(payload), *remainder]
+                    if (
+                        option in _WRAPPER_OPTIONS_WITH_VALUE["env"]
+                        and not equals
+                        and len(operand) == len(option)
+                    ):
+                        cursor += 2
+                    else:
+                        cursor += 1
+                    continue
+                if _is_env_assignment(operand):
+                    cursor += 1
+                    continue
+                return None
+            return None
+        if stem in _SHELL_WRAPPERS:
+            index = _advance_wrapper(tokens, index, stem)
+            continue
+        return None
+    return None
+
+
 def _scan_argv_segment(tokens: list[str], *, depth: int = 0) -> str | None:
     if not tokens or depth > 5:
         return None
+    env_split = _env_split_string_tokens(tokens)
+    if env_split is not None:
+        hit = _scan_argv_segment(env_split, depth=depth + 1)
+        if hit is not None:
+            return hit
     index = _command_index(tokens)
     if index >= len(tokens):
         return None
@@ -1002,7 +1057,10 @@ def _scan_argv_segment(tokens: list[str], *, depth: int = 0) -> str | None:
     hit = _match_notification_binary(command_tokens)
     if hit is not None:
         return hit
-    if _executable_stem(command_tokens[0]) in _SHELL_BINARIES:
+    stem = _executable_stem(command_tokens[0])
+    if stem == "eval":
+        return _scan_shell_text(" ".join(command_tokens[1:]), depth=depth + 1)
+    if stem in _SHELL_BINARIES:
         payload = _shell_command_payload(command_tokens)
         if payload is not None:
             return _scan_shell_text(payload, depth=depth + 1)

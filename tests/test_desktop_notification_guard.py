@@ -213,6 +213,50 @@ def test_guard_blocks_every_subprocess_entry_point(desktop_notification_guard: A
     assert len(desktop_notification_guard.blocked_commands) == len(calls)
 
 
+def test_guard_blocks_substitutions_after_apostrophe_in_double_quotes(
+    desktop_notification_guard: Any,
+) -> None:
+    desktop_notification_guard.permit_blocked_attempts()
+    commands = [
+        "echo \"it's $(osascript -e 'display notification hi')\"",
+        "echo \"it's `osascript -e 'display notification hi'`\"",
+    ]
+    for command in commands:
+        with pytest.raises(AssertionError, match="desktop notification"):
+            subprocess.run(command, shell=True)
+    assert len(desktop_notification_guard.blocked_commands) == len(commands)
+
+
+def test_guard_blocks_env_split_string_payloads(
+    desktop_notification_guard: Any,
+) -> None:
+    desktop_notification_guard.permit_blocked_attempts()
+    commands: list[tuple[object, dict[str, object]]] = [
+        ("env -S \"osascript -e 'display notification hi'\"", {"shell": True}),
+        (["env", "-S", "osascript -e 'display notification hi'"], {}),
+        (["env", "-S", "osascript", "-e", 'display notification "hi"'], {}),
+        (["env", "--split-string", "osascript", "-e", 'display notification "hi"'], {}),
+        (["env", "--split-string=osascript -e 'display notification hi'"], {}),
+    ]
+    for command, kwargs in commands:
+        with pytest.raises(AssertionError, match="desktop notification"):
+            subprocess.run(command, **kwargs)  # type: ignore[arg-type]
+    assert len(desktop_notification_guard.blocked_commands) == len(commands)
+
+
+def test_guard_blocks_eval_shell_builtin(desktop_notification_guard: Any) -> None:
+    desktop_notification_guard.permit_blocked_attempts()
+    commands = [
+        "eval \"osascript -e 'display notification hi'\"",
+        "eval \"echo hi; notify-send hi\"",
+        "if true; then eval \"osascript -e 'display notification hi'\"; fi",
+    ]
+    for command in commands:
+        with pytest.raises(AssertionError, match="desktop notification"):
+            subprocess.run(command, shell=True)
+    assert len(desktop_notification_guard.blocked_commands) == len(commands)
+
+
 def test_guard_allows_normal_subprocesses_and_offline_provider_clis(
     desktop_notification_guard: Any,
 ) -> None:
