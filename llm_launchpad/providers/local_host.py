@@ -315,14 +315,18 @@ def _process_state(pid: int) -> str | None:
     return state[0].upper() if state else None
 
 
-def _process_command_line(pid: int) -> str | None:
-    """Return the full command line for pid when the OS exposes it."""
+def _process_argv(pid: int) -> tuple[str, ...] | None:
+    """Return argv for pid when the OS exposes it."""
     try:
         raw = Path(f"/proc/{pid}/cmdline").read_bytes()
     except OSError:
         raw = b""
     if raw:
-        return raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip() or None
+        parts = [part.decode("utf-8", errors="replace") for part in raw.split(b"\x00")]
+        while parts and not parts[-1]:
+            parts.pop()
+        if parts:
+            return tuple(parts)
     try:
         res = subprocess.run(
             ["ps", "-p", str(pid), "-o", "command="],
@@ -336,7 +340,14 @@ def _process_command_line(pid: int) -> str | None:
     if returncode != 0:
         return None
     stdout = res.stdout if isinstance(res.stdout, str) else ""
-    return stdout.strip() or None
+    command = stdout.strip()
+    if not command:
+        return None
+    try:
+        argv = shlex.split(command, posix=True)
+    except ValueError:
+        return None
+    return tuple(argv) if argv else None
 
 
 def _is_pid_running(pid: int | None) -> bool:
@@ -360,18 +371,50 @@ def _docker_reports_container_absent(output: str) -> bool:
     return "no such container" in text or "no such object" in text
 
 
-def _expected_runner_markers(record: LocalDeploymentRecord) -> tuple[str, ...]:
+def _runner_identity_spec(record: LocalDeploymentRecord) -> tuple[set[str], tuple[str, ...]]:
     runner = record.runner.strip().casefold()
-    markers: list[str] = []
+    if not runner:
+        return set(), ()
+    basenames = {runner}
+    modules: list[str] = []
     if "llama" in runner:
-        markers.extend(("llama-server", "llama_server"))
+        basenames.update({"llama-server", "llama_server"})
+        modules.extend(("llama_server", "llama_cpp"))
     if "vllm" in runner:
-        markers.append("vllm")
+        basenames.add("vllm")
+        modules.append("vllm")
     if "mlx" in runner:
-        markers.extend(("mlx_lm", "mlx-lm"))
-    if not markers and runner:
-        markers.append(runner)
-    return tuple(dict.fromkeys(markers))
+        basenames.update({"mlx-lm", "mlx_lm", "mlx_lm.server", "mlx-lm.server"})
+        modules.append("mlx_lm")
+    return basenames, tuple(dict.fromkeys(modules))
+
+
+def _is_python_executable(executable: str) -> bool:
+    name = Path(executable).name.casefold()
+    return name.startswith("python") or name.startswith("pypy")
+
+
+def _python_module_target(argv: tuple[str, ...]) -> str | None:
+    """Return the explicit ``-m`` module before any script/``-c`` argument."""
+    if len(argv) < 2:
+        return None
+    index = 1
+    while index < len(argv):
+        token = argv[index]
+        if token == "-m":
+            return argv[index + 1].casefold() if index + 1 < len(argv) else None
+        if token.startswith("-m") and len(token) > 2 and not token.startswith("--"):
+            return token[2:].casefold()
+        if token == "-c" or (token.startswith("-c") and len(token) > 2):
+            return None
+        if token in {"-X", "-W", "-Q"}:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        return None
+    return None
 
 
 def _local_process_identity(record: LocalDeploymentRecord) -> bool | None:
@@ -379,14 +422,22 @@ def _local_process_identity(record: LocalDeploymentRecord) -> bool | None:
     pid = record.pid
     if pid is None or pid <= 0:
         return False
-    command = _process_command_line(pid)
-    if command is None:
+    argv = _process_argv(pid)
+    if argv is None or not argv[0]:
         return None
-    markers = _expected_runner_markers(record)
-    if not markers:
+    basenames, modules = _runner_identity_spec(record)
+    if not basenames and not modules:
         return None
-    lowered = command.casefold()
-    return any(marker in lowered for marker in markers)
+    executable = argv[0]
+    if Path(executable).name.casefold() in basenames:
+        return True
+    if _is_python_executable(executable):
+        module = _python_module_target(argv)
+        if module is not None and any(
+            module == expected or module.startswith(f"{expected}.") for expected in modules
+        ):
+            return True
+    return False
 
 
 def _stop_existing_record(record: LocalDeploymentRecord) -> None:
