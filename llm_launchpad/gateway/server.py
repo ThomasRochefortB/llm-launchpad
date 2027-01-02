@@ -8,6 +8,7 @@ tunnels, logging real TTFT/tok/s/tokens, and enforcing hard spend limits.
 from __future__ import annotations
 
 import asyncio
+import codecs
 from collections.abc import Awaitable, Callable, Coroutine
 import hmac
 import importlib
@@ -27,7 +28,7 @@ from .anthropic import (
     extract_cached_tokens,
     openai_to_anthropic_response,
 )
-from .config import GatewayConfig
+from .config import DEFAULT_CLIENT_MAX_SIZE, GatewayConfig
 from .responses import (
     ResponsesStreamTranslator,
     chat_to_responses_response,
@@ -38,6 +39,51 @@ from .store import GatewayRoute, GatewayStore
 TunnelHealer = Callable[[GatewayRoute], Awaitable[str | None]]
 BudgetExceededHandler = Callable[[GatewayRoute], Coroutine[Any, Any, None]]
 RouteWaker = Callable[[str], Awaitable[GatewayRoute | None]]
+
+
+def _parse_sse_data_line(line: str) -> dict[str, Any] | None:
+    stripped = line.strip()
+    if not stripped.startswith("data:"):
+        return None
+    data_str = stripped[5:].strip()
+    if not data_str or data_str == "[DONE]":
+        return None
+    try:
+        event = json.loads(data_str)
+    except ValueError:
+        return None
+    return event if isinstance(event, dict) else None
+
+
+class _SSEEventDecoder:
+    """Incremental UTF-8 SSE decoder that survives multibyte characters split across chunks."""
+
+    def __init__(self) -> None:
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._buffer = ""
+
+    def feed(self, chunk: bytes) -> list[dict[str, Any]]:
+        self._buffer += self._decoder.decode(chunk)
+        return self._drain()
+
+    def flush(self) -> list[dict[str, Any]]:
+        self._buffer += self._decoder.decode(b"", final=True)
+        events = self._drain()
+        if self._buffer:
+            event = _parse_sse_data_line(self._buffer)
+            self._buffer = ""
+            if event is not None:
+                events.append(event)
+        return events
+
+    def _drain(self) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        while "\n" in self._buffer:
+            line, self._buffer = self._buffer.split("\n", 1)
+            event = _parse_sse_data_line(line)
+            if event is not None:
+                events.append(event)
+        return events
 
 
 async def default_route_waker(requested_model: str) -> GatewayRoute | None:
@@ -151,6 +197,8 @@ class GatewayServer:
         route_waker: RouteWaker | None = None,
         upstream_timeout_seconds: int = 600,
         budget_sweep_interval_seconds: float | None = 30.0,
+        client_max_size: int | None = None,
+        cleanup_timeout_seconds: float = 5.0,
     ) -> None:
         self.config = config
         self.store = store
@@ -159,6 +207,9 @@ class GatewayServer:
         self.route_waker = route_waker if route_waker is not None else default_route_waker
         self.upstream_timeout_seconds = upstream_timeout_seconds
         self.budget_sweep_interval_seconds = budget_sweep_interval_seconds
+        resolved_max_size = client_max_size if client_max_size is not None else config.client_max_size
+        self.client_max_size = resolved_max_size if resolved_max_size > 0 else DEFAULT_CLIENT_MAX_SIZE
+        self.cleanup_timeout_seconds = max(0.05, float(cleanup_timeout_seconds))
         self._session: aiohttp.ClientSession | None = None
         self._budget_confirmed: set[str] = set()
         self._teardown_tasks: dict[str, asyncio.Task[None]] = {}
@@ -167,7 +218,10 @@ class GatewayServer:
         self._budget_sweeper_task: asyncio.Task[None] | None = None
 
     def build_app(self) -> web.Application:
-        app = web.Application(middlewares=[self._auth_middleware])
+        app = web.Application(
+            middlewares=[self._auth_middleware],
+            client_max_size=self.client_max_size,
+        )
         app.on_startup.append(self._on_startup)
         app.on_cleanup.append(self._on_cleanup)
 
@@ -197,19 +251,34 @@ class GatewayServer:
             self._budget_sweeper_task = asyncio.create_task(self._budget_sweep_loop())
 
     async def _on_cleanup(self, _app: web.Application) -> None:
+        timeout = self.cleanup_timeout_seconds
         if self._budget_sweeper_task is not None:
-            self._budget_sweeper_task.cancel()
-            try:
-                await self._budget_sweeper_task
-            except asyncio.CancelledError:
-                pass
+            sweeper = self._budget_sweeper_task
             self._budget_sweeper_task = None
-        pending = list(self._teardown_tasks.values())
+            sweeper.cancel()
+            try:
+                await asyncio.wait_for(sweeper, timeout=timeout)
+            except (asyncio.CancelledError, asyncio.TimeoutError):
+                pass
+        pending = [task for task in self._teardown_tasks.values() if not task.done()]
         if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+            _, still_running = await asyncio.wait(pending, timeout=timeout)
+            if still_running:
+                for task in still_running:
+                    task.cancel()
+                _, stubborn = await asyncio.wait(still_running, timeout=timeout)
+                if stubborn:
+                    log_debug(
+                        f"Gateway cleanup timed out waiting for {len(stubborn)} teardown task(s)"
+                    )
+        self._teardown_tasks.clear()
         if self._session is not None:
-            await self._session.close()
+            session = self._session
             self._session = None
+            try:
+                await asyncio.wait_for(session.close(), timeout=timeout)
+            except asyncio.TimeoutError:
+                log_debug("Gateway cleanup timed out closing upstream HTTP session")
 
     async def _budget_sweep_loop(self) -> None:
         assert self.budget_sweep_interval_seconds is not None
@@ -304,6 +373,8 @@ class GatewayServer:
     async def _handle_register_route(self, request: web.Request) -> web.Response:
         try:
             body = await request.json()
+        except web.HTTPException:
+            raise
         except Exception:
             return web.json_response({"error": "Invalid JSON body."}, status=400)
         alias = str(body.get("alias") or "").strip()
@@ -356,6 +427,8 @@ class GatewayServer:
     async def _handle_set_alias(self, request: web.Request) -> web.Response:
         try:
             body = await request.json()
+        except web.HTTPException:
+            raise
         except Exception:
             return web.json_response({"error": "Invalid JSON body."}, status=400)
         alias = str(body.get("alias") or "").strip()
@@ -601,6 +674,8 @@ class GatewayServer:
     async def _forward_openai(self, request: web.Request, path: str) -> web.StreamResponse:
         try:
             body = await request.json()
+        except web.HTTPException:
+            raise
         except Exception:
             return web.json_response({"error": {"message": "Invalid JSON body."}}, status=400)
         requested_model = str(body.get("model") or "")
@@ -662,65 +737,76 @@ class GatewayServer:
                 headers={"Content-Type": "text/event-stream", "Cache-Control": "no-cache"},
             )
             await response.prepare(request)
+            decoder = _SSEEventDecoder()
             first_token_at: float | None = None
             p_tok, c_tok, cached_tok, est_chunks = 0, 0, 0, 0
-            buffer = ""
-            async for chunk_bytes in upstream.content.iter_any():
-                await response.write(chunk_bytes)
-                buffer += chunk_bytes.decode("utf-8", errors="replace")
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    stripped = line.strip()
-                    if not stripped.startswith("data:"):
-                        continue
-                    data_str = stripped[5:].strip()
-                    if data_str == "[DONE]":
-                        continue
-                    try:
-                        event = json.loads(data_str)
-                    except ValueError:
-                        continue
-                    if not isinstance(event, dict):
-                        continue
-                    cached = extract_cached_tokens(event)
-                    if cached > 0:
-                        cached_tok = cached
-                    usage = event.get("usage")
-                    if isinstance(usage, dict):
-                        if isinstance(usage.get("prompt_tokens"), int):
-                            p_tok = int(usage["prompt_tokens"])
-                        if isinstance(usage.get("completion_tokens"), int):
-                            c_tok = int(usage["completion_tokens"])
-                    choices = event.get("choices")
-                    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
-                        delta = choices[0].get("delta")
-                        if isinstance(delta, dict) and (delta.get("content") or delta.get("reasoning_content") or delta.get("tool_calls")):
-                            if first_token_at is None:
-                                first_token_at = time.perf_counter()
-                            est_chunks += 1
-            await response.write_eof()
-            ended = time.perf_counter()
-            completion_tokens = c_tok if c_tok > 0 else est_chunks
-            ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
-            latency_ms = round((ended - started) * 1000.0, 2)
-            decode_s = max(1e-6, ended - (first_token_at or started))
-            tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
-            self.store.record_request(
-                alias=route.alias,
-                protocol="openai",
-                status=upstream.status,
-                prompt_tokens=p_tok,
-                completion_tokens=completion_tokens,
-                cached_tokens=cached_tok,
-                ttft_ms=ttft_ms,
-                latency_ms=latency_ms,
-                tok_per_sec=tps,
-            )
+            stream_error = ""
+
+            def _consume(event: dict[str, Any]) -> None:
+                nonlocal first_token_at, p_tok, c_tok, cached_tok, est_chunks
+                cached = extract_cached_tokens(event)
+                if cached > 0:
+                    cached_tok = cached
+                usage = event.get("usage")
+                if isinstance(usage, dict):
+                    if isinstance(usage.get("prompt_tokens"), int):
+                        p_tok = int(usage["prompt_tokens"])
+                    if isinstance(usage.get("completion_tokens"), int):
+                        c_tok = int(usage["completion_tokens"])
+                choices = event.get("choices")
+                if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+                    delta = choices[0].get("delta")
+                    if isinstance(delta, dict) and (
+                        delta.get("content")
+                        or delta.get("reasoning_content")
+                        or delta.get("tool_calls")
+                    ):
+                        if first_token_at is None:
+                            first_token_at = time.perf_counter()
+                        est_chunks += 1
+
+            try:
+                async for chunk_bytes in upstream.content.iter_any():
+                    await response.write(chunk_bytes)
+                    for event in decoder.feed(chunk_bytes):
+                        _consume(event)
+                for event in decoder.flush():
+                    _consume(event)
+                await response.write_eof()
+            except BaseException as exc:
+                stream_error = f"{type(exc).__name__}: {exc}"[:300]
+                raise
+            finally:
+                ended = time.perf_counter()
+                completion_tokens = c_tok if c_tok > 0 else est_chunks
+                ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
+                latency_ms = round((ended - started) * 1000.0, 2)
+                decode_s = max(1e-6, ended - (first_token_at or started))
+                tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
+                try:
+                    self.store.record_request(
+                        alias=route.alias,
+                        protocol="openai",
+                        status=upstream.status,
+                        prompt_tokens=p_tok,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=cached_tok,
+                        ttft_ms=ttft_ms,
+                        latency_ms=latency_ms,
+                        tok_per_sec=tps,
+                        error=stream_error,
+                    )
+                except Exception:
+                    log_exception(
+                        f"Failed to record streaming telemetry for gateway route {route.alias!r}"
+                    )
             return response
 
     async def _handle_openai_responses(self, request: web.Request) -> web.StreamResponse:
         try:
             body = await request.json()
+        except web.HTTPException:
+            raise
         except Exception:
             return web.json_response({"error": {"message": "Invalid JSON body."}}, status=400)
         requested_model = str(body.get("model") or "")
@@ -781,60 +867,68 @@ class GatewayServer:
             )
             await response.prepare(request)
             translator = ResponsesStreamTranslator(requested_model=requested_model or route.alias)
-            for frame in translator.start_events():
-                await response.write(frame)
+            decoder = _SSEEventDecoder()
             first_token_at: float | None = None
             est_chunks = 0
-            buffer = ""
-            async for chunk_bytes in upstream.content.iter_any():
-                buffer += chunk_bytes.decode("utf-8", errors="replace")
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    stripped = line.strip()
-                    if not stripped.startswith("data:"):
-                        continue
-                    data_str = stripped[5:].strip()
-                    if data_str == "[DONE]":
-                        continue
-                    try:
-                        chunk_obj = json.loads(data_str)
-                    except ValueError:
-                        continue
-                    if not isinstance(chunk_obj, dict):
-                        continue
-                    frames = translator.feed_openai_chunk(chunk_obj)
-                    if frames and first_token_at is None:
-                        first_token_at = time.perf_counter()
-                    if frames:
-                        est_chunks += 1
-                    for frame in frames:
-                        await response.write(frame)
-            for frame in translator.finish_events():
-                await response.write(frame)
-            await response.write_eof()
+            stream_error = ""
 
-            ended = time.perf_counter()
-            completion_tokens = translator.output_tokens if translator.output_tokens > 0 else est_chunks
-            ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
-            latency_ms = round((ended - started) * 1000.0, 2)
-            decode_s = max(1e-6, ended - (first_token_at or started))
-            tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
-            self.store.record_request(
-                alias=route.alias,
-                protocol="responses",
-                status=200,
-                prompt_tokens=translator.input_tokens,
-                completion_tokens=completion_tokens,
-                cached_tokens=translator.cached_tokens,
-                ttft_ms=ttft_ms,
-                latency_ms=latency_ms,
-                tok_per_sec=tps,
-            )
+            async def _consume(chunk_obj: dict[str, Any]) -> None:
+                nonlocal first_token_at, est_chunks
+                frames = translator.feed_openai_chunk(chunk_obj)
+                if frames and first_token_at is None:
+                    first_token_at = time.perf_counter()
+                if frames:
+                    est_chunks += 1
+                for frame in frames:
+                    await response.write(frame)
+
+            try:
+                for frame in translator.start_events():
+                    await response.write(frame)
+                async for chunk_bytes in upstream.content.iter_any():
+                    for chunk_obj in decoder.feed(chunk_bytes):
+                        await _consume(chunk_obj)
+                for chunk_obj in decoder.flush():
+                    await _consume(chunk_obj)
+                for frame in translator.finish_events():
+                    await response.write(frame)
+                await response.write_eof()
+            except BaseException as exc:
+                stream_error = f"{type(exc).__name__}: {exc}"[:300]
+                raise
+            finally:
+                ended = time.perf_counter()
+                completion_tokens = (
+                    translator.output_tokens if translator.output_tokens > 0 else est_chunks
+                )
+                ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
+                latency_ms = round((ended - started) * 1000.0, 2)
+                decode_s = max(1e-6, ended - (first_token_at or started))
+                tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
+                try:
+                    self.store.record_request(
+                        alias=route.alias,
+                        protocol="responses",
+                        status=200,
+                        prompt_tokens=translator.input_tokens,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=translator.cached_tokens,
+                        ttft_ms=ttft_ms,
+                        latency_ms=latency_ms,
+                        tok_per_sec=tps,
+                        error=stream_error,
+                    )
+                except Exception:
+                    log_exception(
+                        f"Failed to record streaming telemetry for gateway route {route.alias!r}"
+                    )
             return response
 
     async def _handle_anthropic_count_tokens(self, request: web.Request) -> web.Response:
         try:
             body = await request.json()
+        except web.HTTPException:
+            raise
         except Exception:
             return web.json_response(
                 {"type": "error", "error": {"type": "invalid_request_error", "message": "Invalid JSON body."}},
@@ -851,6 +945,8 @@ class GatewayServer:
     async def _handle_anthropic_messages(self, request: web.Request) -> web.StreamResponse:
         try:
             body = await request.json()
+        except web.HTTPException:
+            raise
         except Exception:
             return web.json_response(
                 {"type": "error", "error": {"type": "invalid_request_error", "message": "Invalid JSON body."}},
@@ -908,53 +1004,59 @@ class GatewayServer:
             )
             await response.prepare(request)
             translator = AnthropicStreamTranslator(requested_model=requested_model or route.alias)
-            for frame in translator.start_events():
-                await response.write(frame)
+            decoder = _SSEEventDecoder()
             first_token_at: float | None = None
             est_chunks = 0
-            buffer = ""
-            async for chunk_bytes in upstream.content.iter_any():
-                buffer += chunk_bytes.decode("utf-8", errors="replace")
-                while "\n" in buffer:
-                    line, buffer = buffer.split("\n", 1)
-                    stripped = line.strip()
-                    if not stripped.startswith("data:"):
-                        continue
-                    data_str = stripped[5:].strip()
-                    if data_str == "[DONE]":
-                        continue
-                    try:
-                        chunk_obj = json.loads(data_str)
-                    except ValueError:
-                        continue
-                    if not isinstance(chunk_obj, dict):
-                        continue
-                    frames = translator.feed_openai_chunk(chunk_obj)
-                    if frames and first_token_at is None:
-                        first_token_at = time.perf_counter()
-                    if frames:
-                        est_chunks += 1
-                    for frame in frames:
-                        await response.write(frame)
-            for frame in translator.finish_events():
-                await response.write(frame)
-            await response.write_eof()
+            stream_error = ""
 
-            ended = time.perf_counter()
-            completion_tokens = translator.output_tokens if translator.output_tokens > 0 else est_chunks
-            ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
-            latency_ms = round((ended - started) * 1000.0, 2)
-            decode_s = max(1e-6, ended - (first_token_at or started))
-            tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
-            self.store.record_request(
-                alias=route.alias,
-                protocol="anthropic",
-                status=200,
-                prompt_tokens=translator.input_tokens,
-                completion_tokens=completion_tokens,
-                cached_tokens=translator.cached_tokens,
-                ttft_ms=ttft_ms,
-                latency_ms=latency_ms,
-                tok_per_sec=tps,
-            )
+            async def _consume(chunk_obj: dict[str, Any]) -> None:
+                nonlocal first_token_at, est_chunks
+                frames = translator.feed_openai_chunk(chunk_obj)
+                if frames and first_token_at is None:
+                    first_token_at = time.perf_counter()
+                if frames:
+                    est_chunks += 1
+                for frame in frames:
+                    await response.write(frame)
+
+            try:
+                for frame in translator.start_events():
+                    await response.write(frame)
+                async for chunk_bytes in upstream.content.iter_any():
+                    for chunk_obj in decoder.feed(chunk_bytes):
+                        await _consume(chunk_obj)
+                for chunk_obj in decoder.flush():
+                    await _consume(chunk_obj)
+                for frame in translator.finish_events():
+                    await response.write(frame)
+                await response.write_eof()
+            except BaseException as exc:
+                stream_error = f"{type(exc).__name__}: {exc}"[:300]
+                raise
+            finally:
+                ended = time.perf_counter()
+                completion_tokens = (
+                    translator.output_tokens if translator.output_tokens > 0 else est_chunks
+                )
+                ttft_ms = round(((first_token_at or ended) - started) * 1000.0, 2)
+                latency_ms = round((ended - started) * 1000.0, 2)
+                decode_s = max(1e-6, ended - (first_token_at or started))
+                tps = round(completion_tokens / decode_s, 2) if completion_tokens > 0 else None
+                try:
+                    self.store.record_request(
+                        alias=route.alias,
+                        protocol="anthropic",
+                        status=200,
+                        prompt_tokens=translator.input_tokens,
+                        completion_tokens=completion_tokens,
+                        cached_tokens=translator.cached_tokens,
+                        ttft_ms=ttft_ms,
+                        latency_ms=latency_ms,
+                        tok_per_sec=tps,
+                        error=stream_error,
+                    )
+                except Exception:
+                    log_exception(
+                        f"Failed to record streaming telemetry for gateway route {route.alias!r}"
+                    )
             return response

@@ -16,8 +16,13 @@ from ..core.json_store import write_json_atomic
 
 DEFAULT_GATEWAY_HOST = "127.0.0.1"
 DEFAULT_GATEWAY_PORT = 4100
+DEFAULT_CLIENT_MAX_SIZE = 64 * 1024 * 1024
 GATEWAY_CONFIG_PATH = SETTINGS_DIR / "gateway.json"
 GATEWAY_DB_PATH = SETTINGS_DIR / "gateway.db"
+
+
+class GatewayConfigError(RuntimeError):
+    """Raised when the persisted gateway config exists but cannot be trusted."""
 
 
 def validate_bind_host(host: str, *, allow_remote: bool = False) -> None:
@@ -43,6 +48,7 @@ class GatewayConfig:
     api_key: str = ""
     pid: int | None = None
     started_at: float | None = None
+    client_max_size: int = DEFAULT_CLIENT_MAX_SIZE
 
     @property
     def base_url(self) -> str:
@@ -75,12 +81,22 @@ class GatewayConfig:
         pid = int(raw_pid) if isinstance(raw_pid, int) and raw_pid > 0 else None
         raw_started = payload.get("started_at")
         started_at = float(raw_started) if isinstance(raw_started, (int, float)) else None
+        raw_max_size = payload.get("client_max_size")
+        if (
+            isinstance(raw_max_size, int)
+            and not isinstance(raw_max_size, bool)
+            and raw_max_size > 0
+        ):
+            client_max_size = raw_max_size
+        else:
+            client_max_size = DEFAULT_CLIENT_MAX_SIZE
         return cls(
             host=host,
             port=port,
             api_key=api_key,
             pid=pid,
             started_at=started_at,
+            client_max_size=client_max_size,
         )
 
 
@@ -89,17 +105,41 @@ def _config_path(path: Path | None) -> Path:
 
 
 def load_gateway_config(path: Path | None = None) -> GatewayConfig | None:
-    """Read the persisted gateway config, returning None if absent or corrupt."""
+    """Read the persisted gateway config, returning None only when the file is absent.
+
+    A present but corrupt config raises :class:`GatewayConfigError` instead of
+    being treated as absent: otherwise callers would silently mint a new bearer
+    token and disconnect every already-configured client.
+    """
     target = _config_path(path)
     if not target.exists():
         return None
     try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict):
-            return None
-        return GatewayConfig.from_dict(raw)
-    except Exception:
-        return None
+        text = target.read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as exc:
+        raise GatewayConfigError(
+            f"Gateway config {target} is unreadable or corrupt ({exc}). Refusing to replace it because "
+            "that would rotate the local API key."
+        ) from exc
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise GatewayConfigError(
+            f"Gateway config {target} is corrupt and not valid JSON ({exc}). Refusing to "
+            "overwrite it because that would rotate the local API key; repair or remove the file manually."
+        ) from exc
+    if not isinstance(raw, dict):
+        raise GatewayConfigError(
+            f"Gateway config {target} is corrupt: expected a JSON object. Refusing to overwrite it "
+            "because that would rotate the local API key."
+        )
+    config = GatewayConfig.from_dict(raw)
+    if not config.api_key:
+        raise GatewayConfigError(
+            f"Gateway config {target} is corrupt: missing api_key. Refusing to generate a replacement "
+            "automatically because that would invalidate configured clients; restore the key or remove the file."
+        )
+    return config
 
 
 def save_gateway_config(config: GatewayConfig, path: Path | None = None) -> Path:
@@ -121,15 +161,22 @@ def ensure_gateway_config(
 ) -> GatewayConfig:
     """Load or initialize the local gateway config with a stable random bearer token."""
     existing = load_gateway_config(path)
+    if existing is not None and not existing.api_key:
+        target = _config_path(path)
+        raise GatewayConfigError(
+            f"Gateway config {target} has no api_key. Refusing to generate a replacement "
+            "automatically because that would invalidate configured clients; restore the key or remove the file."
+        )
     resolved_host = (host or (existing.host if existing else DEFAULT_GATEWAY_HOST)).strip() or DEFAULT_GATEWAY_HOST
     resolved_port = port if port is not None else (existing.port if existing else DEFAULT_GATEWAY_PORT)
-    api_key = (existing.api_key if existing and existing.api_key else "") or f"llp-{secrets.token_urlsafe(24)}"
+    api_key = existing.api_key if existing is not None else f"llp-{secrets.token_urlsafe(24)}"
     updated = GatewayConfig(
         host=resolved_host,
         port=resolved_port,
         api_key=api_key,
         pid=existing.pid if existing else None,
         started_at=existing.started_at if existing else None,
+        client_max_size=existing.client_max_size if existing else DEFAULT_CLIENT_MAX_SIZE,
     )
     if existing != updated:
         save_gateway_config(updated, path)
@@ -149,6 +196,7 @@ def record_gateway_process(
         api_key=config.api_key,
         pid=pid,
         started_at=time.time() if pid is not None else None,
+        client_max_size=config.client_max_size,
     )
     save_gateway_config(updated, path)
     return updated

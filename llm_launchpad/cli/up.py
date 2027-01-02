@@ -44,7 +44,7 @@ from ..engines.spec import (
     parse_duration_seconds,
     resolve_spec_target,
 )
-from ..gateway.config import ensure_gateway_config, load_gateway_config
+from ..gateway.config import GatewayConfig, GatewayConfigError, ensure_gateway_config, load_gateway_config
 from ..gateway.daemon import probe_gateway_health, start_gateway_daemon
 from ..gateway.store import GatewayRoute, GatewayStore
 from ..protocol.enums import BackendType, ComputeProvider, VisionMode
@@ -61,6 +61,27 @@ from ..protocol.models import (
 )
 
 alias_app = typer.Typer(help="Manage logical role aliases (e.g. 'coder' -> target model) and fallbacks.")
+
+
+def _best_effort_up_gateway() -> GatewayConfig | None:
+    """Start the local gateway after a deployment without failing the deployment."""
+    try:
+        return start_gateway_daemon()
+    except GatewayConfigError as exc:
+        typer.echo(
+            f"Warning: {exc} Continuing without the local gateway; use the direct upstream URL.",
+            err=True,
+        )
+        return None
+    except Exception:
+        try:
+            return ensure_gateway_config()
+        except GatewayConfigError as exc:
+            typer.echo(
+                f"Warning: {exc} Continuing without the local gateway; use the direct upstream URL.",
+                err=True,
+            )
+            return None
 
 
 def _probe_local_gpu(spec: DeploySpec) -> tuple[str, int, float] | None:
@@ -300,7 +321,11 @@ def _up_prime_inference(spec: DeploySpec, *, dry_run: bool, as_json: bool, yes: 
                 f"Reserve one {model['id']} replica on Prime? Hourly rate unknown. "
                 "Billing continues while idle until you run launchpad down.", abort=True,
             )
-        gateway = start_gateway_daemon()
+        try:
+            gateway = start_gateway_daemon()
+        except GatewayConfigError as exc:
+            typer.echo(f"Error: {exc}", err=True)
+            raise typer.Exit(code=1) from None
         deployment_id = client.create(model["id"])
         try:
             typer.echo(f"Waiting for dedicated Prime deployment {deployment_id}…", err=True)
@@ -317,6 +342,11 @@ def _up_prime_inference(spec: DeploySpec, *, dry_run: bool, as_json: bool, yes: 
                 typer.echo(f"Cleanup unconfirmed for {deployment_id}; billing may continue: {exc}", err=True)
             raise
         _emit_ready_summary(spec, row["endpointUrl"], gateway, as_json=as_json)
+    except typer.Exit:
+        raise
+    except GatewayConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     except (ValueError, RuntimeError) as exc:
         raise typer.BadParameter(str(exc), param_hint="prime-inference") from exc
 
@@ -502,12 +532,7 @@ def run_up_command(
             inspection=inspection,
             on_log=lambda line: None if as_json else typer.echo(line),
         )
-        gw_cfg = None
-        if not no_proxy:
-            try:
-                gw_cfg = start_gateway_daemon()
-            except Exception:
-                gw_cfg = ensure_gateway_config()
+        gw_cfg = None if no_proxy else _best_effort_up_gateway()
         store = GatewayStore()
         store.sync_from_manifest(manifest)
         store.upsert_route(
@@ -544,12 +569,7 @@ def run_up_command(
             inspection=inspection,
             on_log=lambda line: None if as_json else typer.echo(line),
         )
-        gw_cfg = None
-        if not no_proxy:
-            try:
-                gw_cfg = start_gateway_daemon()
-            except Exception:
-                gw_cfg = ensure_gateway_config()
+        gw_cfg = None if no_proxy else _best_effort_up_gateway()
         store = GatewayStore()
         store.sync_from_manifest(manifest)
         store.upsert_route(
@@ -648,12 +668,7 @@ def run_up_command(
 
     endpoint_url = result.url or (saved_url[-1] if saved_url else "")
     final_cfg = saved_config[-1] if saved_config else attempts[0].config
-    gw_cfg = None
-    if not no_proxy:
-        try:
-            gw_cfg = start_gateway_daemon()
-        except Exception:
-            gw_cfg = ensure_gateway_config()
+    gw_cfg = None if no_proxy else _best_effort_up_gateway()
 
     store = GatewayStore()
     store.sync_from_manifest(manifest)
@@ -819,7 +834,15 @@ def run_discover_command(*, limit: int = 10, as_json: bool = False) -> None:
 
 def gateway_health_summary() -> dict[str, Any]:
     """Quick helper for TUI/CLI status surfaces."""
-    cfg = ensure_gateway_config()
+    try:
+        cfg = ensure_gateway_config()
+    except GatewayConfigError as exc:
+        return {
+            "running": False,
+            "base_url": "",
+            "openai_base_url": "",
+            "error": str(exc),
+        }
     health = probe_gateway_health(cfg)
     return {"running": health is not None, "base_url": cfg.base_url, "openai_base_url": cfg.openai_base_url}
 
@@ -835,7 +858,11 @@ def resolve_gateway_target(target: str) -> tuple[GatewayRoute, str, str | None, 
     route = store.resolve_route(target)
     if route is None:
         return None
-    cfg = load_gateway_config()
+    try:
+        cfg = load_gateway_config()
+    except GatewayConfigError as exc:
+        typer.echo(f"Error: {exc}", err=True)
+        raise typer.Exit(code=1) from None
     if cfg is not None and probe_gateway_health(cfg) is not None:
         return route, cfg.base_url, cfg.api_key, route.alias, True
     if route.provider == "prime-inference":

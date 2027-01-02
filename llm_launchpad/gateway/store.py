@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -186,6 +186,26 @@ def _decode_str_tuple(raw: Any) -> tuple[str, ...]:
         except ValueError:
             pass
     return ()
+
+
+def preserve_route_sync_fields(
+    existing: GatewayRoute | None,
+    candidate: GatewayRoute,
+) -> GatewayRoute:
+    """Keep operator-managed fields when re-syncing a route from saved connections."""
+    if existing is None:
+        return candidate
+    return replace(
+        candidate,
+        one_time_cost_usd=existing.one_time_cost_usd,
+        max_spend_usd=existing.max_spend_usd,
+        idle_shutdown_seconds=existing.idle_shutdown_seconds,
+        fallback_aliases=existing.fallback_aliases,
+        registered_at=(
+            existing.registered_at if existing.registered_at > 0 else candidate.registered_at
+        ),
+        last_request_at=existing.last_request_at,
+    )
 
 
 def _route_from_row(row: sqlite3.Row) -> GatewayRoute:
@@ -616,7 +636,8 @@ class GatewayStore:
         synced = 0
         for name, up in manifest.upstreams.items():
             resolved_key = up.api_key or (os.environ.get(up.api_key_env, "").strip() if up.api_key_env else "")
-            self.upsert_route(
+            candidate = preserve_route_sync_fields(
+                self.get_route(name),
                 GatewayRoute(
                     alias=name,
                     app_name=f"external:{name}",
@@ -632,8 +653,9 @@ class GatewayStore:
                     verified_tools=up.verified_tools,
                     verified_vision=up.verified_vision,
                     reasoning_enabled=up.reasoning_enabled,
-                )
+                ),
             )
+            self.upsert_route(candidate)
             synced += 1
         for alias_name, alias_cfg in manifest.aliases.items():
             if self.get_alias(alias_name) is None:
@@ -670,7 +692,8 @@ class GatewayStore:
             out = int(raw_out) if isinstance(raw_out, int) and raw_out > 0 else None
             cached_at = entry.get("cached_at_epoch")
             reg_at = float(cached_at) if isinstance(cached_at, (int, float)) else time.time()
-            self.upsert_route(
+            candidate = preserve_route_sync_fields(
+                existing.get(alias),
                 GatewayRoute(
                     alias=alias,
                     app_name=app_name,
@@ -688,7 +711,8 @@ class GatewayStore:
                     verified_vision=verified_vision,
                     reasoning_enabled=reasoning_enabled,
                     registered_at=reg_at,
-                )
+                ),
             )
+            existing[alias] = self.upsert_route(candidate)
             imported += 1
         return imported

@@ -1421,9 +1421,9 @@ class ConnectionInfoScreen(CopyEnabledScreen):
 
     @staticmethod
     def _gateway_summary(model_hint: str | None = None) -> str | None:
-        try:
-            from ...gateway.config import load_gateway_config
+        from ...gateway.config import GatewayConfigError, load_gateway_config
 
+        try:
             cfg = load_gateway_config()
             if cfg is None:
                 return None
@@ -1449,6 +1449,8 @@ class ConnectionInfoScreen(CopyEnabledScreen):
                 except Exception:
                     pass
             return base
+        except GatewayConfigError as exc:
+            return f"config error: {exc}"
         except Exception:
             return None
 
@@ -1515,30 +1517,45 @@ class ConnectionInfoScreen(CopyEnabledScreen):
         self.app.copy_to_clipboard(example)
         self.notify("Copy requested: client JSON", timeout=2)
 
+    def _gateway_config_or_notify(self) -> Any:
+        from ...gateway.config import GatewayConfigError, ensure_gateway_config
+
+        try:
+            return ensure_gateway_config()
+        except GatewayConfigError as exc:
+            self.notify(f"Gateway config error: {exc}", severity="error", timeout=6)
+            return None
+
     def action_copy_claude_code(self) -> None:
         from ...clients.connectors import connect_client
-        from ...gateway.config import ensure_gateway_config
 
+        cfg = self._gateway_config_or_notify()
+        if cfg is None:
+            return
         alias = (self.endpoint.instance_name or self.endpoint.served_model_name or self.endpoint.name or "default").strip()
-        res = connect_client("claude-code", ensure_gateway_config(), [], model=alias)
+        res = connect_client("claude-code", cfg, [], model=alias)
         self.app.copy_to_clipboard(res.instructions)
         self.notify("Copy requested: Claude Code command", timeout=2)
 
     def action_copy_codex(self) -> None:
         from ...clients.connectors import connect_client
-        from ...gateway.config import ensure_gateway_config
 
+        cfg = self._gateway_config_or_notify()
+        if cfg is None:
+            return
         alias = (self.endpoint.instance_name or self.endpoint.served_model_name or self.endpoint.name or "default").strip()
-        res = connect_client("codex", ensure_gateway_config(), [], model=alias)
+        res = connect_client("codex", cfg, [], model=alias)
         self.app.copy_to_clipboard(res.instructions)
         self.notify("Copy requested: Codex command", timeout=2)
 
     def action_copy_shell_env(self) -> None:
         from ...clients.connectors import render_shell_env
-        from ...gateway.config import ensure_gateway_config
 
+        cfg = self._gateway_config_or_notify()
+        if cfg is None:
+            return
         alias = (self.endpoint.instance_name or self.endpoint.served_model_name or self.endpoint.name or "default").strip()
-        self.app.copy_to_clipboard(render_shell_env(ensure_gateway_config(), model=alias))
+        self.app.copy_to_clipboard(render_shell_env(cfg, model=alias))
         self.notify("Copy requested: shell exports", timeout=2)
 
     def action_pop_screen(self) -> None:
