@@ -31,6 +31,7 @@ from llm_launchpad.providers.local_host import (
     LocalDeploymentRecord,
     _is_pid_running,
     _local_container_failure,
+    _local_process_identity,
     deploy_local_host,
     list_local_deployments,
     logs_local_deployment,
@@ -257,8 +258,8 @@ class LocalProviderTests(unittest.TestCase):
             with (
                 patch("llm_launchpad.providers.local_host._is_pid_running", return_value=True),
                 patch(
-                    "llm_launchpad.providers.local_host._process_command_line",
-                    return_value="llama-server -hf test/model",
+                    "llm_launchpad.providers.local_host._process_argv",
+                    return_value=("/usr/bin/llama-server", "-hf", "test/model"),
                 ),
                 patch("llm_launchpad.providers.local_host.os.kill", side_effect=OSError("operation not permitted")),
             ):
@@ -301,6 +302,95 @@ class LocalProviderTests(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
+
+    def test_stop_local_deployment_does_not_kill_python_process_with_llama_server_arg(self) -> None:
+        proc = subprocess.Popen(
+            [sys.executable, "-c", "import time; time.sleep(30)", "llama-server"]
+        )
+        try:
+            self.assertIsNone(proc.poll())
+            record = LocalDeploymentRecord(
+                alias="tricky-native",
+                runner="llama-server",
+                pid=proc.pid,
+                container_name=None,
+                local_port=18083,
+                endpoint_api_key="key",
+                model_id="tricky-native",
+                repo_id="test/model",
+                backend="llamacpp",
+                gpu_summary="1x Apple Silicon",
+                log_path="",
+                started_at=1.0,
+            )
+            with tempfile.TemporaryDirectory() as tmp:
+                state_path = Path(tmp) / "local_deployments.json"
+                state_path.write_text(
+                    json.dumps({"entries": {"tricky-native": record.to_dict()}}),
+                    encoding="utf-8",
+                )
+                self.assertTrue(stop_local_deployment("tricky-native", state_path=state_path))
+                self.assertEqual(list_local_deployments(state_path), [])
+            # A trailing "llama-server" argument must not make the python process match.
+            self.assertIsNone(proc.poll())
+        finally:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+
+    def test_local_process_identity_matches_executable_or_python_module_target(self) -> None:
+        record = LocalDeploymentRecord(
+            alias="ident",
+            runner="llama-server",
+            pid=12345,
+            container_name=None,
+            local_port=18084,
+            endpoint_api_key="key",
+            model_id="ident",
+            repo_id="test/model",
+            backend="llamacpp",
+            gpu_summary="1x Apple Silicon",
+            log_path="",
+            started_at=1.0,
+        )
+        with patch(
+            "llm_launchpad.providers.local_host._process_argv",
+            return_value=("/opt/homebrew/bin/llama-server", "-hf", "test/model"),
+        ):
+            self.assertTrue(_local_process_identity(record))
+        with patch(
+            "llm_launchpad.providers.local_host._process_argv",
+            return_value=(sys.executable, "-c", "import time; time.sleep(30)", "llama-server"),
+        ):
+            self.assertFalse(_local_process_identity(record))
+
+        vllm_record = LocalDeploymentRecord(
+            alias="vllm-ident",
+            runner="vllm",
+            pid=12345,
+            container_name=None,
+            local_port=18085,
+            endpoint_api_key="key",
+            model_id="vllm-ident",
+            repo_id="test/model",
+            backend="vllm",
+            gpu_summary="1x RTX 4090",
+            log_path="",
+            started_at=1.0,
+        )
+        with patch(
+            "llm_launchpad.providers.local_host._process_argv",
+            return_value=(sys.executable, "-m", "vllm.entrypoints.openai.api_server", "--port", "8000"),
+        ):
+            self.assertTrue(_local_process_identity(vllm_record))
+        with patch(
+            "llm_launchpad.providers.local_host._process_argv",
+            return_value=(sys.executable, "script.py", "-m", "vllm.entrypoints.openai.api_server"),
+        ):
+            self.assertFalse(_local_process_identity(vllm_record))
 
     def test_is_pid_running_treats_zombie_as_not_running(self) -> None:
         child = subprocess.Popen([sys.executable, "-c", "pass"])

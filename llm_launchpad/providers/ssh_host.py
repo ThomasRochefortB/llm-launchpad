@@ -181,11 +181,10 @@ def _ssh_container_failure(driver: SshContainerDriver, container_name: str) -> s
     """Return a failure description only when the remote container is confirmed dead."""
     docker = shlex.quote(driver.target.docker_bin)
     name_q = shlex.quote(container_name)
+    inspect_format = "'{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}'"
     try:
         output = driver.run(
-            f"{docker} inspect --format "
-            "'{{{{.State.Status}}}}|{{{{.State.ExitCode}}}}|{{{{.State.OOMKilled}}}}' "
-            f"{name_q} 2>&1",
+            f"{docker} inspect --format {inspect_format} {name_q}",
             timeout=20,
         )
     except Exception as exc:

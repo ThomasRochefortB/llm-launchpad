@@ -109,8 +109,25 @@ class SshContainerDriver:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise SshDriverError(f"SSH command to {self.target.target} failed: {exc}") from None
         if proc.returncode != 0:
-            err = (proc.stderr or proc.stdout or "").strip().splitlines()
-            summary = err[-1][:240] if err else f"exit code {proc.returncode}"
+            streams = [
+                stream.strip()
+                for stream in (proc.stderr, proc.stdout)
+                if isinstance(stream, str) and stream.strip()
+            ]
+            lines = [
+                line.strip()
+                for line in "\n".join(streams).splitlines()
+                if line.strip()
+            ]
+            missing_lines = [
+                line
+                for line in lines
+                if "no such container" in line.casefold() or "no such object" in line.casefold()
+            ]
+            if missing_lines:
+                summary = missing_lines[-1][:240]
+            else:
+                summary = lines[-1][:240] if lines else f"exit code {proc.returncode}"
             raise SshDriverError(f"SSH command on {self.target.target} failed: {summary}")
         return proc.stdout
 

@@ -275,6 +275,36 @@ class SshDriverAndHostTests(unittest.TestCase):
         dead = _ssh_container_failure(driver, "c")
         self.assertIn("OOM killed", dead or "")
 
+    def test_ssh_inspect_command_uses_single_docker_template_braces(self) -> None:
+        driver = MagicMock()
+        driver.target.docker_bin = "docker"
+        driver.run.return_value = "running|0|false\n"
+        self.assertIsNone(_ssh_container_failure(driver, "c"))
+        command = driver.run.call_args.args[0]
+        self.assertEqual(
+            command,
+            "docker inspect --format "
+            "'{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}' c",
+        )
+        self.assertIn("{{.State.Status}}", command)
+        self.assertNotIn("{{{{", command)
+        self.assertNotIn("2>&1", command)
+
+    def test_ssh_missing_container_fails_fast_despite_local_stderr_warning(self) -> None:
+        driver = SshContainerDriver(SshTarget(target="dev@gpu-box"))
+        results = [
+            MagicMock(
+                returncode=1,
+                stdout="Error response from daemon: No such container: c\n",
+                stderr="Warning: Permanently added 'dev@gpu-box' (ED25519) to the list of known hosts.\n",
+            ),
+            MagicMock(returncode=0, stdout="fatal: model load failed\n", stderr=""),
+        ]
+        with patch("llm_launchpad.providers.ssh_driver.subprocess.run", side_effect=results):
+            failure = _ssh_container_failure(driver, "c")
+        self.assertIsNotNone(failure)
+        self.assertIn("fatal: model load failed", failure or "")
+
     def test_ssh_readiness_continues_polling_after_transient_probe_errors(self) -> None:
         host_cfg = SshHostConfig(name="lab", target="dev@10.0.0.5", cache_dir="/data/cache")
         spec = DeploySpec(repo_id="Qwen/Qwen3-8B", alias="recovered-ssh", engine="vllm", verify_tools=False)
