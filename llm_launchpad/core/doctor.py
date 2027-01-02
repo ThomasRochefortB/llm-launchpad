@@ -115,7 +115,13 @@ def run_doctor_checks(
         local_info = probe_local_compute()
     except Exception:
         local_info = None
-    local_available = local_info is not None and local_info.runnable
+    # Only runners that deploy_local_host actually launches count here;
+    # mlx-lm is detected for display but has no local launch path yet.
+    local_available = (
+        local_info is not None
+        and local_info.runnable
+        and local_info.runner.strip().casefold() in {"llama-server", "docker"}
+    )
 
     configured = [
         name for name, available in (

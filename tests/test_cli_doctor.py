@@ -322,6 +322,47 @@ class RunDoctorChecksTests(unittest.TestCase):
         self.assertFalse(provider.ok)
         self.assertEqual(doctor_exit_code(checks), 1)
 
+    def test_mlx_lm_only_local_compute_does_not_satisfy_provider_check(self) -> None:
+        from llm_launchpad.providers.local_host import LocalComputeInfo
+
+        local = LocalComputeInfo(
+            accelerator="Apple Silicon",
+            count=1,
+            per_device_vram_gib=44.8,
+            runner="mlx-lm",
+            has_apple_silicon=True,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            with (
+                mock.patch.object(
+                    doctor_module,
+                    "check_modal_readiness",
+                    return_value=_missing(ComputeProvider.MODAL),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_prime_readiness",
+                    return_value=_missing(ComputeProvider.PRIME),
+                ),
+                mock.patch.object(
+                    doctor_module,
+                    "check_vast_readiness",
+                    return_value=_missing(ComputeProvider.VAST),
+                ),
+                mock.patch(
+                    "llm_launchpad.providers.local_host.probe_local_compute",
+                    return_value=local,
+                ),
+                mock.patch(
+                    "llm_launchpad.engines.spec.GLOBAL_MANIFEST_PATH",
+                    Path(tmp) / "missing-launchpad.toml",
+                ),
+            ):
+                checks = run_doctor_checks(settings_dir=Path(tmp))
+        provider = next(check for check in checks if check.name == "Compute provider")
+        self.assertFalse(provider.ok)
+        self.assertEqual(doctor_exit_code(checks), 1)
+
     def test_unwritable_state_dir_fails(self) -> None:
         blocker = Path(tempfile.gettempdir()) / "llm_launchpad_doctor_blocker"
         blocker.write_text("not a directory")

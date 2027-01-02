@@ -17,6 +17,7 @@ from llm_launchpad.protocol.models import GgufArtifact
 from llm_launchpad.providers.ssh_driver import SshContainerDriver, SshDriverError, SshTarget
 from llm_launchpad.providers.ssh_host import (
     SshDeploymentRecord,
+    _ssh_container_failure,
     deploy_ssh_host,
     list_ssh_host_deployments,
     reconnect_ssh_host_tunnel,
@@ -242,6 +243,121 @@ class SshDriverAndHostTests(unittest.TestCase):
             self.assertIn("CUDA error: out of memory", str(ctx.exception))
             self.assertEqual(list_ssh_host_deployments(Path(tmp) / "ssh.json"), [])
         self.assertEqual(calls, {"stop": 1, "close": 1})
+
+    def test_ssh_liveness_ignores_transient_errors_but_fails_on_terminal_or_missing(self) -> None:
+        driver = MagicMock()
+        driver.target.docker_bin = "docker"
+        driver.container_logs.return_value = "fatal: model load failed\n"
+
+        driver.run.side_effect = SshDriverError("SSH command failed: Connection timed out")
+        self.assertIsNone(_ssh_container_failure(driver, "c"))
+        driver.run.side_effect = SshDriverError("SSH command failed: permission denied")
+        self.assertIsNone(_ssh_container_failure(driver, "c"))
+        driver.run.side_effect = SshDriverError(
+            "SSH command failed: Error response from daemon: No such container: c"
+        )
+        missing = _ssh_container_failure(driver, "c")
+        self.assertIsNotNone(missing)
+        self.assertIn("fatal: model load failed", missing or "")
+
+        driver.run.side_effect = None
+        driver.run.return_value = "running|0|false\n"
+        self.assertIsNone(_ssh_container_failure(driver, "c"))
+        driver.run.return_value = "restarting|1|false\n"
+        self.assertIsNone(_ssh_container_failure(driver, "c"))
+        driver.run.return_value = ""
+        self.assertIsNone(_ssh_container_failure(driver, "c"))
+        driver.run.return_value = "exited|137|false\n"
+        exited = _ssh_container_failure(driver, "c")
+        self.assertIsNotNone(exited)
+        self.assertIn("exit code 137", exited or "")
+        driver.run.return_value = "dead|1|true\n"
+        dead = _ssh_container_failure(driver, "c")
+        self.assertIn("OOM killed", dead or "")
+
+    def test_ssh_readiness_continues_polling_after_transient_probe_errors(self) -> None:
+        host_cfg = SshHostConfig(name="lab", target="dev@10.0.0.5", cache_dir="/data/cache")
+        spec = DeploySpec(repo_id="Qwen/Qwen3-8B", alias="recovered-ssh", engine="vllm", verify_tools=False)
+        inspection = ModelInspection(
+            repo_id=spec.repo_id,
+            engine=BackendType.VLLM,
+            quant=None,
+            weights_gib=16.0,
+            kv_and_overhead_gib=4.0,
+            vision_supported=False,
+            vision_enabled=False,
+            parsers=ParserRecommendation(tool_call_parser="hermes", family="qwen3"),
+            context_tokens=32768,
+        )
+        inspect_calls = 0
+        logs_calls = 0
+
+        class _TransientDriver:
+            target = SshTarget(target=host_cfg.target, docker_bin=host_cfg.docker_bin)
+
+            def probe_gpus(self) -> tuple[SimpleNamespace, ...]:
+                return (
+                    SimpleNamespace(
+                        index=0,
+                        name="RTX 4090",
+                        memory_total_mib=24576,
+                        memory_free_mib=24000,
+                        memory_free_gib=23.4,
+                    ),
+                )
+
+            def run(self, command: str, *, timeout: int = 60, input_text: str | None = None) -> str:
+                nonlocal inspect_calls
+                if "inspect" in command:
+                    inspect_calls += 1
+                    if inspect_calls == 1:
+                        raise SshDriverError("SSH command failed: Connection reset by peer")
+                    raise SshDriverError(
+                        "SSH command failed: Error response from daemon: "
+                        "Cannot connect to the Docker daemon"
+                    )
+                return ""
+
+            def start_container(self, **kwargs: object) -> str:
+                return "cid"
+
+            def open_tunnel(self, **kwargs: object) -> None:
+                return None
+
+            def close_tunnel(self) -> None:
+                return None
+
+            def stop_container(self, name: str) -> None:
+                return None
+
+            def container_logs(self, name: str, *, tail: int = 80) -> str:
+                nonlocal logs_calls
+                logs_calls += 1
+                return "transient probe"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            state_path = Path(tmp) / "ssh.json"
+            with (
+                patch("llm_launchpad.providers.ssh_host._driver_for", return_value=_TransientDriver()),
+                patch(
+                    "llm_launchpad.providers.ssh_host.authenticated_endpoint_ready",
+                    side_effect=[False, False, True],
+                ),
+                patch("llm_launchpad.providers.ssh_host.pick_free_loopback_port", return_value=18080),
+                patch("llm_launchpad.providers.ssh_host.time.sleep", return_value=None),
+            ):
+                endpoint = deploy_ssh_host(
+                    host_cfg,
+                    spec=spec,
+                    inspection=inspection,
+                    state_path=state_path,
+                    control_root=Path(tmp) / "tunnels",
+                    readiness_timeout_seconds=900,
+                )
+            self.assertEqual(endpoint.instance_name, "recovered-ssh")
+            self.assertEqual(len(list_ssh_host_deployments(state_path)), 1)
+        self.assertEqual(inspect_calls, 2)
+        self.assertEqual(logs_calls, 0)
 
     def test_ssh_llamacpp_vision_stages_projector_and_passes_mmproj(self) -> None:
         host_cfg = SshHostConfig(name="lab", target="dev@10.0.0.5", cache_dir="/data/cache")

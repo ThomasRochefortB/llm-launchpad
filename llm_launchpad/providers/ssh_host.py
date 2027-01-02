@@ -178,33 +178,37 @@ def probe_ssh_host_gpus(host_cfg: SshHostConfig) -> tuple[str, int, float] | Non
 
 
 def _ssh_container_failure(driver: SshContainerDriver, container_name: str) -> str | None:
-    """Return a failure description when the remote Docker container is no longer running."""
+    """Return a failure description only when the remote container is confirmed dead."""
     docker = shlex.quote(driver.target.docker_bin)
     name_q = shlex.quote(container_name)
     try:
         output = driver.run(
-            f"{docker} inspect --format '{{{{.State.Status}}}}|{{{{.State.ExitCode}}}}' "
-            f"{name_q} 2>/dev/null || true",
+            f"{docker} inspect --format "
+            "'{{{{.State.Status}}}}|{{{{.State.ExitCode}}}}|{{{{.State.OOMKilled}}}}' "
+            f"{name_q} 2>&1",
             timeout=20,
         )
     except Exception as exc:
-        detail = f"liveness check failed: {exc}"
+        message = str(exc).casefold()
+        if "no such container" not in message and "no such object" not in message:
+            # SSH timeouts, transport errors, and Docker daemon failures are
+            # indeterminate; keep polling until the readiness deadline.
+            return None
+        detail = "exited or was removed before becoming ready"
     else:
         raw = getattr(output, "stdout", output)
         text = raw.strip() if isinstance(raw, str) else ""
-        state, _, exit_text = text.partition("|")
-        state = state.strip().casefold()
-        if state in {"running", "created", "paused"}:
+        if not text:
             return None
-        if not state:
-            detail = "exited or was removed before becoming ready"
-        elif state == "restarting":
-            detail = "is restarting before becoming ready"
-        else:
-            detail = f"is {state} before becoming ready"
-        exit_code = exit_text.strip()
-        if exit_code:
-            detail += f" (exit code {exit_code})"
+        fields = [field.strip() for field in text.splitlines()[0].split("|")]
+        state = fields[0].casefold() if fields else ""
+        if state not in {"exited", "dead", "oomkilled", "removing", "stopped"}:
+            return None
+        detail = f"is {state} before becoming ready"
+        if len(fields) > 1 and fields[1]:
+            detail += f" (exit code {fields[1]})"
+        if len(fields) > 2 and fields[2].casefold() == "true":
+            detail += " (OOM killed)"
     logs = ""
     try:
         logs = driver.container_logs(container_name, tail=40)
